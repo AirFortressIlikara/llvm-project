@@ -1,4 +1,4 @@
-# LGGPU target: MC layer only in phase 1 (no CodeGen yet).
+# LGGPU target: native MC components and SelectionDAG code generation.
 # The generated/ dir is produced by tools/gen_td.py -- never hand-edit it.
 
 set(LLVM_TARGET_DEFINITIONS LGGPU.td)

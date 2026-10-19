@@ -1,6 +1,6 @@
 //===-- LGGPU.td - LG200 target definition ----------------------*- tablegen -*-===//
 //
-// Phase-1 MC layer definition.  Instruction encodings and operand semantics
+// Shared MC and CodeGen target definition. Encodings and operand semantics
 // are generated from the instruction catalog into generated/ by
 // tools/gen_td.py; this file wires the pieces together for llvm-tblgen.
 //
@@ -35,5 +35,5 @@ defm : RemapAllTargetPseudoPointerOperands<SGPR>;
 // ---- calling convention ---------------------------------------------------
 include "LGGPUCallingConv.td"
 
-// ---- phase 2 instruction patterns -----------------------------------------
+// ---- compiler-only pseudos and return DAG node ----------------------------
 include "LGGPUInstructions.td"
