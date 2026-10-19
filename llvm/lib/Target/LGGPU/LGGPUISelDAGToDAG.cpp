@@ -4603,6 +4603,9 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   }
 
   case ISD::BRCOND: {
+    // This path makes a whole-wave mask-empty decision. It does not rewrite
+    // the execution mask on each edge or maintain a reconvergence stack;
+    // do not interpret it as general divergent SIMT control-flow lowering.
     // Lower one BRCOND in the current basic block.  LLVM's SelectionDAG does
     // not carry a plain `br i1` comparison into the next block, so a shared
     // IR condition is deliberately compared again there.  This keeps each
@@ -4741,19 +4744,14 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     SDValue AndOps[] = {Gate, Mask};
     SDNode *And =
         CurDAG->getMachineNode(LGGPU::S_AND_B32, DL, MVT::i32, AndOps);
-    // The vendor also fences roughly a fifth of its branches with a narrower
-    // `check` (measured scopes: 0xc 12,491 / 0x1 6,118 / 0x4 531 / 0xf 291).
-    // We emit the all-set scope: a superset wait is conservative, and we do
-    // not model which pending-operation classes are actually outstanding.
+    // Wait for all completion classes before transferring wave control.
+    // The target does not model per-class outstanding operations here.
     // The chain operand orders CHECK before the branch even though the compare
     // mask itself is passed as a separate value operand.
     //
-    // Unlike every register-form branch block, the immediate form prints this
-    // wait *before* the compare: both orders have the same dependencies (the
-    // wait's only consumer is czb, the compare is chain-free), and the
-    // scheduler picks the earlier slot once the compare takes a literal.  It is
-    // a scheduling difference, not a different shape; see
-    // loonggpu-re/journal/lg200/llvm-branch-imm-20261008.md.
+    // The chain orders the wait before CZB, not before the chain-free compare.
+    // A scheduler may place CHECK on either side of that compare without
+    // changing this dependency; require the branch to wait in both shapes.
     SDValue ChkMask = CurDAG->getTargetConstant(15, DL, MVT::i32);
     SDValue ChkOps[] = {ChkMask, Chain};
     SDNode *Chk =
@@ -4930,8 +4928,8 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     // MO_MachineBasicBlock, LGGPUMCInstLower makes that an MCSymbolRefExpr,
     // and the code emitter records an MCFixup that
     // LGGPUMCTargetDesc::applyFixup resolves into the instruction-unit
-    // PC-relative field.  (Conditional branches need the vendor's wave-mask
-    // idiom and are not handled here yet.)
+    // PC-relative field. Conditional branches use the mask-intersection
+    // paths above rather than this unconditional opcode.
     SDLoc DL(N);
     SDValue Chain = N->getOperand(0);
     SDValue Target = N->getOperand(1);

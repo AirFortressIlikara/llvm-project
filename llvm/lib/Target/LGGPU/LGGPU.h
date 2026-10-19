@@ -1,7 +1,8 @@
 //===-- LGGPU.h - Top-level interface for LGGPU target ----------*- C++ -*-===//
 //
-// Phase 2: minimal llc kernel code generation (straight-line i32/f32,
-// flat memory, simple branches).
+// Shared entry points for instruction selection, IR contract checks,
+// bounded atomic expansion and late result-completion checks. Supported IR
+// shapes are defined by those implementations, not inferred from this header.
 //
 //===----------------------------------------------------------------------===//
 
