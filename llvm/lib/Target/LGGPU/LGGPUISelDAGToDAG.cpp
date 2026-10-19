@@ -3798,7 +3798,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     //   outs: VD8 (dest VGPR)
     //   ins:  PJ2 (pred), GJ11 (src0), GK11 (src1), [RD8 (vcc)], mod2, clmp1
     // We must provide ALL operands so InstrEmitter's count matches.
-    // Defaults: pred=v0 (no-pred), vcc=v0 (no-vcc), modifiers=0 (omitted).
+    // Defaults: pred=P0 (entry lane gate), vcc=ZERO (discard), modifiers=0.
     // getMachineNode args after DL+VT are the explicit input operands;
     // the output (VD8) is implicit via VT.
     SDValue Src0 = N->getOperand(0);
