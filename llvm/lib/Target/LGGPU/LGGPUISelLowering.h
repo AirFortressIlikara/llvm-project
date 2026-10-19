@@ -1,0 +1,47 @@
+//===-- LGGPUISelLowering.h - LGGPU DAG Lowering ----------------*- C++ -*-===//
+#ifndef LLVM_LIB_TARGET_LGGPU_LGGPUISELLOWERING_H
+#define LLVM_LIB_TARGET_LGGPU_LGGPUISELLOWERING_H
+
+#include "LGGPURegisterInfo.h"
+#include "llvm/CodeGen/TargetLowering.h"
+
+namespace llvm {
+
+class LGGPUSubtarget;
+
+class LGGPUTargetLowering : public TargetLowering {
+public:
+  LGGPUTargetLowering(const TargetMachine &TM, const LGGPUSubtarget &STI);
+
+  // Shift counts use one 32-bit VGPR even when the shifted value is i64.
+  // The default pointer-sized count (i64 here) inserted an unselectable
+  // zero_extend before every i32 variable shift.
+  MVT getScalarShiftAmountTy(const DataLayout &, EVT) const override {
+    return MVT::i32;
+  }
+
+  // Operation actions below are Legal or Expand; no Custom action currently
+  // needs this hook. Legality and admission checks are separate responsibilities.
+  SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
+
+  SDValue LowerFormalArguments(SDValue Chain, CallingConv::ID CallConv,
+                               bool IsVarArg,
+                               const SmallVectorImpl<ISD::InputArg> &Ins,
+                               const SDLoc &DL, SelectionDAG &DAG,
+                               SmallVectorImpl<SDValue> &InVals) const override;
+
+  SDValue LowerReturn(SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
+                      const SmallVectorImpl<ISD::OutputArg> &Outs,
+                      const SmallVectorImpl<SDValue> &OutVals, const SDLoc &DL,
+                      SelectionDAG &DAG) const override;
+
+  MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
+                                                  MachineBasicBlock *BB) const override;
+
+private:
+  const LGGPUSubtarget &Subtarget;
+};
+
+} // namespace llvm
+
+#endif

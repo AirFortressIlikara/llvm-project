@@ -110,7 +110,8 @@ public:
     renderscript32, // 32-bit RenderScript
     renderscript64, // 64-bit RenderScript
     ve,             // NEC SX-Aurora Vector Engine
-    LastArchType = ve
+    lggpu,          // LGGPU: Loongson GPU (LG200 family)
+    LastArchType = lggpu
   };
   enum SubArchType {
     NoSubArch,

@@ -12331,9 +12331,10 @@ void SelectionDAG::ReplaceAllUsesWith(SDValue FromN, SDValue To) {
 void SelectionDAG::ReplaceAllUsesWith(SDNode *From, SDNode *To) {
 #ifndef NDEBUG
   for (unsigned i = 0, e = From->getNumValues(); i != e; ++i)
-    assert((!From->hasAnyUseOfValue(i) ||
-            From->getValueType(i) == To->getValueType(i)) &&
-           "Cannot use this version of ReplaceAllUsesWith!");
+    if (!(!From->hasAnyUseOfValue(i) ||
+          From->getValueType(i) == To->getValueType(i))) {
+      errs() << "DBGRAUWFAIL:\n"; From->dump(); To->dump(); abort();
+    }
 #endif
 
   // Handle the trivial case.

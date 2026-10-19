@@ -1,0 +1,425 @@
+//===-- LGGPUISelLowering.cpp - LGGPU DAG Lowering -----------------------===//
+//
+// This file tells the generic legalizer which value types and operations the
+// target selector can handle, and maps arguments/returns to registers. Legal
+// means "leave this operation for our selector", not "all uses of this type
+// are implemented". LGGPUUnmodelledCheck diagnoses unsupported IR contracts
+// before legalization; LGGPUISelDAGToDAG performs the actual instruction choice.
+//
+// Read the register classes first, the operation actions second, and argument
+// and return lowering last. Adding a type requires all three to agree; changing
+// an action to Legal without a matching selector only postpones the failure.
+//
+//===----------------------------------------------------------------------===//
+
+#include "LGGPUISelLowering.h"
+#include "LGGPUSelectionDAGInfo.h"  // for LGGPUISD::RET_GLUE
+#include "LGGPUSubtarget.h"
+#include "llvm/CodeGen/CallingConvLower.h"
+#include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
+#include "llvm/IR/DerivedTypes.h"
+
+#define GET_REGINFO_ENUM
+#include "LGGPUGenRegisterInfo.inc"
+
+// Auto-generated calling convention tables (needs CallingConvLower.h above).
+namespace llvm {
+#include "LGGPUGenCallingConv.inc"
+} // namespace llvm
+
+using namespace llvm;
+
+LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
+                                          const LGGPUSubtarget &STI)
+    : TargetLowering(TM, STI), Subtarget(STI) {
+
+  // ---- register classes ---------------------------------------------------
+  addRegisterClass(MVT::i32, &LGGPU::VGPRRegClass);
+  addRegisterClass(MVT::f32, &LGGPU::VGPRRegClass);
+
+  // Scalar operations use SGPR (but we legalize through VGPR for simplicity
+  // in phase 2; scalar promotion can come later).
+  // A lane mask lives in a predicate register, so i1 must be PRED-class: an i1
+  // that crosses a block boundary is carried in a register, and while this was
+  // VGPR-class the boundary copy had to move a vector register into a predicate,
+  // which no instruction in this ISA does (journal §30).
+  addRegisterClass(MVT::i1, &LGGPU::PREDRegClass);
+  // 64-bit values live in a VGPR pair (see VReg64 in the generated
+  // register file).  Pointers use this pair too; the numeric meaning of the
+  // scalar descriptor pair in flat memory operations remains unresolved.
+  addRegisterClass(MVT::i64, &LGGPU::VGPR64RegClass);
+  // Internal four-word cmpswap tuple; needed by the DAG scheduler as well
+  // as allocation. This does not admit vector IR through the strict checker.
+  addRegisterClass(MVT::v3i32, &LGGPU::VGPR96RegClass);
+  addRegisterClass(MVT::v4i32, &LGGPU::VGPR128RegClass);
+  // Internal raw scalar-load results. All 8/16 words stay live as one value;
+  // fixtures extract constant words and return only a checked four-word window.
+  addRegisterClass(MVT::v8i32, &LGGPU::SGPR256RegClass);
+  addRegisterClass(MVT::v16i32, &LGGPU::SGPR512RegClass);
+  setOperationAction(ISD::INTRINSIC_W_CHAIN, MVT::v8i32, Legal);
+  setOperationAction(ISD::INTRINSIC_W_CHAIN, MVT::v16i32, Legal);
+  // f64 lives in the same even-based pair.  Registering the type is what lets
+  // the 64-bit float rows be selected at all; the ones the catalogue does not
+  // have (there is no `v_sub_f64` at all) still fail by name in the selector,
+  // and the IR pass names them first.
+  addRegisterClass(MVT::f64, &LGGPU::VGPR64RegClass);
+  // f16 lives in the *low 16 bits* of a 32-bit VGPR: every half row in the
+  // catalogue reads a single register, and the public oracle's half compares
+  // mask the operand to its low half and ignore the rest (its `cmp_f16_bits`
+  // documents that, and this round measures it).  Registering the type is what
+  // lets those rows be selected at all; the operations the catalogue has no row
+  // for are named by the IR pass before the legalizer can soften them.
+  addRegisterClass(MVT::f16, &LGGPU::VGPRRegClass);
+  // Explicit RTZ narrowing uses the half packer, not the ordinary RTNE
+  // conversion row. The IR check restricts the accepted intrinsic modes.
+  setOperationAction(ISD::FPTRUNC_ROUND, MVT::f16, Legal);
+  // Explicit LGGPU operations are selected from their intrinsic IDs.
+  setOperationAction(ISD::INTRINSIC_W_CHAIN, MVT::i32, Legal);
+  setOperationAction(ISD::INTRINSIC_W_CHAIN, MVT::i64, Legal);
+  setOperationAction(ISD::INTRINSIC_VOID, MVT::Other, Legal);
+  setOperationAction(ISD::INTRINSIC_WO_CHAIN, MVT::i32, Legal);
+  setOperationAction(ISD::INTRINSIC_WO_CHAIN, MVT::f32, Legal);
+  // i16 lives in the low 16 bits of a 32-bit VGPR for the same reason, and the
+  // public oracle's 16-bit integer compares say how it is read: the signed rows
+  // sign-extend the low half, the unsigned rows mask to it (`sext16` /
+  // `a & 0xffff` in `oracle_cmp_*_i16/u16`), and the rest of the register is
+  // ignored.  Registering the type is what lets those rows be selected; the
+  // operations the catalogue has no row for are named by the IR pass first.
+  addRegisterClass(MVT::i16, &LGGPU::VGPRRegClass);
+  // Registering the class is not enough: without these the legalizer expands
+  // f64 arithmetic into a libcall (`no libcall available for fadd`).  Only the
+  // operations below have explicit selectors; the rest keep their defaults
+  // and are refused by name in the IR pass before reaching a libcall.
+  setOperationAction(ISD::FADD, MVT::f64, Legal);
+  setOperationAction(ISD::FMUL, MVT::f64, Legal);
+  setOperationAction(ISD::FMA, MVT::f64, Legal);
+  setOperationAction(ISD::FMINNUM, MVT::f64, Legal);
+  setOperationAction(ISD::FMAXNUM, MVT::f64, Legal);
+  setOperationAction(ISD::FCEIL, MVT::f64, Legal);
+  setOperationAction(ISD::FFLOOR, MVT::f64, Legal);
+  setOperationAction(ISD::FTRUNC, MVT::f64, Legal);
+  setOperationAction(ISD::FROUNDEVEN, MVT::f64, Legal);
+  setOperationAction(ISD::FSQRT, MVT::f64, Legal);
+  setOperationAction(ISD::FDIV, MVT::f64, Legal);
+  setOperationAction(ISD::FP_EXTEND, MVT::f64, Legal);
+  setOperationAction(ISD::FP_ROUND, MVT::f32, Legal);
+  setOperationAction(ISD::SINT_TO_FP, MVT::f64, Legal);
+  setOperationAction(ISD::UINT_TO_FP, MVT::f64, Legal);
+  setOperationAction(ISD::FP_TO_SINT, MVT::f64, Legal);
+  setOperationAction(ISD::FP_TO_UINT, MVT::f64, Legal);
+
+  // ---- type legalization --------------------------------------------------
+  // 64-bit add/sub are legal here: the value type i64 is legal (VGPR pair), so
+  // there is nothing for the type legalizer to split, and the "Expand" action
+  // this used to carry could not expand either -- it aborted in
+  // LegalizeDAG (isOperationLegalOrCustom(ADD, i64) fails, so the SUB->ADD+XOR
+  // fallback is unavailable).  They are selected explicitly in
+  // LGGPUISelDAGToDAG.cpp as the vendor's carry chain.
+  setOperationAction(ISD::ADD, MVT::i64, Legal);
+  setOperationAction(ISD::SUB, MVT::i64, Legal);
+  // Bitwise operations act independently on the low and high halves.  The
+  // selector maps each half to the corresponding 32-bit vector instruction.
+  setOperationAction(ISD::AND, MVT::i64, Legal);
+  setOperationAction(ISD::OR, MVT::i64, Legal);
+  setOperationAction(ISD::XOR, MVT::i64, Legal);
+  setOperationAction(ISD::SHL, MVT::i64, Legal);
+  setOperationAction(ISD::SRL, MVT::i64, Legal);
+  setOperationAction(ISD::SRA, MVT::i64, Legal);
+  // i64 multiply is still unmodelled (no measured vendor structure yet); keep
+  // it loud rather than silently wrong.
+  setOperationAction(ISD::MUL, MVT::i64, Expand);
+  // Preserve x-floor(x) for FRACT selection. The IR guard still refuses
+  // ordinary f64 subtraction: there is no v_sub_f64 row.
+  setOperationAction(ISD::FSUB, MVT::f64, Legal);
+
+  // i32 ALU: legal (maps to v_add_i32, v_sub_i32, v_mul_i32 etc.)
+  setOperationAction(ISD::ADD, MVT::i32, Legal);
+  setOperationAction(ISD::SUB, MVT::i32, Legal);
+  setOperationAction(ISD::MUL, MVT::i32, Legal);
+  setOperationAction(ISD::AND, MVT::i32, Legal);
+  setOperationAction(ISD::OR, MVT::i32, Legal);
+  setOperationAction(ISD::XOR, MVT::i32, Legal);
+  setOperationAction(ISD::SHL, MVT::i32, Legal);
+  setOperationAction(ISD::SRL, MVT::i32, Legal);
+  setOperationAction(ISD::SRA, MVT::i32, Legal);
+  // `llvm.fshr.i32(x, x, count)` is a rotate-right.  Preserve that DAG node
+  // until selection so the one-word v_rotr_b32 row is used.
+  setOperationAction(ISD::ROTR, MVT::i32, Legal);
+  // LLVM recognizes the high half of a product of two extended i32 values
+  // as MULHU/MULHS.  Keep both operations for their signed/unsigned rows.
+  setOperationAction(ISD::MULHU, MVT::i32, Legal);
+  setOperationAction(ISD::MULHS, MVT::i32, Legal);
+  // `sext (trunc i32 x to i8/i16) to i32` reaches selection as a single
+  // SIGN_EXTEND_INREG node with an i32 source; the narrow type names the row.
+  setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i32, Legal);
+  // Each signed and unsigned min/max has a direct vector instruction.  Keep
+  // these as DAG operations so the selector preserves the comparison type.
+  setOperationAction(ISD::SMIN, MVT::i32, Legal);
+  setOperationAction(ISD::SMAX, MVT::i32, Legal);
+  setOperationAction(ISD::UMIN, MVT::i32, Legal);
+  setOperationAction(ISD::UMAX, MVT::i32, Legal);
+  // Canonical absolute differences retain their two original sources. LLVM
+  // supplies signed/unsigned magnitude semantics, including INT_MIN/MAX.
+  setOperationAction(ISD::ABDS, MVT::i32, Legal);
+  setOperationAction(ISD::ABDU, MVT::i32, Legal);
+  // These bit operations have direct unary vector instructions.  LLVM's
+  // zero-undef count form is selected intentionally: zero input is poison in
+  // that IR shape, so we do not claim a hardware result for it here.
+  setOperationAction(ISD::BITREVERSE, MVT::i32, Legal);
+  setOperationAction(ISD::CTLZ_ZERO_UNDEF, MVT::i32, Legal);
+  setOperationAction(ISD::CTTZ_ZERO_UNDEF, MVT::i32, Legal);
+  setOperationAction(ISD::CTPOP, MVT::i32, Legal);
+  setOperationAction(ISD::ABS, MVT::i32, Legal);
+
+  // f32 ALU: legal
+  setOperationAction(ISD::FADD, MVT::f32, Legal);
+  setOperationAction(ISD::FSUB, MVT::f32, Legal);
+  setOperationAction(ISD::FMUL, MVT::f32, Legal);
+  setOperationAction(ISD::FMINNUM, MVT::f32, Legal);
+  setOperationAction(ISD::FMAXNUM, MVT::f32, Legal);
+  setOperationAction(ISD::FCOPYSIGN, MVT::f32, Legal);
+  setOperationAction(ISD::FMA, MVT::f32, Legal);
+  setOperationAction(ISD::FEXP2, MVT::f32, Legal);
+  setOperationAction(ISD::FLOG2, MVT::f32, Legal);
+  setOperationAction(ISD::FLDEXP, MVT::f32, Legal);
+  // The f64 significand is a pair; the exponent remains an i32 scalar.
+  setOperationAction(ISD::FLDEXP, MVT::f64, Legal);
+  setOperationAction(ISD::FABS, MVT::f32, Legal);
+  // Rounding and square root also use the same one-source vector encoding.
+  // Keep each IR operation visible until instruction selection so it picks
+  // the corresponding ISA row rather than a generic expansion sequence.
+  setOperationAction(ISD::FCEIL, MVT::f32, Legal);
+  setOperationAction(ISD::FFLOOR, MVT::f32, Legal);
+  setOperationAction(ISD::FTRUNC, MVT::f32, Legal);
+  // llvm.roundeven.f32 has the row's nearest-integral, ties-to-even rule.
+  setOperationAction(ISD::FROUNDEVEN, MVT::f32, Legal);
+  setOperationAction(ISD::FSQRT, MVT::f32, Legal);
+
+  // Division / remainder: expand (no hardware div in phase 2 scope).
+  setOperationAction(ISD::SDIV, MVT::i32, Expand);
+  setOperationAction(ISD::UDIV, MVT::i32, Expand);
+  setOperationAction(ISD::SREM, MVT::i32, Expand);
+  setOperationAction(ISD::UREM, MVT::i32, Expand);
+  // Only explicitly permitted reciprocal forms are selected below.  All
+  // other f32 divisions fail loudly in instruction selection.
+  setOperationAction(ISD::FDIV, MVT::f32, Legal);
+  setOperationAction(ISD::FREM, MVT::f32, Expand);
+
+  // Comparisons: expand to select-based patterns for now.
+  setOperationAction(ISD::SETCC, MVT::i32, Expand);
+  setOperationAction(ISD::SETCC, MVT::f32, Expand);
+  setOperationAction(ISD::SELECT, MVT::i32, Expand);
+  setOperationAction(ISD::SELECT, MVT::f32, Expand);
+
+  // `llvm.is.fpclass.f32` keeps its own node instead of being expanded into
+  // integer bit tests in the DAG builder (that expansion needs a bitcast this
+  // backend does not select).  The selector lowers it to `v_cmpclass_f32`.
+  setOperationAction(ISD::IS_FPCLASS, MVT::f32, Legal);
+  setOperationAction(ISD::IS_FPCLASS, MVT::f16, Legal);
+  setOperationAction(ISD::IS_FPCLASS, MVT::f64, Legal);
+  setOperationAction(ISD::ATOMIC_CMP_SWAP, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_CMP_SWAP_WITH_SUCCESS, MVT::i32, Expand);
+  setOperationAction(ISD::ATOMIC_LOAD_ADD, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_ADD, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_SUB, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_SUB, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_UINC_WRAP, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_UINC_WRAP, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_UDEC_WRAP, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_UDEC_WRAP, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_XOR, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_XOR, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_AND, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_AND, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_OR, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_OR, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_SWAP, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_SWAP, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_CMP_SWAP, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_MIN, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_MIN, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_MAX, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_MAX, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_UMIN, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_UMIN, MVT::i64, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_UMAX, MVT::i32, Legal);
+  setOperationAction(ISD::ATOMIC_LOAD_UMAX, MVT::i64, Legal);
+  // `llvm.frexp` builds an `ISD::FFREXP` node with two results (the mantissa
+  // and the unbiased exponent).  Keeping it Legal stops the legalizer from
+  // expanding it into a libcall this backend has no name for; the selector
+  // emits the two single-word rows.
+  setOperationAction(ISD::FFREXP, MVT::f32, Legal);
+  setOperationAction(ISD::FFREXP, MVT::f64, Legal);
+  // `llvm.fshr.i32` keeps its own node and is lowered to `v_bitalign_b32`,
+  // whose semantics are exactly `((hi << 32) | lo) >> (n & 31)`.  `FSHL` is
+  // deliberately left to the generic expansion: expressing it through the same
+  // row needs `32 - s`, and building that subtraction during ISel would need an
+  // arithmetic node the selector has already walked past (or two extra words
+  // to materialise the constant).
+  setOperationAction(ISD::FSHR, MVT::i32, Legal);
+
+  // Extensions: expand.
+  setOperationAction(ISD::SIGN_EXTEND, MVT::i32, Expand);
+  setOperationAction(ISD::ZERO_EXTEND, MVT::i32, Expand);
+  setOperationAction(ISD::ANY_EXTEND, MVT::i32, Expand);
+  setOperationAction(ISD::TRUNCATE, MVT::i32, Expand);
+
+  // These i32/f32 conversions have direct vector rows.  Source width is
+  // checked in the selector; wider forms must not use a 32-bit instruction.
+  setOperationAction(ISD::SINT_TO_FP, MVT::f32, Legal);
+  setOperationAction(ISD::UINT_TO_FP, MVT::f32, Legal);
+  setOperationAction(ISD::FP_TO_SINT, MVT::i32, Legal);
+  setOperationAction(ISD::FP_TO_UINT, MVT::i32, Legal);
+
+  // Memory: flat loads/stores are legal.
+  setOperationAction(ISD::LOAD, MVT::v3i32, Legal);
+  setOperationAction(ISD::STORE, MVT::v3i32, Legal);
+  setOperationAction(ISD::LOAD, MVT::v4i32, Legal);
+  setOperationAction(ISD::STORE, MVT::v4i32, Legal);
+  setOperationAction(ISD::LOAD, MVT::i32, Legal);
+  setOperationAction(ISD::LOAD, MVT::f32, Legal);
+  setOperationAction(ISD::STORE, MVT::i32, Legal);
+  setOperationAction(ISD::STORE, MVT::f32, Legal);
+
+  // No stack operations.
+  setOperationAction(ISD::DYNAMIC_STACKALLOC, MVT::i32, Expand);
+  setOperationAction(ISD::STACKSAVE, MVT::i32, Expand);
+  setOperationAction(ISD::STACKRESTORE, MVT::i32, Expand);
+
+  // BR_CC expands to the comparison paths below. DAGCombine only folds
+  // `brcond(setcc)` into BR_CC when this action is legal *for the compared
+  // type*, so the f32 row is not a formality: without it an f32 comparison
+  // stayed a BR_CC node and reached instruction selection unhandled, instead
+  // of taking the same mask idiom as i32.
+  setOperationAction(ISD::BR_CC, MVT::i32, Expand);
+  setOperationAction(ISD::BR_CC, MVT::f32, Expand);
+  // Native scalar address pairs support a uniform 64-bit indirect target.
+  setOperationAction(ISD::BRIND, MVT::i64, Legal);
+  setOperationAction(ISD::BlockAddress, MVT::i64, Legal);
+
+  // Constants.
+  setOperationAction(ISD::ConstantFP, MVT::f32, Legal);
+  // Same for the 64-bit form: without it the constant is materialised through a
+  // constant pool as an i64 bitcast, which this backend has no relocations for
+  // ("Cannot select: i64 = ConstantPool<...>").
+  setOperationAction(ISD::ConstantFP, MVT::f64, Legal);
+  // A half literal is materialised by the same `v_mov_imm_b32`: its 16-bit
+  // pattern lands in the low half of the destination, which is where every
+  // half row reads it.
+  setOperationAction(ISD::ConstantFP, MVT::f16, Legal);
+  setOperationAction(ISD::Constant, MVT::i32, Legal);
+
+  // Calls / returns: not used in GPU kernel model.
+  setOperationAction(ISD::CALLSEQ_START, MVT::Other, Expand);
+  setOperationAction(ISD::CALLSEQ_END, MVT::Other, Expand);
+
+  computeRegisterProperties(Subtarget.getRegisterInfo());
+}
+
+SDValue LGGPUTargetLowering::LowerFormalArguments(
+    SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
+    const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &DL,
+    SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
+  // Analyze arguments using the generated CC tables.
+  SmallVector<CCValAssign, 16> ArgLocs;
+  CCState CCInfo(CallConv, IsVarArg, DAG.getMachineFunction(), ArgLocs,
+                 *DAG.getContext());
+  CCInfo.AnalyzeFormalArguments(Ins, CC_LGGPU);
+
+  MachineFunction &MF = DAG.getMachineFunction();
+  MachineBasicBlock &EntryMBB = MF.front();
+
+  // P0 is the lane gate the vector ALU ops name as their PJ2 operand.  The
+  // vendor's codegen uses `p0` without defining it (see its add kernel:
+  // `v_add.i32 p0, v0, v0, v1, s6`), i.e. it holds the initial active-lane
+  // mask at function entry.  Declaring it live-in is what makes those uses
+  // legal for the register allocator; without it the allocator aborts with
+  // "Using an undefined physical register" as soon as it has to compute a
+  // predicate's liveness.
+  EntryMBB.addLiveIn(LGGPU::P0);
+  // Flat memory names s20-s21 directly.  They are supplied by the execution
+  // envelope, so the verifier must see both halves as entry live-ins.
+  EntryMBB.addLiveIn(LGGPU::S20);
+  EntryMBB.addLiveIn(LGGPU::S21);
+
+  // Capture every argument as a virtual live-in. A later definition of its
+  // ABI register (including a return value) must not change the input value.
+  // Keeping a physical CopyFromReg as the value allowed it to slide past a
+  // return-register overwrite; the raw X2 no-read control exposed that bug.
+  for (unsigned i = 0, e = ArgLocs.size(); i != e; ++i) {
+    CCValAssign &VA = ArgLocs[i];
+    if (VA.isRegLoc()) {
+      EVT RegVT = VA.getLocVT();
+      Register Reg = VA.getLocReg();
+      if (RegVT == MVT::i64 || RegVT == MVT::f64) {
+        // The CC assigns the even base of a pair (TableGen's RegisterTuples
+        // names are not referenceable from a calling convention); the value
+        // itself lives in the tuple register having that base as sub0.
+        Register Pair = Subtarget.getRegisterInfo()->getMatchingSuperReg(
+            Reg, sub0, &LGGPU::VGPR64RegClass);
+        assert(Pair && "64-bit argument must land on an even VGPR base");
+        Reg = Pair;
+      }
+      Register Input = MF.addLiveIn(Reg, getRegClassFor(RegVT.getSimpleVT()));
+      SDValue Arg = DAG.getCopyFromReg(Chain, DL, Input, RegVT);
+      InVals.push_back(Arg);
+    } else {
+      // Stack arguments are outside phase 2, but say *which* value type landed
+      // there: CC_LGGPU has no rule for i1 (or any other type we have not
+      // modelled), so an `i1` argument is silently assigned to the stack and
+      // used to report the same bare "stack arguments not supported" as a
+      // genuine stack argument -- which sends the reader looking for something
+      // that is not in the source.
+      DAG.getContext()->emitError(
+          Twine("phase 2 has no stack argument: value type ") +
+          Twine(EVT(VA.getValVT()).getEVTString()) + " (argument " + Twine(i) +
+          ") was assigned to the stack");
+      llvm_unreachable("stack arguments not supported in phase 2");
+    }
+  }
+  return Chain;
+}
+
+SDValue LGGPUTargetLowering::LowerReturn(
+    SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
+    const SmallVectorImpl<ISD::OutputArg> &Outs,
+    const SmallVectorImpl<SDValue> &OutVals, const SDLoc &DL,
+    SelectionDAG &DAG) const {
+  // Analyze return values.
+  SmallVector<CCValAssign, 16> RVLocs;
+  CCState CCInfo(CallConv, IsVarArg, DAG.getMachineFunction(), RVLocs,
+                 *DAG.getContext());
+  CCInfo.AnalyzeReturn(Outs, RetCC_LGGPU);
+
+  // Copy return values to registers.
+  SmallVector<SDValue, 4> RetOps;
+  RetOps.push_back(Chain);
+  for (unsigned i = 0, e = RVLocs.size(); i != e; ++i) {
+    CCValAssign &VA = RVLocs[i];
+    assert(VA.isRegLoc() && "phase 2 only supports register returns");
+    Register Reg = VA.getLocReg();
+    if (VA.getLocVT() == MVT::i64 || VA.getLocVT() == MVT::f64) {
+      Register Pair = Subtarget.getRegisterInfo()->getMatchingSuperReg(
+          Reg, sub0, &LGGPU::VGPR64RegClass);
+      assert(Pair && "64-bit return must land on an even VGPR base");
+      Reg = Pair;
+    }
+    Chain = DAG.getCopyToReg(Chain, DL, Reg, OutVals[i], SDValue());
+    RetOps.push_back(DAG.getRegister(Reg, VA.getLocVT()));
+  }
+  RetOps[0] = Chain;
+  return DAG.getNode(LGGPUISD::RET_GLUE, DL, MVT::Other, RetOps);
+}
+
+SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
+                                            SelectionDAG &DAG) const {
+  // Phase 2: all operations are either Legal or Expanded above.
+  // This hook is reserved for future custom lowering.
+  return SDValue();
+}
+
+MachineBasicBlock *LGGPUTargetLowering::EmitInstrWithCustomInserter(
+    MachineInstr &MI, MachineBasicBlock *BB) const {
+  llvm_unreachable("no custom inserter needed in phase 2");
+}

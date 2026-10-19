@@ -1,0 +1,526 @@
+// LG200 operations with no equivalent generic LLVM arithmetic expression.
+// Keep signatures explicit; each new operation needs its own KCD evidence.
+let TargetPrefix = "lggpu" in {
+  // Raw descriptor words: first-active-lane address low/high, then 8 and
+  // 0x27fac. This constructs registers; it does not validate or publish a
+  // resource and is not an LLVM/OpenCL pointer ABI. Metadata units and the
+  // descriptor's hardware consumption need their own memory tests.
+  // Raw scalar flat reads: address is first-lane uniformized by selection.
+  // No general pointer ABI or memory-order contract is implied.
+  def int_lggpu_load_scalar_flat_w4 : Intrinsic<[llvm_v4i32_ty], [llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_scalar_flat_w1 : Intrinsic<[llvm_i32_ty], [llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_scalar_flat_w2 : Intrinsic<[llvm_i64_ty], [llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Raw scalar buffer reads consume all four descriptor words.
+  def int_lggpu_load_scalar_flat_w8 : Intrinsic<[llvm_v8i32_ty], [llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_scalar_flat_w16 : Intrinsic<[llvm_v16i32_ty], [llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_scalar_buffer_w8 : Intrinsic<[llvm_v8i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_scalar_buffer_w16 : Intrinsic<[llvm_v16i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Metadata window matches the owned 64-byte wide-read test buffer.
+  def int_lggpu_buffer_descriptor64 : Intrinsic<[llvm_v4i32_ty], [llvm_i64_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_scalar_buffer_w4 : Intrinsic<[llvm_v4i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_scalar_buffer_w1 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_scalar_buffer_w2 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_buffer_descriptor : Intrinsic<[llvm_v4i32_ty], [llvm_i64_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  // Fixed float layouts only: channels is an immediate 1, 2, 3 or 4.
+  // C1/C2 have an 8-byte extent; C3/C4 have 16. Address is read from first lane.
+  def int_lggpu_buffer_descriptor_f32 : Intrinsic<[llvm_v4i32_ty],
+      [llvm_i64_ty, llvm_i32_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn, ImmArg<ArgIndex<1>>]>;
+  // Return the component bit patterns. No numeric conversion is implied by
+  // the LLVM integer/vector result type; use the matching f32 descriptor.
+  def int_lggpu_load_buffer_fmtdesc_c2 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_buffer_fmtdesc_c3 : Intrinsic<[llvm_v3i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_buffer_fmtdesc_c4 : Intrinsic<[llvm_v4i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Raw B32 at descriptor base, offset zero. Conservative ordered memory
+  // effects; no ordinary LLVM pointer/address-space interpretation.
+  def int_lggpu_load_buffer_b32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Execution-environment read. The selector is an immediate register id;
+  // the compute launch gates the value to a constant on this part, and the
+  // result is a plain i32 value, not an address or a status semantic.
+  def int_lggpu_getreg : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn,
+       ImmArg<ArgIndex<0>>]>;
+  // Raw formatted load, one component, format taken from the resource
+  // descriptor at the descriptor base with offset zero.  The public format
+  // decode is UNRESOLVED; with the verified raw descriptor the word passes
+  // through unchanged, and that is the only mapping this interface promises.
+  def int_lggpu_load_buffer_fmtdesc_c1 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Uses the public bit27-set assembly template at zero offset.
+  // Raw u8 at descriptor base; i32 result is extended by the native row.
+  def int_lggpu_load_buffer_u8 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Uses the public bit27-set assembly template at zero offset.
+  // Raw i8 at descriptor base; i32 result is extended by the native row.
+  def int_lggpu_load_buffer_i8 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Raw u16 at descriptor base; i32 result is extended by the native row.
+  def int_lggpu_load_buffer_u16 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Raw i16 at descriptor base; i32 result is extended by the native row.
+  def int_lggpu_load_buffer_i16 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Reserved after a real KCD/CPU counterexample in the raw descriptor
+  // profile. Format decoding is not established; the admission gate refuses
+  // this call instead of silently treating it as a raw 32-bit read.
+  def int_lggpu_load_buffer_fmtinst_c1 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Raw two-word read at descriptor base; returns both halves as i64.
+  def int_lggpu_load_buffer_b64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Packed float component bit patterns, at zero offset in the directly
+  // matching descriptor.f32 layout. Both halves of every pair stay live.
+  def int_lggpu_store_buffer_fmtdesc_c1 : Intrinsic<[], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_store_buffer_fmtdesc_c2 : Intrinsic<[], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_store_buffer_fmtdesc_c3 : Intrinsic<[], [llvm_v4i32_ty, llvm_i64_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_store_buffer_fmtdesc_c4 : Intrinsic<[], [llvm_v4i32_ty, llvm_i64_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Raw B32 store at descriptor base. Ordered effects, no pointer ABI claim.
+  def int_lggpu_store_buffer_b32 : Intrinsic<[], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Uses the public bit27-set template; writes only the low byte.
+  // Only the low 8 bits of data update the addressed buffer word.
+  def int_lggpu_store_buffer_b8 : Intrinsic<[], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Only the low 16 bits of data update the addressed buffer word.
+  def int_lggpu_store_buffer_b16 : Intrinsic<[], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Raw single-lane buffer RMW: data occupies the same word as returned old.
+  def int_lggpu_atomic_buffer_add_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_swap_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_and_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_or_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_xor_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Signedness changes only the native comparison; data/old remain i32 bits.
+  def int_lggpu_atomic_buffer_smin_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_smax_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_umin_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_umax_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // These native rows omit the bl2 wire operand; threshold/data stays i32.
+  def int_lggpu_atomic_buffer_inc_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_dec_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_sub_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Full pair RMW: both incoming data words and both old words stay live.
+  def int_lggpu_atomic_buffer_add_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_swap_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_and_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_or_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_xor_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Full-width signed/unsigned compare; data and old stay complete pairs.
+  def int_lggpu_atomic_buffer_smin_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_smax_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_umin_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_umax_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Full-pair variants with the public no-bl2 operand layout.
+  def int_lggpu_atomic_buffer_inc_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_dec_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_sub_i64 : Intrinsic<[llvm_i64_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Packed compare/replacement pair; only the old low word is returned.
+  // Full compare and replacement pairs; return only the old low pair.
+  def int_lggpu_atomic_buffer_cmpswap_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_v4i32_ty, llvm_i64_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_buffer_cmpswap_i32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Four-word raw payload: two complete live vector pairs.
+  def int_lggpu_store_buffer_b128 : Intrinsic<[], [llvm_v4i32_ty, llvm_i64_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Three-word raw payload: low pair followed by one independent word.
+  def int_lggpu_store_buffer_b96 : Intrinsic<[], [llvm_v4i32_ty, llvm_i64_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Complete two-word raw store; both i64 halves are live vector data.
+  def int_lggpu_store_buffer_b64 : Intrinsic<[], [llvm_v4i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Sixteen-byte raw descriptor variant for an owned 16-byte probe BO.
+  def int_lggpu_buffer_descriptor16 : Intrinsic<[llvm_v4i32_ty], [llvm_i64_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  // Exactly three live words; the fourth register is not part of the result.
+  def int_lggpu_load_buffer_b96 : Intrinsic<[llvm_v3i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_buffer_b128 : Intrinsic<[llvm_v4i32_ty], [llvm_v4i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Native selection operand is zero; data occupies the first source field.
+  // read.lane.zero reads active lane zero into a scalar word. broadcast.zero
+  // requires an explicit first-lane scalar producer, then returns a vector
+  // word. Neither interface promises empty-mask or arbitrary-lane semantics.
+  def int_lggpu_read_lane_zero : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_broadcast_zero : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  // Reserved, rejected pending resolution of KCD counterexamples.
+  // Raw low-half conversion: source is the low signed/unsigned 16-bit word;
+  // result bits 15:0 hold binary16. Callers mask the unspecified upper half.
+  // No source modifiers or clamp; this is not an ordinary i32 conversion.
+  def int_lggpu_cvt_f16_i16 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrNoMem, IntrWillReturn]>;
+  def int_lggpu_cvt_f16_u16 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrNoMem, IntrWillReturn]>;
+  // Raw native SM byte offsets, not LLVM/OpenCL local pointers. The physical
+  // storage identity is still unresolved. Keep memory effects conservative
+  // and ordered; do not describe these operations as ordinary pointer loads.
+  def int_lggpu_load_sm_i32 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Raw matrix-plane read. Only address zero in the current single-lane
+  // native context has an established ordinary-SM mapping. Do not use this
+  // as a general local-pointer load or infer the other planes/lane layout.
+  def int_lggpu_load_sm_matrix_x1 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // X2 defines a complete result pair. In the tested single-lane context,
+  // address zero returns SM[0] in both words, not consecutive SM[0]/SM[4].
+  // Keep this a raw matrix operation; its general plane/lane map is unknown.
+  def int_lggpu_load_sm_matrix_x2 : Intrinsic<[llvm_i64_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Reserved: X4 plane/lane mapping is not established. Both the replicated
+  // and contiguous four-word KCD references failed; reject calls explicitly.
+  // Keep the identifier for frozen diagnostics, not as an enabled interface.
+  def int_lggpu_load_sm_matrix_x4 : Intrinsic<[llvm_v4i32_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_store_sm_i32 : Intrinsic<[], [llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // B64 transfers both consecutive data registers; offset remains i32.
+  def int_lggpu_load_sm_i64 : Intrinsic<[llvm_i64_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_store_sm_i64 : Intrinsic<[], [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Raw swizzle forms retain an explicit native address word. Their mapping
+  // is an execution-environment contract, not an ordinary pointer/LDS ABI.
+  // Keep both data words and conservative memory ordering, like raw SM B64.
+  def int_lggpu_load_sm_swizzle_i64 : Intrinsic<[llvm_i64_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_store_sm_swizzle_i64 : Intrinsic<[], [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Raw SM permutation fields: VJ8 address/index, VK8 data. Their cross-lane
+  // mapping depends on native launch state; these are not generic shuffles.
+  // Conservatively order them with SM accesses and convergence boundaries.
+  def int_lggpu_perm_sm_i32 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_bperm_sm_i32 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Narrow loads return the sign/zero extended i32; narrow stores use
+  // only the low byte/half of their i32 data operand.
+  def int_lggpu_load_sm_u8 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_sm_i8 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_sm_u16 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_load_sm_i16 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_store_sm_i8 : Intrinsic<[], [llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_store_sm_i16 : Intrinsic<[], [llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Raw SM RMW: return the pre-add word at byte offset, then write old+data.
+  // This does not assign LLVM local pointers or general atomic ordering to SM.
+  def int_lggpu_atomic_sm_add_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Native B64 add: an i32 byte offset and a complete i64 addend -> old i64.
+  // Keep the ordered raw-SM contract; do not imply LLVM local-pointer identity.
+  def int_lggpu_atomic_sm_add_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Complete unsigned 64-bit subtraction, modulo 2^64. Both return old.
+  // sub writes old-data; rsub writes data-old. Offset is a raw SM byte offset.
+  def int_lggpu_atomic_sm_sub_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Reserved diagnostic ID: the overlapping old/data KCD layout failed.
+  // UnmodelledCheck rejects this ID; there is no selector until understood.
+  def int_lggpu_atomic_sm_rsub_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Unsigned thresholded SM updates return old. inc writes old+1 below
+  // bound, otherwise zero; dec writes old-1 for 0<old<=bound, otherwise bound.
+  def int_lggpu_atomic_sm_inc_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_dec_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Full-width raw SM signed/unsigned min/max: offset,data -> old.
+  // The type is i64 for both; the intrinsic name specifies comparison order.
+  def int_lggpu_atomic_sm_smin_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_smax_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_umin_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_umax_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Full-width raw SM bitwise RMW/swap: offset, i64 data -> old i64.
+  // Ordering and address-space identity remain the same limited raw contract.
+  def int_lggpu_atomic_sm_and_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_or_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_xor_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_swap_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Native bitwise RMW/swap have the same offset,data -> old-word contract.
+  def int_lggpu_atomic_sm_and_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_or_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_xor_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_swap_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Reserved diagnostic declarations: GT failed KCD with overlapping and
+  // distinct old-value layouts; LT failed with a distinct layout. These IDs
+  // are rejected by UnmodelledCheck and have no instruction selector.
+  def int_lggpu_atomic_sm_cmpswap_gt_f32 : Intrinsic<[llvm_float_ty],
+      [llvm_i32_ty, llvm_float_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_cmpswap_lt_f32 : Intrinsic<[llvm_float_ty],
+      [llvm_i32_ty, llvm_float_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Native SM compare-exchange: offset, compare, replacement -> old word.
+  // Compare and replacement are distinct logical operands even when a probe
+  // aliases their registers. Keep the memory chain and convergence boundary;
+  // this is not LLVM/OpenCL local-pointer cmpxchg or a general ordering claim.
+  // Complete compare and replacement pairs, with a complete old-value result.
+  def int_lggpu_atomic_sm_cmpswap_i64 : Intrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i64_ty, llvm_i64_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_cmpswap_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // SUB returns old and writes old-data.
+  // Arithmetic wraps modulo 2^32; neither adds LLVM atomic ordering semantics.
+  def int_lggpu_atomic_sm_sub_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Reverse subtract expands to an integer compare-exchange retry loop.
+  // The native RSUB row remains unselected after its KCD counterexamples.
+  def int_lggpu_atomic_sm_rsub_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Integer min/max compare old and data in the named signedness.
+  // They return old and write the selected word at the native byte offset.
+  def int_lggpu_atomic_sm_smin_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_smax_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_umin_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_umax_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // INC writes old+1 below bound, otherwise zero. DEC writes old-1 for
+  // 0<old<=bound, otherwise bound. Both return old; bound is unsigned i32.
+  def int_lggpu_atomic_sm_inc_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_atomic_sm_dec_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+
+  // Scalar immediate subtract-with-borrow. The middle argument is a full
+  // 32-bit literal; borrow is a word interpreted as (borrow != 0), not &1.
+  // Data and borrow must be explicit read.first.lane results. Selection
+  // stages the word through a scalar MOV and glues it to the SCC consumer.
+  // Reverse form computes literal-data-borrow. Neither returns borrow-out.
+  def int_lggpu_subb_imm_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty, llvm_i32_ty],
+      [IntrNoMem, IntrWillReturn, ImmArg<ArgIndex<1>>]>;
+  def int_lggpu_subbrev_imm_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty, llvm_i32_ty],
+      [IntrNoMem, IntrWillReturn, ImmArg<ArgIndex<1>>]>;
+
+  // Select low/high word of a literal pair with (uniform_index & 1).
+  // The index must be an explicit first-active-lane read in this block.
+  // This is a value operation, not access to arbitrary physical registers.
+  def int_lggpu_extract_sgpr_word : Intrinsic<[llvm_i32_ty],
+      [llvm_i64_ty, llvm_i32_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn, ImmArg<ArgIndex<0>>]>;
+
+  // Untyped immediate equality writes SCC. Materialize its truth as 0/1;
+  // do not expose or assume SCC's undocumented full-width representation.
+  // Data must come from a same-block explicit first-active-lane read.
+  def int_lggpu_legacy_eq_imm_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn, ImmArg<ArgIndex<1>>]>;
+
+  // RD8=SCC legacy register comparison: captured inequality truth, 0/1.
+  // Unlike the immediate opcode, equal inputs clear the condition flag.
+  // Both words must be explicit same-block first-active-lane results.
+  def int_lggpu_legacy_ne_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+
+  // Read the first active lane into the scalar register domain. The selected
+  // lane depends on the execution mask, so preserve convergence boundaries.
+  def int_lggpu_read_first_lane : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  // Read both words with the same active mask into one scalar pair.
+  def int_lggpu_read_first_lane_i64 : Intrinsic<[llvm_i64_ty], [llvm_i64_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  // Hardware lane identifier. It depends on the executing lane, so callers
+  // must not move it across convergence boundaries as a uniform constant.
+  // A chain preserves its order relative to explicit execution-mask writes.
+  def int_lggpu_thread_id : Intrinsic<[llvm_i32_ty], [],
+      [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Explicit native P0 state change. Callers must restore the entry mask
+  // before returning or consuming an interface configured for that mask.
+  // The literal form makes the exact transition visible in emitted code.
+  def int_lggpu_set_exec_mask : Intrinsic<[], [llvm_i32_ty],
+      [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Native 8816 MMA with an explicit zero accumulator. A/B each occupy
+  // four consecutive words; reserve the result quad even though only its
+  // first two channels have established values.
+  foreach A = ["i8", "u8"] in {
+    foreach B = ["i8", "u8"] in {
+      def int_lggpu_mma_8816_#A#_#B#_zero :
+        Intrinsic<[llvm_v4i32_ty], [llvm_v4i32_ty, llvm_v4i32_ty],
+                  [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+    }
+  }
+  // Conservative 323216 boundary: constant repeated-word A/B, C=A, channel
+  // zero only. Mixed words are rejected: their layout remains unknown. The selected
+  // pseudo destroys all VGPR state, rather than inventing a result-window
+  // width from the mnemonic. Callers cannot keep unrelated vectors across it.
+  foreach A = ["i8", "u8"] in {
+    foreach B = ["i8", "u8"] in {
+      def int_lggpu_mma_323216_#A#_#B#_acc :
+        Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_v4i32_ty, llvm_v4i32_ty],
+                  [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+    }
+  }
+  def int_lggpu_barrier : Intrinsic<[], [],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Native per-lane mask-count operation, not generic ctpop. Preserve
+  // convergence boundaries: the result may depend on the executing lane
+  // and mask context. KCD currently validates lane zero only.
+  def int_lggpu_mbcnt : Intrinsic<[llvm_i32_ty], [llvm_i32_ty, llvm_i32_ty],
+                                  [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  // Observe instruction position and emit one explicit padding word. Keep
+  // both ordered and observable: merging GETPC calls or deleting a NOP would
+  // change the position being observed, even though neither accesses memory.
+  def int_lggpu_getpc : Intrinsic<[llvm_i64_ty], [],
+                                 [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_nop : Intrinsic<[], [],
+                               [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Explicit native constant-predicate compares. The last i32 argument is
+  // 0 (always false) or 1 (always true). Return the comparison mask AND P0,
+  // not an unconstrained mask containing inactive lanes. The immediate forms
+  // require a constant RHS. Generic comparisons still fold normally.
+  def int_lggpu_cmp_constant_i16 : Intrinsic<[llvm_i32_ty],
+      [llvm_i16_ty, llvm_i16_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_u16 : Intrinsic<[llvm_i32_ty],
+      [llvm_i16_ty, llvm_i16_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_u32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_i64 : Intrinsic<[llvm_i32_ty],
+      [llvm_i64_ty, llvm_i64_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_u64 : Intrinsic<[llvm_i32_ty],
+      [llvm_i64_ty, llvm_i64_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_f16 : Intrinsic<[llvm_i32_ty],
+      [llvm_half_ty, llvm_half_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_f32 : Intrinsic<[llvm_i32_ty],
+      [llvm_float_ty, llvm_float_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_f64 : Intrinsic<[llvm_i32_ty],
+      [llvm_double_ty, llvm_double_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_imm_i16 : Intrinsic<[llvm_i32_ty],
+      [llvm_i16_ty, llvm_i16_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_imm_u16 : Intrinsic<[llvm_i32_ty],
+      [llvm_i16_ty, llvm_i16_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_imm_i32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_imm_u32 : Intrinsic<[llvm_i32_ty],
+      [llvm_i32_ty, llvm_i32_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_imm_f16 : Intrinsic<[llvm_i32_ty],
+      [llvm_half_ty, llvm_half_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_cmp_constant_imm_f32 : Intrinsic<[llvm_i32_ty],
+      [llvm_float_ty, llvm_float_ty, llvm_i32_ty], [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  // Scalar bit-mask utilities. The argument must come directly from
+  // read.first.lane; a varying i32 is not implicitly made uniform. QUADMASK
+  // compresses eight nonzero nibbles to bits 0..7, WQM expands each nonzero
+  // nibble to 0xf. These return values, not execution-mask state changes.
+  def int_lggpu_quadmask_i32 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+                                       [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_wqm_i32 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+                                  [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  // Native trigonometric estimates. The input is a fraction of a full turn
+  // (1.0 means 2*pi radians), not the radians accepted by llvm.sin/llvm.cos.
+  // These expose the hardware operation without promising IEEE accuracy or
+  // a software range reduction for large/non-finite inputs.
+  def int_lggpu_sin_turns_f32 : Intrinsic<[llvm_float_ty], [llvm_float_ty],
+                                        [IntrNoMem, IntrWillReturn]>;
+  def int_lggpu_cos_turns_f32 : Intrinsic<[llvm_float_ty], [llvm_float_ty],
+                                        [IntrNoMem, IntrWillReturn]>;
+  // Native cube-map terms, with coordinates in x,y,z order. Each operation
+  // directly selects its native instruction; no generic IEEE expansion is
+  // assumed. Finite-input KCD tests pin ties, signed zero and subnormals.
+  def int_lggpu_cubema_f32 : Intrinsic<[llvm_float_ty],
+      [llvm_float_ty, llvm_float_ty, llvm_float_ty], [IntrNoMem, IntrWillReturn]>;
+  def int_lggpu_cubeface_f32 : Intrinsic<[llvm_float_ty],
+      [llvm_float_ty, llvm_float_ty, llvm_float_ty], [IntrNoMem, IntrWillReturn]>;
+  def int_lggpu_cubes_f32 : Intrinsic<[llvm_float_ty],
+      [llvm_float_ty, llvm_float_ty, llvm_float_ty], [IntrNoMem, IntrWillReturn]>;
+  def int_lggpu_cubet_f32 : Intrinsic<[llvm_float_ty],
+      [llvm_float_ty, llvm_float_ty, llvm_float_ty], [IntrNoMem, IntrWillReturn]>;
+}

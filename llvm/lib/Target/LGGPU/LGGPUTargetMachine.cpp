@@ -1,0 +1,85 @@
+//===-- LGGPUTargetMachine.cpp - Define TargetMachine for LGGPU -----------===//
+#include "LGGPUTargetMachine.h"
+#include "LGGPU.h"
+#include "TargetInfo/LGGPUTargetInfo.h"
+#include "llvm/CodeGen/Passes.h"
+#include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
+#include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/PassRegistry.h"
+#include "llvm/Support/Compiler.h"
+#include "llvm/Target/TargetOptions.h"
+#include <optional>
+
+using namespace llvm;
+
+extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void
+LLVMInitializeLGGPUTarget() {
+  RegisterTargetMachine<LGGPUTargetMachine> X(getTheLGGPUTarget());
+  initializeLGGPUFlatLoadFencePass(*PassRegistry::getPassRegistry());
+  initializeLGGPUUnmodelledCheckPass(*PassRegistry::getPassRegistry());
+  initializeLGGPULowerSMAtomicsPass(*PassRegistry::getPassRegistry());
+}
+
+static Reloc::Model getEffectiveRelocModel(std::optional<Reloc::Model> RM) {
+  return RM.value_or(Reloc::Static);
+}
+
+LGGPUTargetMachine::LGGPUTargetMachine(
+    const Target &T, const Triple &TT, StringRef CPU, StringRef FS,
+    const TargetOptions &Options, std::optional<Reloc::Model> RM,
+    std::optional<CodeModel::Model> CM, CodeGenOptLevel OL, bool JIT)
+    : CodeGenTargetMachineImpl(
+          T, "e-p:64:64-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n32-S64", TT, CPU, FS, Options,
+          getEffectiveRelocModel(RM),
+          getEffectiveCodeModel(CM, CodeModel::Small), OL),
+      Subtarget(TT, CPU, FS, *this, Options, getCodeModel(), OL),
+      TLOF(std::make_unique<TargetLoweringObjectFileELF>()) {
+  initAsmInfo();
+}
+
+namespace {
+class LGGPUPassConfig : public TargetPassConfig {
+public:
+  LGGPUPassConfig(LGGPUTargetMachine &TM, PassManagerBase &PM)
+      : TargetPassConfig(TM, PM) {}
+
+  LGGPUTargetMachine &getLGGPUTargetMachine() const {
+    return getTM<LGGPUTargetMachine>();
+  }
+
+  bool addInstSelector() override;
+  void addIRPasses() override;
+  void addPreEmitPass() override;
+};
+} // namespace
+
+TargetPassConfig *LGGPUTargetMachine::createPassConfig(PassManagerBase &PM) {
+  return new LGGPUPassConfig(*this, PM);
+}
+
+// The generic pipeline still owns legalization, scheduling and allocation.
+// These hooks add only LGGPU-specific steps; they are not independent compiler
+// implementations. In particular, do not move the late completion checks
+// before scheduling, where a dependent read could be moved ahead of the wait.
+bool LGGPUPassConfig::addInstSelector() {
+  addPass(createLGGPUISelDag(getLGGPUTargetMachine()));
+  return false;
+}
+
+void LGGPUPassConfig::addIRPasses() {
+  // Run after the generic IR passes and last before instruction selection:
+  // this is the last point that sees the IR as written, ahead of the type
+  // legalizer that turns an unmodelled f64 operation into an anonymous
+  // "unsupported library call operation".
+  TargetPassConfig::addIRPasses();
+  addPass(createLGGPULowerSMAtomicsPass());
+  addPass(createLGGPUUnmodelledCheckPass());
+}
+
+void LGGPUPassConfig::addPreEmitPass() {
+  TargetPassConfig::addPreEmitPass();
+  // Flat-load completion is the only target-specific late machine pass.
+  // Branches keep the straightforward per-block lowering from ISel.
+  addPass(createLGGPUFlatLoadFencePass());
+}
