@@ -19,9 +19,9 @@
 // mapping.  This IR pass keeps their diagnostic specific and prevents an
 // unsupported operation from reaching an accidental legalization path.
 //
-// The check runs as an IR pass before instruction selection (from
-// `LGGPUPassConfig::addIRPasses`), which is the last point before the type
-// legalizer that builds those libcalls.  It reports one clean line and exits
+// The check runs from LGGPUPassConfig::addIRPasses before instruction
+// selection and its type legalizer. Generic IR preparation can still follow
+// this hook; the input here is not necessarily the source IR as written.  It reports one clean line and exits
 // with status 1 -- deliberately `report_fatal_error(..., GenCrashDiag=false)`
 // instead of `emitError` plus an assertion: during codegen a diagnostic handler
 // is installed that records errors without stopping, which is why the existing

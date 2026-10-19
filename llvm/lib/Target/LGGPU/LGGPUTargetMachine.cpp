@@ -68,10 +68,10 @@ bool LGGPUPassConfig::addInstSelector() {
 }
 
 void LGGPUPassConfig::addIRPasses() {
-  // Run after the generic IR passes and last before instruction selection:
-  // this is the last point that sees the IR as written, ahead of the type
-  // legalizer that turns an unmodelled f64 operation into an anonymous
-  // "unsupported library call operation".
+  // Append our IR expansion/check to the generic IR-pass hook. Generic
+  // CodeGenPrepare and ISel preparation still run afterward; this is not
+  // the final IR pass. Diagnose unsupported contracts before SelectionDAG
+  // legalization can turn them into an anonymous unsupported libcall.
   TargetPassConfig::addIRPasses();
   addPass(createLGGPULowerSMAtomicsPass());
   addPass(createLGGPUUnmodelledCheckPass());
