@@ -4562,6 +4562,15 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     SDValue Chain = N->getOperand(0);
     SDValue Value = N->getOperand(1);
     SDValue Addr = N->getOperand(2);
+    // DAG combining can fold trunc i64->i32 followed by store into a
+    // truncating STORE whose value is still a VGPR64 pair. A B8/B16/B32
+    // store consumes one physical word, so extract sub0 explicitly. Asking
+    // operand-class repair to copy the entire pair into a scalar produces an
+    // illegal V_MOV_B32 from a tuple after register allocation.
+    if (Value.getValueType() == MVT::i64 &&
+        (St->getMemoryVT() == MVT::i8 || St->getMemoryVT() == MVT::i16 ||
+         St->getMemoryVT() == MVT::i32))
+      Value = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, Value);
     // store_v_flat_*: store vj8, [vk8x2], ra8x2, bl1, bl2.  Width rows share
     // the word row's operand shape; only the opcode changes.
     // Same corpus-backed operand values as the load above.
