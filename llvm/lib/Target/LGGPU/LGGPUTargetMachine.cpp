@@ -19,6 +19,7 @@ LLVMInitializeLGGPUTarget() {
   initializeLGGPUFlatLoadFencePass(*PassRegistry::getPassRegistry());
   initializeLGGPUUnmodelledCheckPass(*PassRegistry::getPassRegistry());
   initializeLGGPULowerSMAtomicsPass(*PassRegistry::getPassRegistry());
+  initializeLGGPUOpenCLLoweringPass(*PassRegistry::getPassRegistry());
 }
 
 static Reloc::Model getEffectiveRelocModel(std::optional<Reloc::Model> RM) {
@@ -73,6 +74,7 @@ void LGGPUPassConfig::addIRPasses() {
   // the final IR pass. Diagnose unsupported contracts before SelectionDAG
   // legalization can turn them into an anonymous unsupported libcall.
   TargetPassConfig::addIRPasses();
+  addPass(createLGGPUOpenCLLoweringPass());
   addPass(createLGGPULowerSMAtomicsPass());
   addPass(createLGGPUUnmodelledCheckPass());
 }

@@ -27,6 +27,7 @@ const BlockAddress *getLGGPUIndirectBlockAddress(const Value *);
 void initializeLGGPUFlatLoadFencePass(PassRegistry &);
 void initializeLGGPUUnmodelledCheckPass(PassRegistry &);
 void initializeLGGPULowerSMAtomicsPass(PassRegistry &);
+void initializeLGGPUOpenCLLoweringPass(PassRegistry &);
 
 FunctionPass *createLGGPUISelDag(LGGPUTargetMachine &TM);
 
@@ -34,6 +35,7 @@ FunctionPass *createLGGPUFlatLoadFencePass();
 
 FunctionPass *createLGGPUUnmodelledCheckPass();
 FunctionPass *createLGGPULowerSMAtomicsPass();
+FunctionPass *createLGGPUOpenCLLoweringPass();
 
 } // namespace llvm
 
