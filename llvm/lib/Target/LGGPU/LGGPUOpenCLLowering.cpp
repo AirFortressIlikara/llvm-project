@@ -39,12 +39,18 @@ public:
       if (Name == "_Z13get_global_idj" || Name == "_Z12get_local_idj" ||
           Name == "_Z12get_group_idj" || Name == "_Z12get_work_dimv")
         Calls.push_back(Call);
+      else if (!Call->getCalledFunction()->isIntrinsic())
+        // This backend has no general call ABI. Refuse before SelectionDAG
+        // tries to construct an unsupported libcall and reaches an assertion.
+        report_fatal_error(Twine("LGGPU OpenCL call is not implemented: ") + Name,
+                           /*GenCrashDiag=*/false);
     }
     for (CallInst *Call : Calls) {
       StringRef Name = Call->getCalledFunction()->getName();
       bool WorkDim = Name == "_Z12get_work_dimv";
       if (!Call->getType()->isIntegerTy(WorkDim ? 32 : 64) ||
-          Call->arg_size() != (WorkDim ? 0u : 1u))
+          Call->arg_size() != (WorkDim ? 0u : 1u) ||
+          (!WorkDim && !Call->getArgOperand(0)->getType()->isIntegerTy(32)))
         report_fatal_error("LGGPU OpenCL builtin has an unsupported signature", false);
       unsigned Dim = 0;
       if (!WorkDim) {
