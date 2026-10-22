@@ -32,6 +32,15 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // Scalar tuples alias each half; the descriptor pair must stay reserved.
   markSuperRegs(Reserved, LGGPU::S20);
   markSuperRegs(Reserved, LGGPU::S21);
+  // The explicit native OpenCL v3 contract supplies seven uniform geometry
+  // words in high VGPRs. Keep their aliases out of the allocator as well.
+  if (MF.getFunction().hasFnAttribute("lggpu-opencl-geometry")) {
+    for (unsigned Reg : {LGGPU::V120, LGGPU::V121, LGGPU::V122, LGGPU::V123,
+                         LGGPU::V124, LGGPU::V125, LGGPU::V126}) {
+      Reserved.set(Reg);
+      markSuperRegs(Reserved, Reg);
+    }
+  }
   return Reserved;
 }
 

@@ -420,6 +420,10 @@ let TargetPrefix = "lggpu" in {
   // Hardware lane identifier. It depends on the executing lane, so callers
   // must not move it across convergence boundaries as a uniform constant.
   // A chain preserves its order relative to explicit execution-mask writes.
+  // Native OpenCL v3 launch geometry, supplied by the runtime in v120-v126.
+  // This is a software ABI, not a read of an undocumented hardware register.
+  def int_lggpu_opencl_geometry : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrNoMem, IntrWillReturn, ImmArg<ArgIndex<0>>]>;
   def int_lggpu_thread_id : Intrinsic<[llvm_i32_ty], [],
       [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   // Explicit native P0 state change. Callers must restore the entry mask

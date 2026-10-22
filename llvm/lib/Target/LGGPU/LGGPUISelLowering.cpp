@@ -126,9 +126,9 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::SHL, MVT::i64, Legal);
   setOperationAction(ISD::SRL, MVT::i64, Legal);
   setOperationAction(ISD::SRA, MVT::i64, Legal);
-  // i64 multiply is still unmodelled (no measured vendor structure yet); keep
-  // it loud rather than silently wrong.
-  setOperationAction(ISD::MUL, MVT::i64, Expand);
+  // The selector expands the low 64 bits into four measured i32 products.
+  // Keep MUL intact: the default expansion assumes a native i64 LOHI row.
+  setOperationAction(ISD::MUL, MVT::i64, Legal);
   // Preserve x-floor(x) for FRACT selection. The IR guard still refuses
   // ordinary f64 subtraction: there is no v_sub_f64 row.
   setOperationAction(ISD::FSUB, MVT::f64, Legal);

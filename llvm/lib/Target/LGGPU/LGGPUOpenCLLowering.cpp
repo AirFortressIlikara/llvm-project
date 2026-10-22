@@ -1,9 +1,9 @@
 //===-- LGGPUOpenCLLowering.cpp - bounded OpenCL execution ABI -------------===//
-// The native KCD runtime currently launches one one-dimensional work-group
-// with global offset zero. Under this explicit contract global_id.x equals
-// local_id.x, group_id is zero, and work_dim is one. This does not implement
-// arbitrary grid geometry or SIMT reconvergence. The runtime must enforce the
-// contract before submitting a kernel compiled with this option.
+// Native v3 executes a one-dimensional NDRange as serial single-wave groups.
+// The runtime supplies uniform geometry in reserved v120-v126 before entry;
+// only local_id comes from hardware. See the geometry slot map below. This
+// deliberately avoids depending on undocumented hardware group-ID selectors.
+// Straight-line IR admission remains the runtime compiler's responsibility.
 
 #include "LGGPU.h"
 #include "llvm/ADT/SmallVector.h"
@@ -21,6 +21,9 @@ using namespace llvm;
 static cl::opt<bool> OneGroup("lggpu-opencl-one-group", cl::Hidden,
     cl::desc("OpenCL ABI: one 1D work-group with global offset zero"));
 
+static cl::opt<bool> NativeGeometry("lggpu-opencl-native", cl::Hidden,
+    cl::desc("OpenCL native v3: 1D groups with runtime-supplied geometry"));
+
 namespace {
 class LGGPUOpenCLLowering : public FunctionPass {
 public:
@@ -28,8 +31,13 @@ public:
   LGGPUOpenCLLowering() : FunctionPass(ID) {}
 
   bool runOnFunction(Function &F) override {
-    if (!OneGroup)
+    if (!OneGroup && !NativeGeometry)
       return false;
+    if (OneGroup && NativeGeometry)
+      report_fatal_error("select exactly one LGGPU OpenCL ABI", false);
+    bool AddedGeometry = NativeGeometry && !F.hasFnAttribute("lggpu-opencl-geometry");
+    if (NativeGeometry)
+      F.addFnAttr("lggpu-opencl-geometry");
     SmallVector<CallInst *, 8> Calls;
     for (Instruction &I : instructions(F)) {
       auto *Call = dyn_cast<CallInst>(&I);
@@ -37,7 +45,10 @@ public:
         continue;
       StringRef Name = Call->getCalledFunction()->getName();
       if (Name == "_Z13get_global_idj" || Name == "_Z12get_local_idj" ||
-          Name == "_Z12get_group_idj" || Name == "_Z12get_work_dimv")
+          Name == "_Z12get_group_idj" || Name == "_Z12get_work_dimv" ||
+          (NativeGeometry && (Name == "_Z15get_global_sizej" ||
+           Name == "_Z14get_local_sizej" || Name == "_Z14get_num_groupsj" ||
+           Name == "_Z17get_global_offsetj")))
         Calls.push_back(Call);
       else if (!Call->getCalledFunction()->isIntrinsic())
         // This backend has no general call ABI. Refuse before SelectionDAG
@@ -61,24 +72,54 @@ public:
       }
       IRBuilder<> B(Call);
       Value *Result = ConstantInt::get(Call->getType(), WorkDim ? 1 : 0);
-      if (!WorkDim && Dim == 0 && Name != "_Z12get_group_idj") {
+      if (!WorkDim && Dim == 0 && (Name == "_Z13get_global_idj" || Name == "_Z12get_local_idj")) {
         // Use the existing convergent, chained target intrinsic so the lane
         // observation cannot be moved across execution-mask changes.
         Function *ThreadID = Intrinsic::getOrInsertDeclaration(
             F.getParent(), Intrinsic::lggpu_thread_id);
         Result = B.CreateZExt(B.CreateCall(ThreadID), Call->getType());
       }
+      if (NativeGeometry && !WorkDim) {
+        // Slots: offset low/high, group ID, local size, global size low/high,
+        // group count. Rusticl splits the API grid into single-group launches.
+        auto Geometry = [&](unsigned Slot) -> Value * {
+          Function *Read = Intrinsic::getOrInsertDeclaration(
+              F.getParent(), Intrinsic::lggpu_opencl_geometry);
+          return B.CreateZExt(B.CreateCall(Read, B.getInt32(Slot)), B.getInt64Ty());
+        };
+        auto Pair = [&](unsigned Low) -> Value * {
+          return B.CreateOr(Geometry(Low), B.CreateShl(Geometry(Low + 1), 32));
+        };
+        if (Dim != 0) {
+          bool Size = Name == "_Z15get_global_sizej" ||
+                      Name == "_Z14get_local_sizej" || Name == "_Z14get_num_groupsj";
+          Result = B.getInt64(Size ? 1 : 0);
+        } else if (Name == "_Z13get_global_idj") {
+          Result = B.CreateAdd(Pair(0), B.CreateAdd(Result,
+                       B.CreateMul(Geometry(2), Geometry(3))));
+        } else if (Name == "_Z12get_group_idj") {
+          Result = Geometry(2);
+        } else if (Name == "_Z14get_local_sizej") {
+          Result = Geometry(3);
+        } else if (Name == "_Z15get_global_sizej") {
+          Result = Pair(4);
+        } else if (Name == "_Z14get_num_groupsj") {
+          Result = Geometry(6);
+        } else if (Name == "_Z17get_global_offsetj") {
+          Result = Pair(0);
+        }
+      }
       Call->replaceAllUsesWith(Result);
       Call->eraseFromParent();
     }
-    return !Calls.empty();
+    return AddedGeometry || !Calls.empty();
   }
 };
 } // namespace
 
 char LGGPUOpenCLLowering::ID = 0;
 INITIALIZE_PASS(LGGPUOpenCLLowering, "lggpu-opencl-lowering",
-                "LGGPU OpenCL one-group builtin lowering", false, false)
+                "LGGPU OpenCL builtin lowering", false, false)
 FunctionPass *llvm::createLGGPUOpenCLLoweringPass() {
   return new LGGPUOpenCLLowering();
 }

@@ -81,6 +81,9 @@ private:
   /// 64-bit add/subtract: the vendor's two-instruction carry chain.
   void selectI64AddSub(SDNode *N);
 
+  /// Product modulo 2^64, assembled from four i32 products.
+  void selectI64Mul(SDNode *N);
+
   /// Read both words under the same active-lane gate into a real scalar pair.
   SDValue readFirstLaneI64(SDValue Address, const SDLoc &DL);
 
@@ -667,6 +670,37 @@ void LGGPUDAGToDAGISel::selectI64AddSub(SDNode *N) {
   ReplaceNode(N, Pair);
 }
 
+void LGGPUDAGToDAGISel::selectI64Mul(SDNode *N) {
+  SDLoc DL(N);
+  SDValue A = N->getOperand(0), B = N->getOperand(1);
+  SDValue A0 = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, A);
+  SDValue A1 = CurDAG->getTargetExtractSubreg(sub1, DL, MVT::i32, A);
+  SDValue B0 = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, B);
+  SDValue B1 = CurDAG->getTargetExtractSubreg(sub1, DL, MVT::i32, B);
+  auto Binary = [&](unsigned Opcode, SDValue L, SDValue R) -> SDValue {
+    SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), L, R,
+                    CurDAG->getTargetConstant(0, DL, MVT::i32),
+                    CurDAG->getTargetConstant(0, DL, MVT::i32)};
+    SDVTList Results = Opcode == LGGPU::V_ADD_U32
+                           ? CurDAG->getVTList(MVT::i32, MVT::i32)
+                           : CurDAG->getVTList(MVT::i32);
+    return SDValue(CurDAG->getMachineNode(Opcode, DL, Results, Ops), 0);
+  };
+  // (A0 + 2^32*A1)*(B0 + 2^32*B1), discarding bits >=64.
+  // The unsigned high half of A0*B0 is required even for signed IR mul:
+  // modulo-2^64 multiplication has the same bits for either signedness.
+  SDValue Low = Binary(LGGPU::V_MUL_I32, A0, B0);
+  SDValue High = Binary(LGGPU::V_MUL_HI_U32, A0, B0);
+  High = Binary(LGGPU::V_ADD_U32, High, Binary(LGGPU::V_MUL_I32, A0, B1));
+  High = Binary(LGGPU::V_ADD_U32, High, Binary(LGGPU::V_MUL_I32, A1, B0));
+  SDValue Ops[] = {
+      CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+      Low, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+      High, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+  ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                      MVT::i64, Ops));
+}
+
 void LGGPUDAGToDAGISel::selectI64Bitwise(SDNode *N) {
   SDLoc DL(N);
   unsigned Opcode = binOpToOpcode(N->getOpcode());
@@ -1063,6 +1097,10 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   if ((N->getOpcode() == ISD::ADD || N->getOpcode() == ISD::SUB) &&
       N->getValueType(0) == MVT::i64) {
     selectI64AddSub(N);
+    return;
+  }
+  if (N->getOpcode() == ISD::MUL && N->getValueType(0) == MVT::i64) {
+    selectI64Mul(N);
     return;
   }
   if ((N->getOpcode() == ISD::AND || N->getOpcode() == ISD::OR ||
@@ -1635,6 +1673,22 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   // pretending to be ordinary arithmetic or a software function call.
   if (N->getOpcode() == ISD::INTRINSIC_WO_CHAIN) {
     auto *ID = dyn_cast<ConstantSDNode>(N->getOperand(0));
+    if (ID && ID->getZExtValue() == Intrinsic::lggpu_opencl_geometry) {
+      auto *Slot = dyn_cast<ConstantSDNode>(N->getOperand(1));
+      MachineFunction &MF = CurDAG->getMachineFunction();
+      if (!MF.getFunction().hasFnAttribute("lggpu-opencl-geometry") ||
+          !Slot || Slot->getZExtValue() >= 7)
+        report_fatal_error("LGGPU geometry requires the native OpenCL v3 ABI", false);
+      static const unsigned Registers[] = {LGGPU::V120, LGGPU::V121,
+          LGGPU::V122, LGGPU::V123, LGGPU::V124, LGGPU::V125, LGGPU::V126};
+      unsigned Reg = Registers[Slot->getZExtValue()];
+      if (!MF.front().isLiveIn(Reg))
+        MF.front().addLiveIn(Reg);
+      SDValue Value = CurDAG->getCopyFromReg(CurDAG->getEntryNode(), SDLoc(N),
+                                            Reg, MVT::i32);
+      ReplaceNode(N, Value.getNode());
+      return;
+    }
     if (ID && (ID->getZExtValue() == Intrinsic::lggpu_subb_imm_i32 ||
                ID->getZExtValue() == Intrinsic::lggpu_subbrev_imm_i32)) {
       SDValue Data = N->getOperand(1), Borrow = N->getOperand(3);
