@@ -4004,6 +4004,27 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   }
 
   case ISD::SIGN_EXTEND_INREG: {
+    // A signed 32-bit index widened to size_t may reach us as INREG i64.
+    // Its old high word is unspecified. Keep the low word and construct a
+    // fresh all-zero/all-one high word from bit31; do not copy that old half.
+    if (N->getValueType(0) == MVT::i64 &&
+        cast<VTSDNode>(N->getOperand(1))->getVT() == MVT::i32) {
+      SDLoc DL(N);
+      SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+      SDValue Low = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, N->getOperand(0));
+      SDValue CountOps[] = {Gate, CurDAG->getTargetConstant(31, DL, MVT::i32)};
+      SDValue Count(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32, CountOps), 0);
+      SDValue ShiftOps[] = {Gate, Low, Count,
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      SDValue High(CurDAG->getMachineNode(LGGPU::V_SRA_B32, DL, MVT::i32, ShiftOps), 0);
+      SDValue PairOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          Low, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          High, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, PairOps));
+      return;
+    }
     // LLVM keeps an i32 value and records the narrow sign bit as a ValueType
     // operand. An explicit first-lane source permits the scalar i8/i16 row.
     // A preceding arithmetic shift permits BFE;
