@@ -454,6 +454,12 @@ let TargetPrefix = "lggpu" in {
   }
   def int_lggpu_barrier : Intrinsic<[], [],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // OpenCL work-group synchronization under the explicit single-wave ABI.
+  // Default memory effects intentionally block memory motion across phases.
+  // This is separate from the raw ISA barrier intrinsic: the software local
+  // pool is flat-backed and needs memory completion, not guessed LDS state.
+  def int_lggpu_opencl_barrier : Intrinsic<[], [],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   // Native per-lane mask-count operation, not generic ctpop. Preserve
   // convergence boundaries: the result may depend on the executing lane
   // and mask context. KCD currently validates lane zero only.

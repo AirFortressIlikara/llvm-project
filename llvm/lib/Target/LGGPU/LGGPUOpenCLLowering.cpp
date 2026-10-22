@@ -55,7 +55,11 @@ public:
       if (!Call || !Call->getCalledFunction())
         continue;
       StringRef Name = Call->getCalledFunction()->getName();
-      if (Name == "_Z13get_global_idj" || Name == "_Z12get_local_idj" ||
+      if (NativeGeometry && (Name == "_Z7barrierj" ||
+          Name == "_Z18work_group_barrierj" ||
+          Name == "_Z18work_group_barrierj12memory_scope"))
+        Calls.push_back(Call);
+      else if (Name == "_Z13get_global_idj" || Name == "_Z12get_local_idj" ||
           Name == "_Z12get_group_idj" || Name == "_Z12get_work_dimv" ||
           (NativeGeometry && (Name == "_Z15get_global_sizej" ||
            Name == "_Z14get_local_sizej" || Name == "_Z14get_num_groupsj" ||
@@ -69,6 +73,26 @@ public:
     }
     for (CallInst *Call : Calls) {
       StringRef Name = Call->getCalledFunction()->getName();
+      if (Name == "_Z7barrierj" || Name.starts_with("_Z18work_group_barrierj")) {
+        unsigned Args = Name.ends_with("12memory_scope") ? 2 : 1;
+        if (!Call->getType()->isVoidTy() || Call->arg_size() != Args ||
+            !Call->getArgOperand(0)->getType()->isIntegerTy(32))
+          report_fatal_error("LGGPU OpenCL barrier has an unsupported signature", false);
+        if (Args == 2) {
+          auto *Scope = dyn_cast<ConstantInt>(Call->getArgOperand(1));
+          if (!Scope || !Scope->getType()->isIntegerTy(32) || Scope->getZExtValue() != 1)
+            report_fatal_error("LGGPU OpenCL barrier currently requires work-group memory scope", false);
+        }
+        // Flags may be a run-time value. Waiting for all supported memory is
+        // stronger than each valid subset, including flags=0. Keep convergence
+        // and conservative memory effects through the remaining IR passes.
+        // Final uniformity admission rejects divergent branches around it.
+        IRBuilder<> B(Call);
+        B.CreateCall(Intrinsic::getOrInsertDeclaration(
+            F.getParent(), Intrinsic::lggpu_opencl_barrier));
+        Call->eraseFromParent();
+        continue;
+      }
       bool WorkDim = Name == "_Z12get_work_dimv";
       if (!Call->getType()->isIntegerTy(WorkDim ? 32 : 64) ||
           Call->arg_size() != (WorkDim ? 0u : 1u) ||

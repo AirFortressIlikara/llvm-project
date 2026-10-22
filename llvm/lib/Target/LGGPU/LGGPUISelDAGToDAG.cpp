@@ -1287,6 +1287,16 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
         return;
       }
     }
+    if (ID && ID->getZExtValue() == Intrinsic::lggpu_opencl_barrier) {
+      if (!CurDAG->getMachineFunction().getFunction().hasFnAttribute("lggpu-opencl-kernarg-base"))
+        report_fatal_error("OpenCL barrier requires the native single-wave ABI", false);
+      // All work-items of this group execute this instruction together: native
+      // groups are at most one wave, with no divergent control admitted. CHECK
+      // finishes earlier flat/global/local accesses before the next phase.
+      SDValue Ops[] = {CurDAG->getTargetConstant(15, SDLoc(N), MVT::i32), N->getOperand(0)};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::CHECK, SDLoc(N), MVT::Other, Ops));
+      return;
+    }
     if (ID && ID->getZExtValue() == Intrinsic::lggpu_barrier) {
       ReplaceNode(N, CurDAG->getMachineNode(LGGPU::BARRIER, SDLoc(N), MVT::Other, N->getOperand(0)));
       return;

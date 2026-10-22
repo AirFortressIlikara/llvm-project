@@ -707,6 +707,7 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_i8_acc &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_u8_acc &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_barrier &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_barrier &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mbcnt &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_getpc &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_nop &&
