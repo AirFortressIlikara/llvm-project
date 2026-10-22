@@ -24,7 +24,8 @@ public:
       : BasicTTIImpl(TM, F), F(F) {}
 
   bool hasBranchDivergence(const Function *Fn = nullptr) const override {
-    return Fn && Fn->hasFnAttribute("lggpu-opencl-kernarg-base");
+    const Function *Query = Fn ? Fn : &F;
+    return Query->hasFnAttribute("lggpu-opencl-kernarg-base");
   }
 
   InstructionUniformity getInstructionUniformity(const Value *V) const override {

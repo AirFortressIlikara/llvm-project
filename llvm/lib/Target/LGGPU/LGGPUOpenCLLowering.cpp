@@ -1,9 +1,9 @@
 //===-- LGGPUOpenCLLowering.cpp - bounded OpenCL execution ABI -------------===//
-// Native v3 executes a one-dimensional NDRange as serial single-wave groups.
+// Native OpenCL executes a one-dimensional NDRange as serial single-wave groups.
 // The runtime supplies uniform geometry in reserved v120-v126 before entry;
 // only local_id comes from hardware. See the geometry slot map below. This
 // deliberately avoids depending on undocumented hardware group-ID selectors.
-// Straight-line IR admission remains the runtime compiler's responsibility.
+// IR admission and final wave-uniform control checks are separate steps.
 
 #include "LGGPU.h"
 #include "llvm/ADT/SmallVector.h"

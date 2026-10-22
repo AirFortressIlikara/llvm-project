@@ -71,6 +71,9 @@ TargetPassConfig *LGGPUTargetMachine::createPassConfig(PassManagerBase &PM) {
 // implementations. In particular, do not move the late completion checks
 // before scheduling, where a dependent read could be moved ahead of the wait.
 bool LGGPUPassConfig::addInstSelector() {
+  // CodeGenPrepare may form or change branches. Check the final IR here,
+  // after generic IR preparation and before SelectionDAG creates machine CFG.
+  addPass(createLGGPUUniformControlPass());
   addPass(createLGGPUISelDag(getLGGPUTargetMachine()));
   return false;
 }
@@ -82,7 +85,6 @@ void LGGPUPassConfig::addIRPasses() {
   // legalization can turn them into an anonymous unsupported libcall.
   TargetPassConfig::addIRPasses();
   addPass(createLGGPUOpenCLLoweringPass());
-  addPass(createLGGPUUniformControlPass());
   addPass(createLGGPULowerSMAtomicsPass());
   addPass(createLGGPUUnmodelledCheckPass());
 }
