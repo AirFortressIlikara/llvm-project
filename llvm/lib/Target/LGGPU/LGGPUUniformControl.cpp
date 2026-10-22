@@ -35,16 +35,20 @@ public:
     // Ordinary llc arguments have no such promise, so keep this mode explicit.
     if (isa<Argument>(V))
       return InstructionUniformity::AlwaysUniform;
-    if (isa<LoadInst>(V) || isa<AtomicRMWInst>(V) || isa<AtomicCmpXchgInst>(V))
+    // Freeze may choose a different value in each invocation. Unknown memory
+    // and target state reads must not inherit uniformity from an empty input
+    // list or a common address alone.
+    if (isa<LoadInst>(V) || isa<AtomicRMWInst>(V) || isa<AtomicCmpXchgInst>(V) ||
+        isa<FreezeInst>(V))
       return InstructionUniformity::NeverUniform;
     if (const auto *II = dyn_cast<IntrinsicInst>(V)) {
       if (II->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry)
         return InstructionUniformity::AlwaysUniform;
-      if (II->getIntrinsicID() == Intrinsic::lggpu_thread_id)
+      if (II->getCalledFunction()->getName().starts_with("llvm.lggpu."))
         return InstructionUniformity::NeverUniform;
       // Pure arithmetic intrinsics inherit operand divergence. Unknown calls
       // cannot establish uniformity merely because their operands are uniform.
-      return II->doesNotAccessMemory() && !II->isConvergent()
+      return II->doesNotAccessMemory() && !II->mayHaveSideEffects() && !II->isConvergent()
                  ? InstructionUniformity::Default
                  : InstructionUniformity::NeverUniform;
     }
