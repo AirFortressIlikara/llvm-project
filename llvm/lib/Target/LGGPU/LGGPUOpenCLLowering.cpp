@@ -24,6 +24,11 @@ static cl::opt<bool> OneGroup("lggpu-opencl-one-group", cl::Hidden,
 static cl::opt<bool> NativeGeometry("lggpu-opencl-native", cl::Hidden,
     cl::desc("OpenCL native v3: 1D groups with runtime-supplied geometry"));
 
+// The launcher owns this GPU buffer. An explicit address keeps the compiler
+// independent of Mesa's allocation policy and leaves ordinary llc ABI intact.
+static cl::opt<uint64_t> KernelArgumentBase("lggpu-opencl-kernarg-base", cl::Hidden,
+    cl::desc("Native OpenCL argument-buffer GPU address"), cl::init(0));
+
 namespace {
 class LGGPUOpenCLLowering : public FunctionPass {
 public:
@@ -38,6 +43,12 @@ public:
     bool AddedGeometry = NativeGeometry && !F.hasFnAttribute("lggpu-opencl-geometry");
     if (NativeGeometry)
       F.addFnAttr("lggpu-opencl-geometry");
+    if (KernelArgumentBase) {
+      if (!NativeGeometry || F.getCallingConv() != CallingConv::SPIR_KERNEL)
+        report_fatal_error("buffer arguments require a native OpenCL kernel", false);
+      F.addFnAttr("lggpu-opencl-kernarg-base", Twine(KernelArgumentBase).str());
+      AddedGeometry = true;
+    }
     SmallVector<CallInst *, 8> Calls;
     for (Instruction &I : instructions(F)) {
       auto *Call = dyn_cast<CallInst>(&I);

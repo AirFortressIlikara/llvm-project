@@ -321,12 +321,6 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
     SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
     const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &DL,
     SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
-  // Analyze arguments using the generated CC tables.
-  SmallVector<CCValAssign, 16> ArgLocs;
-  CCState CCInfo(CallConv, IsVarArg, DAG.getMachineFunction(), ArgLocs,
-                 *DAG.getContext());
-  CCInfo.AnalyzeFormalArguments(Ins, CC_LGGPU);
-
   MachineFunction &MF = DAG.getMachineFunction();
   MachineBasicBlock &EntryMBB = MF.front();
 
@@ -342,6 +336,49 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
   // envelope, so the verifier must see both halves as entry live-ins.
   EntryMBB.addLiveIn(LGGPU::S20);
   EntryMBB.addLiveIn(LGGPU::S21);
+
+  const Function &F = MF.getFunction();
+  if (F.hasFnAttribute("lggpu-opencl-kernarg-base")) {
+    uint64_t Base;
+    if (F.getFnAttribute("lggpu-opencl-kernarg-base").getValueAsString().getAsInteger(10, Base))
+      report_fatal_error("invalid native OpenCL argument-buffer address", false);
+    // Match Rusticl's naturally aligned public argument record. Offsets refer
+    // to original IR arguments; PartOffset keeps legalization pieces tied to
+    // their original value rather than treating each piece as a new argument.
+    const DataLayout &Layout = DAG.getDataLayout();
+    SmallVector<uint64_t, 16> Offsets;
+    uint64_t Offset = 0;
+    for (const Argument &Arg : F.args()) {
+      Type *Ty = Arg.getType();
+      if (!(Ty->isPointerTy() || Ty->isIntegerTy(32) || Ty->isIntegerTy(64) ||
+            Ty->isFloatTy() || Ty->isDoubleTy()))
+        report_fatal_error("unsupported native buffer argument type", false);
+      Offset = alignTo(Offset, Layout.getABITypeAlign(Ty));
+      Offsets.push_back(Offset);
+      Offset += Layout.getTypeAllocSize(Ty).getFixedValue();
+    }
+    for (const ISD::InputArg &Arg : Ins) {
+      if (!Arg.Used) {
+        InVals.push_back(DAG.getUNDEF(Arg.VT));
+        continue;
+      }
+      if (Arg.OrigArgIndex >= Offsets.size())
+        report_fatal_error("invalid native buffer argument index", false);
+      uint64_t Byte = Offsets[Arg.OrigArgIndex] + Arg.PartOffset;
+      SDValue Address = DAG.getConstant(Base + Byte, DL, MVT::i64);
+      SDValue Value = DAG.getLoad(Arg.VT, DL, Chain, Address,
+          MachinePointerInfo(1), commonAlignment(Align(8), Byte));
+      InVals.push_back(Value);
+      Chain = Value.getValue(1);
+    }
+    return Chain;
+  }
+
+  // Analyze arguments using the generated CC tables.
+  SmallVector<CCValAssign, 16> ArgLocs;
+  CCState CCInfo(CallConv, IsVarArg, DAG.getMachineFunction(), ArgLocs,
+                 *DAG.getContext());
+  CCInfo.AnalyzeFormalArguments(Ins, CC_LGGPU);
 
   // Capture every argument as a virtual live-in. A later definition of its
   // ABI register (including a return value) must not change the input value.

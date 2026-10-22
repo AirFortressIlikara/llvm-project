@@ -4593,10 +4593,38 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     // SDNode still carries the DAG ordering edge.  Dropping it (or leaving
     // it out) severs the chain and kills every memory op before this one.
     SDValue Ops[] = {Pred, Addr, Scalar, Bl1, Bl2, Chain};
-    SDVTList VTs = CurDAG->getVTList(VT, MVT::Other);
+    // DAGCombine can fold zext/sext(load i32) into one extending i64 load.
+    // The memory instruction still defines just one physical word. Build the
+    // high half explicitly; labelling a b32 result i64 creates an invalid
+    // scalar-to-tuple COPY after register allocation.
+    bool ExtendPair = VT == MVT::i64 && Ld->getMemoryVT().getSizeInBits() <= 32;
+    SDVTList VTs = CurDAG->getVTList(ExtendPair ? EVT(MVT::i32) : VT, MVT::Other);
     MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL, VTs, Ops);
     CurDAG->setNodeMemRefs(Res, {Ld->getMemOperand()});
-    ReplaceNode(N, Res);
+    if (ExtendPair) {
+      SDValue Low(Res, 0);
+      SDValue High;
+      if (Ld->getExtensionType() == ISD::SEXTLOAD) {
+        SDValue Count(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+            {Pred, CurDAG->getTargetConstant(31, DL, MVT::i32)}), 0);
+        High = SDValue(CurDAG->getMachineNode(LGGPU::V_SRA_B32, DL, MVT::i32,
+            {Pred, Low, Count, CurDAG->getTargetConstant(0, DL, MVT::i32),
+             CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
+      } else {
+        High = SDValue(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+            {Pred, CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
+      }
+      SDValue PairOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          Low, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          High, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      SDValue Pair(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, PairOps), 0);
+      CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 0), Pair);
+      CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 1), SDValue(Res, 1));
+      CurDAG->RemoveDeadNode(N);
+    } else {
+      ReplaceNode(N, Res);
+    }
     return;
   }
 
