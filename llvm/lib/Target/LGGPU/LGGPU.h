@@ -16,6 +16,7 @@ namespace llvm {
 
 class LGGPUTargetMachine;
 class FunctionPass;
+class TargetTransformInfo;
 class PassRegistry;
 class Value;
 class BlockAddress;
@@ -28,6 +29,7 @@ void initializeLGGPUFlatLoadFencePass(PassRegistry &);
 void initializeLGGPUUnmodelledCheckPass(PassRegistry &);
 void initializeLGGPULowerSMAtomicsPass(PassRegistry &);
 void initializeLGGPUOpenCLLoweringPass(PassRegistry &);
+void initializeLGGPUUniformControlPass(PassRegistry &);
 
 FunctionPass *createLGGPUISelDag(LGGPUTargetMachine &TM);
 
@@ -36,6 +38,8 @@ FunctionPass *createLGGPUFlatLoadFencePass();
 FunctionPass *createLGGPUUnmodelledCheckPass();
 FunctionPass *createLGGPULowerSMAtomicsPass();
 FunctionPass *createLGGPUOpenCLLoweringPass();
+FunctionPass *createLGGPUUniformControlPass();
+TargetTransformInfo getLGGPUTargetTransformInfo(const TargetMachine *, const Function &);
 
 } // namespace llvm
 

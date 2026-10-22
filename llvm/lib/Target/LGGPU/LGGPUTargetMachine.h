@@ -23,6 +23,8 @@ public:
     return &Subtarget;
   }
 
+  TargetTransformInfo getTargetTransformInfo(const Function &F) const override;
+
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
 
   TargetLoweringObjectFile *getObjFileLowering() const override {

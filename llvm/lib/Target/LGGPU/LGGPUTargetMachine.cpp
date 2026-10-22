@@ -2,6 +2,7 @@
 #include "LGGPUTargetMachine.h"
 #include "LGGPU.h"
 #include "TargetInfo/LGGPUTargetInfo.h"
+#include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
@@ -20,6 +21,7 @@ LLVMInitializeLGGPUTarget() {
   initializeLGGPUUnmodelledCheckPass(*PassRegistry::getPassRegistry());
   initializeLGGPULowerSMAtomicsPass(*PassRegistry::getPassRegistry());
   initializeLGGPUOpenCLLoweringPass(*PassRegistry::getPassRegistry());
+  initializeLGGPUUniformControlPass(*PassRegistry::getPassRegistry());
 }
 
 static Reloc::Model getEffectiveRelocModel(std::optional<Reloc::Model> RM) {
@@ -37,6 +39,11 @@ LGGPUTargetMachine::LGGPUTargetMachine(
       Subtarget(TT, CPU, FS, *this, Options, getCodeModel(), OL),
       TLOF(std::make_unique<TargetLoweringObjectFileELF>()) {
   initAsmInfo();
+}
+
+TargetTransformInfo
+LGGPUTargetMachine::getTargetTransformInfo(const Function &F) const {
+  return getLGGPUTargetTransformInfo(this, F);
 }
 
 namespace {
@@ -75,6 +82,7 @@ void LGGPUPassConfig::addIRPasses() {
   // legalization can turn them into an anonymous unsupported libcall.
   TargetPassConfig::addIRPasses();
   addPass(createLGGPUOpenCLLoweringPass());
+  addPass(createLGGPUUniformControlPass());
   addPass(createLGGPULowerSMAtomicsPass());
   addPass(createLGGPUUnmodelledCheckPass());
 }

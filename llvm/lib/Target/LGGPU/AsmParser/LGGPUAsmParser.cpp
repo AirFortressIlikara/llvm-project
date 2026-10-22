@@ -11,6 +11,8 @@
 #include "MCTargetDesc/LGGPUMCTargetDesc.h"
 #include "TargetInfo/LGGPUTargetInfo.h"
 #include "llvm/MC/MCInst.h"
+#include "llvm/MC/MCExpr.h"
+#include "llvm/MC/MCParser/MCAsmParser.h"
 #include "llvm/MC/MCParser/MCAsmParserExtension.h"
 #include "llvm/MC/MCParser/MCParsedAsmOperand.h"
 #include "llvm/MC/MCParser/MCTargetAsmParser.h"
@@ -30,6 +32,7 @@ class LGGPUOperand : public MCParsedAsmOperand {
 public:
   explicit LGGPUOperand(lgpu::Inst I) : I(std::move(I)) {}
   lgpu::Inst I;
+  const MCExpr *Target = nullptr;
 
   void print(raw_ostream &OS, const MCAsmInfo &) const override {
     OS << lgpu::format(I);
@@ -74,12 +77,39 @@ public:
 };
 
 bool LGGPUAsmParser::parseInstruction(ParseInstructionInfo & /*Info*/,
-                                      StringRef Name, SMLoc /*NameLoc*/,
+                                      StringRef Name, SMLoc NameLoc,
                                       OperandVector &Operands) {
   lgpu::initMaps(STI);
   const int row = lgpu::findRowByName(Name.str());
   if (row < 0)
     return Error(SMLoc(), "unknown instruction mnemonic '" + Name + "'");
+  // Symbols belong to LLVM MC, not the numeric ISA codec. Parse branch target
+  // expressions here, let the shared core validate the ordinary operands, and
+  // hand unresolved expressions to the same fixup path used by llc.
+  if (Name == "b" || Name == "cb" || Name == "czb") {
+    std::string Region;
+    if (Name != "b") {
+      StringRef Condition;
+      if (getParser().parseIdentifier(Condition) ||
+          getParser().parseToken(AsmToken::Comma))
+        return true;
+      Region = Condition.str() + ", ";
+    }
+    const MCExpr *Target;
+    if (getParser().parseExpression(Target))
+      return true;
+    int64_t Absolute;
+    bool IsAbsolute = Target->evaluateAsAbsolute(Absolute);
+    Region += IsAbsolute ? std::to_string(Absolute) : "0";
+    lgpu::Inst I;
+    std::string Err;
+    if (!lgpu::parse((unsigned)row, Region, I, Err))
+      return Error(NameLoc, Err);
+    auto Operand = std::make_unique<LGGPUOperand>(std::move(I));
+    Operand->Target = IsAbsolute ? nullptr : Target;
+    Operands.push_back(std::move(Operand));
+    return getParser().parseToken(AsmToken::EndOfStatement);
+  }
   // Raw operand region: everything from the first operand token to the end of
   // statement.  The framework has already lexed one token past the mnemonic,
   // and LexUntilEndOfStatement scans from *after* the current token -- so the
@@ -111,6 +141,8 @@ bool LGGPUAsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned & /*Opcode*/,
   const auto &Op = static_cast<const LGGPUOperand &>(*Operands[0]);
   MCInst MI;
   lgpu::instToMCInst(Op.I, MI);
+  if (Op.Target)
+    MI.getOperand(MI.getNumOperands() - 1) = MCOperand::createExpr(Op.Target);
   Out.emitInstruction(MI, STI);
   return false;
 }
