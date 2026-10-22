@@ -4686,7 +4686,17 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL,
                                                 MVT::Other, Ops);
     CurDAG->setNodeMemRefs(Res, {St->getMemOperand()});
-    ReplaceNode(N, Res);
+    if (St->getAddressSpace() == 3) {
+      // Software local storage uses flat stores. Complete them before a
+      // following local load can observe this group's writes; this is memory
+      // ordering, not a work-group barrier or SIMT reconvergence operation.
+      SDValue CheckOps[] = {CurDAG->getTargetConstant(15, DL, MVT::i32),
+                            SDValue(Res, 0)};
+      SDNode *Check = CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps);
+      ReplaceNode(N, Check);
+    } else {
+      ReplaceNode(N, Res);
+    }
     return;
   }
 
