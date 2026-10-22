@@ -154,7 +154,10 @@ if( NOT LIBCLC_USE_SPIRV_BACKEND )
 endif()
 
 # List of all targets. Note that some are added dynamically below.
+# Portable LLVM IR for a native backend: retain generic OpenCL wrappers.
+# Unlike SPIR-V/clspv, the consumer cannot synthesize omitted library calls.
 set( LIBCLC_TARGETS_ALL
+  spir64--
   amdgcn--
   amdgcn-amd-amdhsa
   clspv--
@@ -212,6 +215,7 @@ set( amdgcn-mesa-mesa3d_devices ${amdgcn--_devices} )
 set( amdgcn-amd-amdhsa_devices none )
 set( clspv--_devices none )
 set( clspv64--_devices none )
+set( spir64--_devices none )
 set( nvptx64--_devices none )
 set( nvptx64--nvidiacl_devices none )
 set( nvptx64-nvidia-cuda_devices none )
@@ -434,7 +438,7 @@ foreach( t ${LIBCLC_TARGETS_TO_BUILD} )
     if( ARCH STREQUAL amdgcn OR ARCH STREQUAL r600 OR ARCH STREQUAL amdgcn-amdhsa )
       set ( private_addrspace_val 5 )
     endif()
-    if( ARCH STREQUAL spirv OR ARCH STREQUAL spirv64)
+    if( ARCH STREQUAL spirv OR ARCH STREQUAL spirv64 OR ARCH STREQUAL spir64)
       set ( generic_addrspace_val 4 )
     endif()
     list( APPEND build_flags
