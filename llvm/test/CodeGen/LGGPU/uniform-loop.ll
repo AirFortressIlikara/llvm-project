@@ -3,9 +3,9 @@
 ; uniform even though a separate accumulator may vary between work-items.
 define spir_kernel void @uniform_loop(ptr addrspace(1) %out, i32 %count) {
 ; CHECK-LABEL: uniform_loop:
-; CHECK: czb
 ; CHECK: LBB
 ; CHECK: czb
+; CHECK: b LBB
 ; CHECK: exit
 entry:
   br label %test
