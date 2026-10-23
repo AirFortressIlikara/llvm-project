@@ -351,8 +351,10 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
     uint64_t Offset = 0;
     for (const Argument &Arg : F.args()) {
       Type *Ty = Arg.getType();
-      if (!(Ty->isPointerTy() || Ty->isIntegerTy(32) || Ty->isIntegerTy(64) ||
-            Ty->isFloatTy() || Ty->isDoubleTy()))
+      // Every first-class scalar or vector type has a defined spir64 layout;
+      // whether the backend can *load* it is checked per used argument below.
+      if (!(Ty->isPointerTy() || Ty->isIntegerTy() || Ty->isFloatingPointTy() ||
+            Ty->isVectorTy()))
         report_fatal_error("unsupported native buffer argument type", false);
       Offset = alignTo(Offset, Layout.getABITypeAlign(Ty));
       Offsets.push_back(Offset);
@@ -365,6 +367,17 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
       }
       if (Arg.OrigArgIndex >= Offsets.size())
         report_fatal_error("invalid native buffer argument index", false);
+      // Private arguments of narrow integer or vector type are laid out by the
+      // launcher and have their build-time reflection, but this backend only
+      // loads 32/64-bit scalars and pointers. Refuse a *used* one loudly
+      // instead of reading the wrong width; an unused argument never reaches
+      // this loop with Used set.
+      Type *OrigTy = F.getArg(Arg.OrigArgIndex)->getType();
+      if (!(OrigTy->isPointerTy() || OrigTy->isIntegerTy(32) ||
+            OrigTy->isIntegerTy(64) || OrigTy->isFloatTy() ||
+            OrigTy->isDoubleTy()))
+        report_fatal_error(Twine("native OpenCL cannot load this argument type yet: ") +
+                               Twine(Arg.OrigArgIndex), false);
       uint64_t Byte = Offsets[Arg.OrigArgIndex] + Arg.PartOffset;
       SDValue Address = DAG.getConstant(Base + Byte, DL, MVT::i64);
       SDValue Value = DAG.getLoad(Arg.VT, DL, Chain, Address,
