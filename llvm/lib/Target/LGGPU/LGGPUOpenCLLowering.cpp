@@ -218,7 +218,8 @@ public:
         if (Arg->use_empty())
           continue;
         Type *Ty = Arg->getType();
-        if (!(Ty->isPointerTy() || Ty->isIntegerTy(32) ||
+        if (!(Ty->isPointerTy() || Ty->isIntegerTy(8) ||
+              Ty->isIntegerTy(16) || Ty->isIntegerTy(32) ||
               Ty->isIntegerTy(64) || Ty->isFloatTy() || Ty->isDoubleTy()))
           continue; // the selector reports a used unsupported type by name
         uint64_t Byte = Offsets[i];
