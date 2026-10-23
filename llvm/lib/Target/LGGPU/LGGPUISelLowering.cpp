@@ -19,6 +19,8 @@
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/IR/DerivedTypes.h"
+#include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/Module.h"
 
 #define GET_REGINFO_ENUM
 #include "LGGPUGenRegisterInfo.inc"
@@ -209,6 +211,8 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // Comparisons: expand to select-based patterns for now.
   setOperationAction(ISD::SETCC, MVT::i32, Expand);
   setOperationAction(ISD::SETCC, MVT::f32, Expand);
+  // Static local variables are addressed by a launcher-owned constant address.
+  setOperationAction(ISD::GlobalAddress, MVT::i64, Custom);
   setOperationAction(ISD::SELECT, MVT::i32, Expand);
   setOperationAction(ISD::SELECT, MVT::i64, Expand);
   setOperationAction(ISD::SELECT, MVT::f32, Expand);
@@ -465,8 +469,34 @@ SDValue LGGPUTargetLowering::LowerReturn(
 
 SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
                                             SelectionDAG &DAG) const {
-  // Phase 2: all operations are either Legal or Expanded above.
-  // This hook is reserved for future custom lowering.
+  if (Op.getOpcode() == ISD::GlobalAddress) {
+    auto *GA = cast<GlobalAddressSDNode>(Op);
+    const GlobalValue *GV = GA->getGlobal();
+    const MachineFunction &MF = DAG.getMachineFunction();
+    if (GV->getType()->getAddressSpace() != 3 ||
+        !MF.getFunction().hasFnAttribute("lggpu-opencl-local-base"))
+      return SDValue();
+    uint64_t Base = 0;
+    if (MF.getFunction().getFnAttribute("lggpu-opencl-local-base")
+            .getValueAsString()
+            .getAsInteger(10, Base))
+      report_fatal_error("invalid native OpenCL local-pool address", false);
+    // Same layout as the launcher: module order, spir64 allocation size and
+    // ABI alignment for the addrspace(3) globals.
+    const DataLayout &DL = DAG.getDataLayout();
+    uint64_t Offset = 0;
+    for (const GlobalVariable &V : GV->getParent()->globals()) {
+      if (V.getType()->getAddressSpace() != 3)
+        continue;
+      Offset = alignTo(Offset, DL.getABITypeAlign(V.getValueType()));
+      if (&V == GV)
+        return DAG.getConstant(Base + Offset + GA->getOffset(), SDLoc(Op),
+                               MVT::i64);
+      Offset += DL.getTypeAllocSize(V.getValueType());
+    }
+    report_fatal_error("native OpenCL local variable is not in the pool layout",
+                       false);
+  }
   return SDValue();
 }
 

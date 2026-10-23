@@ -67,6 +67,12 @@ static cl::opt<uint64_t> KernelArgumentBase("lggpu-opencl-kernarg-base", cl::Hid
 static cl::opt<uint64_t> GeometryBase("lggpu-opencl-geometry-base", cl::Hidden,
     cl::desc("Native OpenCL v5 geometry-record GPU address"), cl::init(0));
 
+// v5 only: base GPU address of the driver-owned work-group local pool. Static
+// local variables are placed there by the compiler and the launcher; the
+// pool is cleared/owned by the driver for the duration of one group.
+static cl::opt<uint64_t> LocalBase("lggpu-opencl-local-base", cl::Hidden,
+    cl::desc("Native OpenCL v5 work-group local-pool GPU address"), cl::init(0));
+
 static cl::opt<uint64_t> WorkspaceBase("lggpu-opencl-workspace-base", cl::Hidden,
     cl::desc("Native OpenCL per-lane control workspace GPU address"), cl::init(0));
 
@@ -102,15 +108,28 @@ public:
       if (WorkspaceBase)
         F.addFnAttr("lggpu-opencl-workspace-base", Twine(WorkspaceBase).str());
     }
-    // Static local memory (a module-level addrspace(3) variable) and private
-    // arrays both need storage this backend does not provide. Refuse them here
-    // with a named diagnostic instead of letting InstructionSelection abort on
-    // GlobalAddress or FrameIndex. The SIMT scheduler's own frames are created
-    // after this pass and promoted back to SSA.
-    for (GlobalVariable &GV : F.getParent()->globals())
-      if (GV.getType()->getAddressSpace() == 3)
-        report_fatal_error(Twine("native OpenCL static local memory is not implemented: ") +
+    // Module-level variables need storage this backend only provides for the
+    // work-group local pool (addrspace 3, ABI 5). Private and constant module
+    // globals are refused by name instead of aborting on GlobalAddress; the
+    // SIMT scheduler's own frames are created after this pass and promoted
+    // back to SSA.
+    bool StaticLocal = false;
+    for (GlobalVariable &GV : F.getParent()->globals()) {
+      unsigned AS = GV.getType()->getAddressSpace();
+      if (AS == 0)
+        report_fatal_error(Twine("native OpenCL private module global is not implemented: ") +
                                GV.getName(), false);
+      if (AS != 3)
+        report_fatal_error(Twine("native OpenCL module-level global is not implemented: ") +
+                               GV.getName(), false);
+      StaticLocal = true;
+    }
+    if (StaticLocal) {
+      if (!NativeGeometry || GeometryBase == 0 || LocalBase == 0)
+        report_fatal_error("native OpenCL static local memory requires ABI 5 and the local pool base",
+                           false);
+      F.addFnAttr("lggpu-opencl-local-base", Twine(LocalBase).str());
+    }
     // Narrow-element vector *values* need lane construction (extract/insert/
     // shuffle) that this backend does not implement; only 32-bit lanes are
     // supported. Unused narrow vector arguments are fine because they never
