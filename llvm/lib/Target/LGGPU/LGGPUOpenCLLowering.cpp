@@ -111,10 +111,26 @@ public:
       if (GV.getType()->getAddressSpace() == 3)
         report_fatal_error(Twine("native OpenCL static local memory is not implemented: ") +
                                GV.getName(), false);
+    // Narrow-element vector *values* need lane construction (extract/insert/
+    // shuffle) that this backend does not implement; only 32-bit lanes are
+    // supported. Unused narrow vector arguments are fine because they never
+    // become values; a used one is refused when SelectionDAG would load it.
+    auto narrowVector = [](Type *Ty) {
+      if (!Ty->isVectorTy())
+        return false;
+      Type *Elt = Ty->getScalarType();
+      return (Elt->isIntegerTy() && Elt->getIntegerBitWidth() < 32) ||
+             Elt->isHalfTy() || Elt->isBFloatTy();
+    };
     SmallVector<CallInst *, 8> Calls;
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))
         report_fatal_error("native OpenCL private memory (alloca) is not implemented", false);
+      if (narrowVector(I.getType()))
+        report_fatal_error("native OpenCL narrow vector values are not implemented", false);
+      for (const Use &Operand : I.operands())
+        if (narrowVector(Operand->getType()))
+          report_fatal_error("native OpenCL narrow vector values are not implemented", false);
       auto *Call = dyn_cast<CallInst>(&I);
       if (!Call || !Call->getCalledFunction())
         continue;
