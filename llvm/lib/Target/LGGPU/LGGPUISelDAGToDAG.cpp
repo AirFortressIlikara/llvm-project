@@ -1058,6 +1058,7 @@ SDValue LGGPUDAGToDAGISel::booleanMask(SDValue V, const SDLoc &DL) {
   unsigned Index = V.getOpcode() == ISD::SETCC ? 2 : 4;
   auto CC = cast<CondCodeSDNode>(V.getOperand(Index))->get();
   unsigned Op = A.getValueType() == MVT::i32 ? cmpOpcodeForCC(CC) :
+                A.getValueType() == MVT::i64 ? cmpOpcodeForI64CC(CC) :
                 A.getValueType() == MVT::f32 ? fcmpOpcodeForCC(CC) : 0;
   if (!Op || B.getValueType() != A.getValueType()) return SDValue();
   return SDValue(CurDAG->getMachineNode(Op, DL, MVT::i32,
@@ -1065,12 +1066,16 @@ SDValue LGGPUDAGToDAGISel::booleanMask(SDValue V, const SDLoc &DL) {
 }
 
 void LGGPUDAGToDAGISel::Select(SDNode *N) {
-  if (N->getOpcode() == ISD::FREEZE && N->getValueType(0) == MVT::i32) {
+  if (N->getOpcode() == ISD::FREEZE &&
+      (N->getValueType(0) == MVT::i32 || N->getValueType(0) == MVT::i64)) {
     // A register definition supplies one stable choice for all uses. The
     // physical ALU already produces concrete bits for a poison input.
     ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::COPY_TO_REGCLASS,
-        SDLoc(N), MVT::i32, N->getOperand(0),
-        CurDAG->getTargetConstant(LGGPU::VGPRRegClassID, SDLoc(N), MVT::i32)));
+        SDLoc(N), N->getValueType(0), N->getOperand(0),
+        CurDAG->getTargetConstant(N->getValueType(0) == MVT::i64
+                                     ? LGGPU::VGPR64RegClassID
+                                     : LGGPU::VGPRRegClassID,
+                                 SDLoc(N), MVT::i32)));
     return;
   }
   // If we have a custom node, we already have selected!
@@ -5338,8 +5343,9 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       break;
     const bool IsFP = LHS.getValueType() == MVT::f32;
     const bool IsI16 = LHS.getValueType() == MVT::i16;
+    const bool IsI64 = LHS.getValueType() == MVT::i64;
     const bool IsBool = LHS.getValueType() == MVT::i1;
-    if (!IsFP && !IsI16 && !IsBool && LHS.getValueType() != MVT::i32)
+    if (!IsFP && !IsI16 && !IsI64 && !IsBool && LHS.getValueType() != MVT::i32)
       break;
     if (IsFP && RHS.getValueType() != MVT::f32)
       break;
@@ -5362,7 +5368,8 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     // negated (a select has no fall-through to swap), so the row is the
     // condition's own.  No inversion here: the mask *is* the select condition.
     unsigned CmpOpc = IsFP ? fcmpOpcodeForCC(CC)
-                          : IsI16 ? cmpOpcodeForI16CC(CC) : cmpOpcodeForCC(CC);
+                          : IsI16 ? cmpOpcodeForI16CC(CC)
+                          : IsI64 ? cmpOpcodeForI64CC(CC) : cmpOpcodeForCC(CC);
     if (!CmpOpc && !IsBool)
       break;
     SDLoc DL(N);
@@ -5385,7 +5392,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                                             MVT::i32, {Mask, All}), 0);
       }
     }
-    auto *Literal = IsFP ? nullptr : dyn_cast<ConstantSDNode>(RHS);
+    auto *Literal = IsFP || IsI64 ? nullptr : dyn_cast<ConstantSDNode>(RHS);
     unsigned ImmOpc = 0;
     uint32_t ImmBits = Literal ? uint32_t(Literal->getZExtValue()) : 0;
     if (Literal && IsI16) {

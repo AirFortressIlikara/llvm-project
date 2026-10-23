@@ -32,3 +32,16 @@ define void @sign_extend(i32 %value, ptr addrspace(1) %out) {
   store i64 %wide, ptr addrspace(1) %out
   ret void
 }
+
+; CHECK-LABEL: wide_compare:
+; CHECK: v_cmp_lt_u64
+; CHECK: v_select_b32
+define void @wide_compare(i64 %a, i64 %b, i32 %enabled, ptr addrspace(1) %out) {
+  %stable = freeze i64 %b
+  %less = icmp ult i64 %a, %stable
+  %active = icmp ne i32 %enabled, 0
+  %condition = and i1 %less, %active
+  %result = select i1 %condition, i64 %a, i64 %stable
+  store i64 %result, ptr addrspace(1) %out
+  ret void
+}
