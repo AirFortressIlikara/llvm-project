@@ -541,6 +541,38 @@ public:
         }
       }
     }
+    // The backend models casts out of i8 into a register-width integer, not an
+    // i8 -> i16 cast. Express the half-width result through i32 (the trunc back
+    // to i16 is modelled). Clang emits these for (short4)char conversions.
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      auto *CI = dyn_cast<CastInst>(&I);
+      if (!CI || !CI->getSrcTy()->isIntegerTy(8) ||
+          !CI->getDestTy()->isIntegerTy(16))
+        continue;
+      IRBuilder<> B(CI);
+      Value *Wide = nullptr;
+      if (isa<SExtInst>(CI))
+        Wide = B.CreateSExt(CI->getOperand(0), B.getInt32Ty());
+      else if (isa<ZExtInst>(CI))
+        Wide = B.CreateZExt(CI->getOperand(0), B.getInt32Ty());
+      if (!Wide)
+        continue;
+      CI->replaceAllUsesWith(B.CreateTrunc(Wide, B.getInt16Ty()));
+      CI->eraseFromParent();
+    }
+    // The symmetric narrowing (trunc i16 -> i8) is not modelled either; the
+    // low byte is unchanged by widening the source first.
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      auto *CI = dyn_cast<TruncInst>(&I);
+      if (!CI || !CI->getSrcTy()->isIntegerTy(16) ||
+          !CI->getDestTy()->isIntegerTy(8))
+        continue;
+      IRBuilder<> B(CI);
+      Value *Wide = B.CreateZExt(CI->getOperand(0), B.getInt32Ty());
+      CI->replaceAllUsesWith(B.CreateTrunc(Wide, B.getInt8Ty()));
+      CI->eraseFromParent();
+    }
+
     // Scalarise narrow vector values now that the argument records are
     // known: the generic check below would otherwise reject every char/short
     // vector kernel even when it is only moving bytes.
