@@ -635,11 +635,13 @@ public:
           (!WorkDim && !Call->getArgOperand(0)->getType()->isIntegerTy(32)))
         report_fatal_error("LGGPU OpenCL builtin has an unsupported signature", false);
       unsigned Dim = 0;
+      bool ConstantDim = true;
       if (!WorkDim) {
         auto *Value = dyn_cast<ConstantInt>(Call->getArgOperand(0));
-        if (!Value || Value->getZExtValue() > 2)
-          report_fatal_error("LGGPU OpenCL builtin requires dimension 0, 1 or 2", false);
-        Dim = Value->getZExtValue();
+        if (Value && Value->getZExtValue() <= 2)
+          Dim = Value->getZExtValue();
+        else
+          ConstantDim = false;
       }
       IRBuilder<> B(Call);
       Value *Result = ConstantInt::get(Call->getType(), WorkDim ? 1 : 0);
@@ -703,25 +705,41 @@ public:
           Value *Lid1 = B.CreateSub(Qx, B.CreateMul(Qy, Ly));
           return D == 1 ? Lid1 : Qy;
         };
+        // One dimension's value; the runtime-dimension case below composes
+        // the three into a select chain, which is what a loop over
+        // get_work_dim() needs.
+        auto ForDim = [&](unsigned D) -> Value * {
+          if (Name == "_Z13get_global_idj") {
+            Value *Group = Wide(Geometry(6 + D));
+            Value *Size = Wide(Geometry(19 + D));
+            return B.CreateAdd(Pair(2 * D),
+                B.CreateAdd(B.CreateMul(Group, Size), Wide(LocalId(D))));
+          }
+          if (Name == "_Z12get_local_idj")
+            return Wide(LocalId(D));
+          if (Name == "_Z12get_group_idj")
+            return Wide(Geometry(6 + D));
+          if (Name == "_Z14get_local_sizej")
+            return Wide(Geometry(19 + D));
+          if (Name == "_Z15get_global_sizej")
+            return Pair(9 + 2 * D);
+          if (Name == "_Z14get_num_groupsj")
+            return Wide(Geometry(15 + D));
+          if (Name == "_Z17get_global_offsetj")
+            return Pair(2 * D);
+          return B.getInt64(0);
+        };
         if (WorkDim) {
           Result = Geometry(18);
-        } else if (Name == "_Z13get_global_idj") {
-          Value *Group = Wide(Geometry(6 + Dim));
-          Value *Size = Wide(Geometry(19 + Dim));
-          Result = B.CreateAdd(Pair(2 * Dim),
-              B.CreateAdd(B.CreateMul(Group, Size), Wide(LocalId(Dim))));
-        } else if (Name == "_Z12get_local_idj") {
-          Result = Wide(LocalId(Dim));
-        } else if (Name == "_Z12get_group_idj") {
-          Result = Wide(Geometry(6 + Dim));
-        } else if (Name == "_Z14get_local_sizej") {
-          Result = Wide(Geometry(19 + Dim));
-        } else if (Name == "_Z15get_global_sizej") {
-          Result = Pair(9 + 2 * Dim);
-        } else if (Name == "_Z14get_num_groupsj") {
-          Result = Wide(Geometry(15 + Dim));
-        } else if (Name == "_Z17get_global_offsetj") {
-          Result = Pair(2 * Dim);
+        } else if (ConstantDim) {
+          Result = ForDim(Dim);
+        } else {
+          Value *DimValue = Call->getArgOperand(0);
+          Result = B.getInt64(0);
+          for (int D = 2; D >= 0; --D) {
+            Value *IsD = B.CreateICmpEQ(DimValue, B.getInt32(D));
+            Result = B.CreateSelect(IsD, ForDim(D), Result);
+          }
         }
       } else if (NativeGeometry && !WorkDim) {
         // Slots: offset low/high, group ID, local size, global size low/high,
@@ -734,23 +752,37 @@ public:
         auto Pair = [&](unsigned Low) -> Value * {
           return B.CreateOr(Geometry(Low), B.CreateShl(Geometry(Low + 1), 32));
         };
-        if (Dim != 0) {
-          bool Size = Name == "_Z15get_global_sizej" ||
-                      Name == "_Z14get_local_sizej" || Name == "_Z14get_num_groupsj";
-          Result = B.getInt64(Size ? 1 : 0);
-        } else if (Name == "_Z13get_global_idj") {
-          Result = B.CreateAdd(Pair(0), B.CreateAdd(Result,
+        auto ForDim = [&](unsigned D) -> Value * {
+          if (D != 0) {
+            bool Size = Name == "_Z15get_global_sizej" ||
+                        Name == "_Z14get_local_sizej" ||
+                        Name == "_Z14get_num_groupsj";
+            return B.getInt64(Size ? 1 : 0);
+          }
+          if (Name == "_Z13get_global_idj")
+            return B.CreateAdd(Pair(0), B.CreateAdd(Result,
                        B.CreateMul(Geometry(2), Geometry(3))));
-        } else if (Name == "_Z12get_group_idj") {
-          Result = Geometry(2);
-        } else if (Name == "_Z14get_local_sizej") {
-          Result = Geometry(3);
-        } else if (Name == "_Z15get_global_sizej") {
-          Result = Pair(4);
-        } else if (Name == "_Z14get_num_groupsj") {
-          Result = Geometry(6);
-        } else if (Name == "_Z17get_global_offsetj") {
-          Result = Pair(0);
+          if (Name == "_Z12get_group_idj")
+            return Geometry(2);
+          if (Name == "_Z14get_local_sizej")
+            return Geometry(3);
+          if (Name == "_Z15get_global_sizej")
+            return Pair(4);
+          if (Name == "_Z14get_num_groupsj")
+            return Geometry(6);
+          if (Name == "_Z17get_global_offsetj")
+            return Pair(0);
+          return B.getInt64(0);
+        };
+        if (ConstantDim) {
+          Result = ForDim(Dim);
+        } else {
+          Value *DimValue = Call->getArgOperand(0);
+          Result = B.getInt64(0);
+          for (int D = 2; D >= 0; --D) {
+            Value *IsD = B.CreateICmpEQ(DimValue, B.getInt32(D));
+            Result = B.CreateSelect(IsD, ForDim(D), Result);
+          }
         }
       }
       Call->replaceAllUsesWith(Result);
