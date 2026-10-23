@@ -22,6 +22,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
 #include "llvm/IR/Module.h"
 #include "llvm/InitializePasses.h"
@@ -73,6 +74,13 @@ static cl::opt<uint64_t> GeometryBase("lggpu-opencl-geometry-base", cl::Hidden,
 static cl::opt<uint64_t> LocalBase("lggpu-opencl-local-base", cl::Hidden,
     cl::desc("Native OpenCL v5 work-group local-pool GPU address"), cl::init(0));
 
+// Per-work-item private frames live in a launcher-owned pool: 32 lanes of
+// PrivateStride bytes. The compiler turns each static alloca into an address
+// in that frame; the launcher maps the whole pool once.
+static cl::opt<uint64_t> PrivateBase("lggpu-opencl-private-base", cl::Hidden,
+    cl::desc("Native OpenCL per-work-item private-pool GPU address"), cl::init(0));
+static constexpr uint64_t PrivateStride = 256;
+
 static cl::opt<uint64_t> WorkspaceBase("lggpu-opencl-workspace-base", cl::Hidden,
     cl::desc("Native OpenCL per-lane control workspace GPU address"), cl::init(0));
 
@@ -116,6 +124,10 @@ public:
     bool StaticLocal = false;
     for (GlobalVariable &GV : F.getParent()->globals()) {
       unsigned AS = GV.getType()->getAddressSpace();
+      // The extractor keeps constant initializers, so an unused global may be
+      // present without ever being lowered.
+      if (GV.use_empty())
+        continue;
       if (AS == 0)
         report_fatal_error(Twine("native OpenCL private module global is not implemented: ") +
                                GV.getName(), false);
@@ -141,6 +153,52 @@ public:
       return (Elt->isIntegerTy() && Elt->getIntegerBitWidth() < 32) ||
              Elt->isHalfTy() || Elt->isBFloatTy();
     };
+    // Private arrays (allocas) become per-lane addresses in the launcher-owned
+    // private pool. Every work item owns PrivateStride bytes and the frame is
+    // the same for all lanes, so the address is base + tid * stride + offset.
+    SmallVector<AllocaInst *, 8> Allocas;
+    for (Instruction &I : instructions(F))
+      if (auto *AI = dyn_cast<AllocaInst>(&I))
+        Allocas.push_back(AI);
+    if (!Allocas.empty()) {
+      if (!NativeGeometry || PrivateBase == 0)
+        report_fatal_error("native OpenCL private memory requires the native private pool",
+                           false);
+      const DataLayout &DL = F.getParent()->getDataLayout();
+      uint64_t Frame = 0;
+      for (AllocaInst *AI : Allocas) {
+        if (!AI->isStaticAlloca())
+          report_fatal_error("native OpenCL dynamic private allocation is not implemented",
+                             false);
+        Frame = alignTo(Frame, AI->getAlign().value());
+        Frame += AI->getAllocationSize(DL)->getFixedValue();
+      }
+      if (Frame > PrivateStride)
+        report_fatal_error("native OpenCL private frame exceeds 256 bytes per work-item",
+                           false);
+      Function *ThreadID = Intrinsic::getOrInsertDeclaration(
+          F.getParent(), Intrinsic::lggpu_thread_id);
+      uint64_t Offset = 0;
+      for (AllocaInst *AI : Allocas) {
+        // Lifetime and debug intrinsics require a real alloca; a pool address
+        // is not one.
+        SmallVector<Instruction *, 4> Markers;
+        for (User *U : AI->users())
+          if (auto *UserI = dyn_cast<Instruction>(U))
+            if (isa<LifetimeIntrinsic>(UserI) || isa<DbgInfoIntrinsic>(UserI))
+              Markers.push_back(UserI);
+        for (Instruction *Marker : Markers)
+          Marker->eraseFromParent();
+        Offset = alignTo(Offset, AI->getAlign().value());
+        IRBuilder<> B(AI);
+        Value *Tid = B.CreateZExt(B.CreateCall(ThreadID), B.getInt64Ty());
+        Value *Address = B.CreateAdd(B.getInt64(PrivateBase + Offset),
+                                     B.CreateMul(Tid, B.getInt64(PrivateStride)));
+        AI->replaceAllUsesWith(B.CreateIntToPtr(Address, AI->getType()));
+        Offset += AI->getAllocationSize(DL)->getFixedValue();
+        AI->eraseFromParent();
+      }
+    }
     SmallVector<CallInst *, 8> Calls;
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))

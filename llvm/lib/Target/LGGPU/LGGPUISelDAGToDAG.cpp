@@ -4851,10 +4851,15 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL,
                                                 MVT::Other, Ops);
     CurDAG->setNodeMemRefs(Res, {St->getMemOperand()});
-    if (St->getAddressSpace() == 3) {
+    if (St->getAddressSpace() == 3 ||
+        CurDAG->getMachineFunction().getFunction().hasFnAttribute(
+            "lggpu-opencl-kernarg-base")) {
       // Software local storage uses flat stores. Complete them before a
       // following local load can observe this group's writes; this is memory
       // ordering, not a work-group barrier or SIMT reconvergence operation.
+      // Native OpenCL also stores through the per-work-item private pool
+      // (address space 0 after the alloca rewrite), where the same flat-store
+      // completion rule must hold before an aliasing load.
       SDValue CheckOps[] = {CurDAG->getTargetConstant(15, DL, MVT::i32),
                             SDValue(Res, 0)};
       SDNode *Check = CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps);
