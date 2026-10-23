@@ -199,6 +199,46 @@ public:
         AI->eraseFromParent();
       }
     }
+    // Native buffer arguments are loaded lazily at their use sites. The
+    // entry-point lowering would otherwise materialise one live value per
+    // used argument, and a full 1024-byte parameter list needs more than the
+    // 128 VGPRs the hardware has. The offsets are the same naturally aligned
+    // record layout the selector builds.
+    if (KernelArgumentBase) {
+      const DataLayout &Layout = F.getParent()->getDataLayout();
+      SmallVector<uint64_t, 16> Offsets;
+      uint64_t Offset = 0;
+      for (const Argument &Arg : F.args()) {
+        Offset = alignTo(Offset, Layout.getABITypeAlign(Arg.getType()));
+        Offsets.push_back(Offset);
+        Offset += Layout.getTypeAllocSize(Arg.getType()).getFixedValue();
+      }
+      for (unsigned i = 0; i < F.arg_size(); ++i) {
+        Argument *Arg = F.getArg(i);
+        if (Arg->use_empty())
+          continue;
+        Type *Ty = Arg->getType();
+        if (!(Ty->isPointerTy() || Ty->isIntegerTy(32) ||
+              Ty->isIntegerTy(64) || Ty->isFloatTy() || Ty->isDoubleTy()))
+          continue; // the selector reports a used unsupported type by name
+        uint64_t Byte = Offsets[i];
+        Align LoadAlign = commonAlignment(Align(8), Byte);
+        while (!Arg->use_empty()) {
+          Use &U = *Arg->use_begin();
+          auto *User = cast<Instruction>(U.getUser());
+          Instruction *Insert = User;
+          if (auto *Phi = dyn_cast<PHINode>(User))
+            Insert = Phi->getIncomingBlock(U)->getTerminator();
+          IRBuilder<> B(Insert);
+          Value *Address = ConstantInt::get(Type::getInt64Ty(F.getContext()),
+                                            KernelArgumentBase + Byte);
+          Value *Ptr = B.CreateIntToPtr(Address, Ty->getPointerTo());
+          LoadInst *Load = B.CreateLoad(Ty, Ptr);
+          Load->setAlignment(LoadAlign);
+          U.set(Load);
+        }
+      }
+    }
     SmallVector<CallInst *, 8> Calls;
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))
