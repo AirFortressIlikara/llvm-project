@@ -23,7 +23,8 @@ bool llvm::isLGGPUNativeAtomicRMW(const AtomicRMWInst &I) {
   return F->hasFnAttribute("lggpu-opencl-kernarg-base") &&
          F->hasFnAttribute("lggpu-opencl-workspace-base") &&
          I.getPointerAddressSpace() == 1 && I.getType()->isIntegerTy(32) &&
-         !I.isVolatile() && I.getOrdering() == AtomicOrdering::Monotonic &&
+         I.getAlign() >= Align(4) && !I.isVolatile() &&
+         I.getOrdering() == AtomicOrdering::Monotonic &&
          I.getSyncScopeID() == SyncScope::System &&
          (I.getOperation() == AtomicRMWInst::Add ||
           I.getOperation() == AtomicRMWInst::Or);
