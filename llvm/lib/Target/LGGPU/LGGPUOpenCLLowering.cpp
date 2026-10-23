@@ -21,7 +21,9 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
+#include "llvm/IR/Module.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
@@ -100,8 +102,19 @@ public:
       if (WorkspaceBase)
         F.addFnAttr("lggpu-opencl-workspace-base", Twine(WorkspaceBase).str());
     }
+    // Static local memory (a module-level addrspace(3) variable) and private
+    // arrays both need storage this backend does not provide. Refuse them here
+    // with a named diagnostic instead of letting InstructionSelection abort on
+    // GlobalAddress or FrameIndex. The SIMT scheduler's own frames are created
+    // after this pass and promoted back to SSA.
+    for (GlobalVariable &GV : F.getParent()->globals())
+      if (GV.getType()->getAddressSpace() == 3)
+        report_fatal_error(Twine("native OpenCL static local memory is not implemented: ") +
+                               GV.getName(), false);
     SmallVector<CallInst *, 8> Calls;
     for (Instruction &I : instructions(F)) {
+      if (isa<AllocaInst>(I))
+        report_fatal_error("native OpenCL private memory (alloca) is not implemented", false);
       auto *Call = dyn_cast<CallInst>(&I);
       if (!Call || !Call->getCalledFunction())
         continue;
