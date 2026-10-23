@@ -171,6 +171,10 @@ public:
               DL.getTypeStoreSize(S->getValueOperand()->getType()) > 16)
             report_fatal_error("LGGPU SIMT store contract is not modeled",
                                false);
+        } else if (auto *Atomic = dyn_cast<AtomicRMWInst>(&I)) {
+          if (!isLGGPUNativeAtomicRMW(*Atomic))
+            report_fatal_error("LGGPU SIMT atomicrmw contract is not modeled",
+                               false);
         } else if (auto *Call = dyn_cast<CallBase>(&I)) {
           if (!directive(I) && !barrier(I) && !fixedRead(I) &&
               (Call->mayReadOrWriteMemory() || Call->mayHaveSideEffects() ||
@@ -281,6 +285,17 @@ public:
                      Enabled, S->getValueOperand(),
                      Constant::getNullValue(S->getValueOperand()->getType())));
           S->setAlignment(std::min(S->getAlign(), Align(16)));
+        }
+        if (auto *Atomic = dyn_cast<AtomicRMWInst>(Copy)) {
+          // Inactive work-items must not update the user's atomic cell. Use
+          // the same per-lane private fallback as ordinary memory, disjoint
+          // from the reduction flags; zero is harmless for both add and or.
+          Value *Safe = B.CreateIntToPtr(
+              FallbackAddress, Atomic->getPointerOperand()->getType());
+          Atomic->setOperand(
+              0, B.CreateSelect(Enabled, Atomic->getPointerOperand(), Safe));
+          Atomic->setOperand(1, B.CreateSelect(Enabled, Atomic->getValOperand(),
+                                               B.getInt32(0)));
         }
         Copy->dropUnknownNonDebugMetadata();
         B.Insert(Copy);

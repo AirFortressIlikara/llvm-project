@@ -813,7 +813,8 @@ public:
         }
       }
       if (const auto *Atomic = dyn_cast<AtomicRMWInst>(&I))
-        if ((Atomic->getOperation() != AtomicRMWInst::Add &&
+        if (!isLGGPUNativeAtomicRMW(*Atomic) &&
+            ((Atomic->getOperation() != AtomicRMWInst::Add &&
              Atomic->getOperation() != AtomicRMWInst::Sub &&
              Atomic->getOperation() != AtomicRMWInst::Xor &&
              Atomic->getOperation() != AtomicRMWInst::And &&
@@ -840,8 +841,8 @@ public:
                 Atomic->getOperation() == AtomicRMWInst::UIncWrap ||
                 Atomic->getOperation() == AtomicRMWInst::UDecWrap))) ||
             Atomic->getOrdering() != AtomicOrdering::Monotonic ||
-            Atomic->getSyncScopeID() != SyncScope::SingleThread)
-          fail(I, F, "phase 2 models only modelled integer atomicrmw with singlethread monotonic ordering: ");
+            Atomic->getSyncScopeID() != SyncScope::SingleThread))
+          fail(I, F, "phase 2 models only modelled integer atomicrmw with singlethread monotonic ordering, or native global i32 system-monotonic add/or: ");
       if (touchesF64(I) && !isModelledF64Use(I))
         fail(I, F, "phase 2 does not model this f64 operation: ");
       // f16 is legal now, so an operation the catalogue has no half row for

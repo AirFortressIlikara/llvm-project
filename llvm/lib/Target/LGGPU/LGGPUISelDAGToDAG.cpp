@@ -1038,6 +1038,20 @@ SDValue LGGPUDAGToDAGISel::booleanMask(SDValue V, const SDLoc &DL) {
         CurDAG->getTargetConstant(K->isZero() ? 0 : 0xffffffffu, DL, MVT::i32)), 0);
   if (V.getOpcode() == ISD::FREEZE)
     return booleanMask(V.getOperand(0), DL);
+  if (V.getOpcode() == ISD::TRUNCATE &&
+      V.getOperand(0).getValueType() == MVT::i32) {
+    // trunc i32 to i1 tests each lane's low bit. It is not a scalar mask
+    // already: interpreting the numeric word as one would mix up lanes.
+    SDValue Bit(CurDAG->getMachineNode(LGGPU::V_AND_IMM_B32, DL, MVT::i32,
+        {Gate, V.getOperand(0), CurDAG->getTargetConstant(1, DL, MVT::i32)}), 0);
+    return SDValue(CurDAG->getMachineNode(LGGPU::V_CMP_IMM_LG_U32, DL,
+        MVT::i32, {Gate, Bit, Zero}), 0);
+  }
+  if (V.getValueType() == MVT::i1 &&
+      (V.isMachineOpcode() || V.getOpcode() == ISD::CopyFromReg))
+    return SDValue(CurDAG->getMachineNode(TargetOpcode::COPY_TO_REGCLASS,
+        DL, MVT::i32, V,
+        CurDAG->getTargetConstant(LGGPU::SGPRRegClassID, DL, MVT::i32)), 0);
   if (V.getOpcode() == ISD::AND || V.getOpcode() == ISD::OR ||
       V.getOpcode() == ISD::XOR) {
     SDValue A = booleanMask(V.getOperand(0), DL);
@@ -1081,6 +1095,18 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   // If we have a custom node, we already have selected!
   if (N->isMachineOpcode())
     return;
+
+  if (N->getNumValues() == 1 && N->getValueType(0) == MVT::i1 &&
+      N->getOpcode() != ISD::CopyFromReg) {
+    if (SDValue Mask = booleanMask(SDValue(N, 0), SDLoc(N))) {
+      // i1 values crossing blocks live in PRED, whose physical contents are
+      // a full lane mask. Preserve all bits through this class copy.
+      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::COPY_TO_REGCLASS,
+          SDLoc(N), MVT::i1, Mask,
+          CurDAG->getTargetConstant(LGGPU::PREDRegClassID, SDLoc(N), MVT::i32)));
+      return;
+    }
+  }
 
   if (N->getOpcode() == ISD::BlockAddress) {
     auto *BA = cast<BlockAddressSDNode>(N);
@@ -4549,8 +4575,10 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                                    N->getOpcode() == ISD::ATOMIC_LOAD_UINC_WRAP ||
                                    N->getOpcode() == ISD::ATOMIC_LOAD_UDEC_WRAP)))
       break;
-    // The strict IR check bounds this first atomic path to singlethread
-    // monotonic. All rows return the old cell and update the same address.
+    // IR admission bounds the legacy path to singlethread monotonic; native
+    // OpenCL additionally admits global i32 system-monotonic add/or. This
+    // instruction is not an acquire/release fence. All rows return the old
+    // cell and update the same address.
     // Keep the pointer pair separate from the value/old result. The i64
     // path carries a complete data pair; i32 rows carry one word.
     SDLoc DL(N);

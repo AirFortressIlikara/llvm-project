@@ -20,6 +20,11 @@ class TargetTransformInfo;
 class PassRegistry;
 class Value;
 class BlockAddress;
+class AtomicRMWInst;
+
+// Shared admission for the native OpenCL system-scope atomic path. Keep SIMT
+// memory redirection and the general IR check on the same operation contract.
+bool isLGGPUNativeAtomicRMW(const AtomicRMWInst &);
 
 // Static, address-preserving provenance shared by IR admission and BRIND
 // selection. Null means the target needs an unsupported dynamic dispatch.
