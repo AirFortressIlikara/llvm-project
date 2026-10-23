@@ -90,6 +90,289 @@ public:
   static char ID;
   LGGPUOpenCLLowering() : FunctionPass(ID) {}
 
+  // Narrow-element vectors (<N x i8/i16/half>) are scalarised lane by lane:
+  // the backend has byte/half flat loads and stores but no vector lane
+  // construction. A half vector is handled as i16 bits because the selector
+  // has no f16 memory rows.
+  static bool isLaneVector(Type *T) {
+    if (!T->isVectorTy())
+      return false;
+    Type *E = T->getScalarType();
+    return (E->isIntegerTy() && E->getIntegerBitWidth() <= 64) || E->isHalfTy() ||
+           E->isFloatTy() || E->isDoubleTy();
+  }
+
+  static bool isNarrowVector(Type *T) {
+    if (!T->isVectorTy())
+      return false;
+    Type *E = T->getScalarType();
+    return (E->isIntegerTy() && E->getIntegerBitWidth() < 32) || E->isHalfTy();
+  }
+
+  // Whole-vector memory rows exist for 32-bit lanes only at 3, 4 and (via a
+  // widened i64/f64 view) 2 lanes; 8/16-lane i32 vectors and the 2-lane i32
+  // vector fall through the selector. Those shapes are scalarised as well.
+  static bool isUnselectableVector(Type *T) {
+    if (!T->isVectorTy())
+      return false;
+    Type *E = T->getScalarType();
+    unsigned N = cast<VectorType>(T)->getElementCount().getKnownMinValue();
+    return E->isIntegerTy(32) && (N == 2 || N >= 8);
+  }
+
+  static Type *laneType(Type *Vec) {
+    Type *E = Vec->getScalarType();
+    if (E->isHalfTy())
+      return Type::getInt16Ty(Vec->getContext());
+    return E;
+  }
+
+  [[noreturn]] static void rejectNarrow(const char *What) {
+    report_fatal_error(Twine("native OpenCL narrow vector ") + What +
+                           " is not implemented",
+                       false);
+  }
+
+  bool scalarizeNarrowVectors(Function &F, const DataLayout &Layout,
+                              uint64_t ArgBase) {
+    // 32-bit-lane vectors are left alone unless the kernel actually does lane
+    // manipulation; whole-vector arithmetic is selected by the ISA's vector
+    // rows, but shuffles/extracts/inserts have no lowering.
+    bool HasLaneOps = false;
+    for (Instruction &I : instructions(F))
+      if ((isa<ShuffleVectorInst>(I) || isa<ExtractElementInst>(I) ||
+           isa<InsertElementInst>(I)) &&
+          isLaneVector(isa<ShuffleVectorInst>(I) || isa<ExtractElementInst>(I)
+                           ? I.getType()
+                           : cast<InsertElementInst>(&I)->getType()))
+        HasLaneOps = true;
+    auto scalarize = [&](Type *T) {
+      return isNarrowVector(T) || isUnselectableVector(T) ||
+             (HasLaneOps && isLaneVector(T));
+    };
+    using LaneVec = SmallVector<Value *, 16>;
+    DenseMap<Value *, LaneVec> Lanes;
+    SmallVector<Instruction *, 16> Erase;
+    bool Changed = false;
+
+    // Record offsets of the function arguments (same layout as the selector).
+    SmallVector<uint64_t, 16> Offsets;
+    uint64_t Offset = 0;
+    for (const Argument &Arg : F.args()) {
+      Offset = alignTo(Offset, Layout.getABITypeAlign(Arg.getType()));
+      Offsets.push_back(Offset);
+      Offset += Layout.getTypeAllocSize(Arg.getType()).getFixedValue();
+    }
+
+    auto argLanes = [&](Argument *Arg) -> LaneVec & {
+      auto It = Lanes.find(Arg);
+      if (It != Lanes.end())
+        return It->second;
+      if (ArgBase == 0)
+        rejectNarrow("argument");
+      unsigned Index = Arg->getArgNo();
+      Type *Vec = Arg->getType();
+      Type *Lane = laneType(Vec);
+      uint64_t Bits = Layout.getTypeSizeInBits(Lane).getFixedValue();
+      IRBuilder<> EntryB(&*F.getEntryBlock().getFirstInsertionPt());
+      LaneVec Loads;
+      for (unsigned L = 0, N = cast<VectorType>(Vec)->getElementCount().getKnownMinValue(); L < N; ++L) {
+        Value *Addr = ConstantInt::get(Type::getInt64Ty(F.getContext()),
+                                       ArgBase + Offsets[Index] + (L * Bits) / 8);
+        LoadInst *Load = EntryB.CreateLoad(
+            Lane, EntryB.CreateIntToPtr(Addr, Lane->getPointerTo()));
+        Load->setAlignment(Align(Bits / 8));
+        Loads.push_back(Load);
+      }
+      return Lanes[Arg] = Loads;
+    };
+
+    DenseMap<Value *, LaneVec> ConstLanes;
+    auto lanesOf = [&](Value *V) -> LaneVec & {
+      if (auto *Arg = dyn_cast<Argument>(V))
+        return argLanes(Arg);
+      if (auto *CV = dyn_cast<Constant>(V)) {
+        if (auto *VT = dyn_cast<VectorType>(CV->getType())) {
+          LaneVec LanesCV;
+          for (unsigned L = 0, N = VT->getElementCount().getKnownMinValue();
+               L < N; ++L) {
+            Constant *Elt = CV->getAggregateElement(L);
+            LanesCV.push_back(isa<UndefValue>(Elt) ? UndefValue::get(laneType(V->getType()))
+                                                   : Elt);
+          }
+          return ConstLanes.try_emplace(CV, LanesCV).first->second;
+        }
+      }
+      if (isa<UndefValue>(V) || isa<PoisonValue>(V)) {
+        auto It = ConstLanes.find(V);
+        if (It == ConstLanes.end()) {
+          LaneVec Zeros;
+          for (unsigned L = 0,
+                        N = cast<VectorType>(V->getType())
+                                ->getElementCount().getKnownMinValue();
+               L < N; ++L)
+            Zeros.push_back(UndefValue::get(laneType(V->getType())));
+          It = ConstLanes.try_emplace(V, Zeros).first;
+        }
+        return It->second;
+      }
+      auto It = Lanes.find(V);
+      if (It == Lanes.end())
+        rejectNarrow("operand");
+      return It->second;
+    };
+
+    for (Instruction &I : instructions(F)) {
+      if (auto *LI = dyn_cast<LoadInst>(&I)) {
+        if (!scalarize(LI->getType()))
+          continue;
+        Type *Vec = LI->getType();
+        Type *Lane = laneType(Vec);
+        uint64_t Bits = Layout.getTypeSizeInBits(Lane).getFixedValue();
+        IRBuilder<> B(LI);
+        LaneVec Loads;
+        for (unsigned L = 0,
+                      N = cast<VectorType>(Vec)->getElementCount().getKnownMinValue();
+             L < N; ++L) {
+          // The GEP index is in lane elements; using the byte offset here
+          // addressed every other short lane at four-byte steps.
+          Value *Ptr = B.CreateGEP(Lane, LI->getPointerOperand(),
+                                   ConstantInt::get(Type::getInt64Ty(F.getContext()), L));
+          LoadInst *Load = B.CreateLoad(Lane, Ptr);
+          // The lane address is naturally aligned for its own type; align 1
+          // made the DAG split every i32 lane into four byte loads.
+          Load->setAlignment(Align(Bits / 8));
+          Loads.push_back(Load);
+        }
+        Lanes[LI] = Loads;
+        Erase.push_back(LI);
+        Changed = true;
+        continue;
+      }
+      if (auto *SV = dyn_cast<ShuffleVectorInst>(&I)) {
+        if (!scalarize(SV->getType()))
+          continue;
+        LaneVec &A = lanesOf(SV->getOperand(0));
+        LaneVec &B = lanesOf(SV->getOperand(1));
+        unsigned NA = A.size();
+        LaneVec Result;
+        for (int Mask : SV->getShuffleMask()) {
+          if (Mask < 0) {
+            // The mask lane is undef/poison: an i8/i16 constant would reach
+            // the selector as an i16 Constant node, which it cannot select.
+            Result.push_back(UndefValue::get(laneType(SV->getType())));
+          } else if ((unsigned)Mask < NA) {
+            Result.push_back(A[Mask]);
+          } else {
+            Result.push_back(B[Mask - NA]);
+          }
+        }
+        Lanes[SV] = Result;
+        Erase.push_back(SV);
+        Changed = true;
+        continue;
+      }
+      if (auto *IE = dyn_cast<InsertElementInst>(&I)) {
+        if (!scalarize(IE->getType()))
+          continue;
+        LaneVec Base = lanesOf(IE->getOperand(0));
+        Value *New = IE->getOperand(1);
+        Value *Index = IE->getOperand(2);
+        unsigned N = Base.size();
+        LaneVec Result;
+        IRBuilder<> B(IE);
+        if (auto *CI = dyn_cast<ConstantInt>(Index)) {
+          unsigned At = CI->getZExtValue();
+          for (unsigned L = 0; L < N; ++L)
+            Result.push_back(L == At ? New : Base[L]);
+        } else {
+          for (unsigned L = 0; L < N; ++L) {
+            Value *IsL = B.CreateICmpEQ(Index,
+                ConstantInt::get(Index->getType(), L));
+            Result.push_back(B.CreateSelect(IsL, New, Base[L]));
+          }
+        }
+        Lanes[IE] = Result;
+        Erase.push_back(IE);
+        Changed = true;
+        continue;
+      }
+      if (auto *EE = dyn_cast<ExtractElementInst>(&I)) {
+        if (!scalarize(EE->getVectorOperandType()))
+          continue;
+        if (EE->getType()->isHalfTy())
+          rejectNarrow("half extract");
+        LaneVec &Base = lanesOf(EE->getVectorOperand());
+        IRBuilder<> B(EE);
+        Value *Index = EE->getIndexOperand();
+        Value *Result = nullptr;
+        if (auto *CI = dyn_cast<ConstantInt>(Index)) {
+          Result = Base[CI->getZExtValue()];
+        } else {
+          for (unsigned L = 0; L < Base.size(); ++L) {
+            Value *IsL = B.CreateICmpEQ(Index,
+                ConstantInt::get(Index->getType(), L));
+            Result = Result ? B.CreateSelect(IsL, Base[L], Result) : Base[L];
+          }
+        }
+        EE->replaceAllUsesWith(Result);
+        Erase.push_back(EE);
+        Changed = true;
+        continue;
+      }
+      if (auto *BC = dyn_cast<BitCastInst>(&I)) {
+        if (!scalarize(BC->getType()))
+          continue;
+        Type *Src = BC->getSrcTy();
+        if (!scalarize(Src) ||
+            Layout.getTypeSizeInBits(Src) != Layout.getTypeSizeInBits(BC->getType()) ||
+            Layout.getTypeSizeInBits(laneType(Src)) !=
+                Layout.getTypeSizeInBits(laneType(BC->getType())))
+          rejectNarrow("bitcast");
+        LaneVec &Source = lanesOf(BC->getOperand(0));
+        Type *DstLane = laneType(BC->getType());
+        LaneVec Result;
+        IRBuilder<> B(BC);
+        for (Value *L : Source)
+          Result.push_back(L->getType() == DstLane ? L : B.CreateBitCast(L, DstLane));
+        Lanes[BC] = Result;
+        Erase.push_back(BC);
+        Changed = true;
+        continue;
+      }
+      if (auto *SI = dyn_cast<StoreInst>(&I)) {
+        if (!scalarize(SI->getValueOperand()->getType()))
+          continue;
+        Type *Vec = SI->getValueOperand()->getType();
+        Type *Lane = laneType(Vec);
+        uint64_t Bits = Layout.getTypeSizeInBits(Lane).getFixedValue();
+        LaneVec &Stored = lanesOf(SI->getValueOperand());
+        IRBuilder<> B(SI);
+        for (unsigned L = 0; L < Stored.size(); ++L) {
+          Value *Ptr = B.CreateGEP(Lane, SI->getPointerOperand(),
+                                   ConstantInt::get(Type::getInt64Ty(F.getContext()), L));
+          StoreInst *Store = B.CreateStore(Stored[L], Ptr);
+          Store->setAlignment(Align(Bits / 8));
+        }
+        Erase.push_back(SI);
+        Changed = true;
+        continue;
+      }
+      // Any other producer or user of a scalarised vector value is not
+      // modelled (e.g. vector arithmetic mixed with lane manipulation).
+      if (scalarize(I.getType()))
+        rejectNarrow(I.getOpcodeName());
+      for (const Use &U : I.operands())
+        if (scalarize(U->getType()))
+          rejectNarrow("operation");
+    }
+    // Users were collected after their producers, so erase in reverse order to
+    // drop each use before its definition.
+    for (Instruction *I : reverse(Erase))
+      I->eraseFromParent();
+    return Changed;
+  }
+
   bool runOnFunction(Function &F) override {
     if (!OneGroup && !NativeGeometry)
       return false;
@@ -220,10 +503,13 @@ public:
         Type *Ty = Arg->getType();
         if (!(Ty->isPointerTy() || Ty->isIntegerTy(8) ||
               Ty->isIntegerTy(16) || Ty->isIntegerTy(32) ||
-              Ty->isIntegerTy(64) || Ty->isFloatTy() || Ty->isDoubleTy()))
+              Ty->isIntegerTy(64) || Ty->isFloatTy() || Ty->isDoubleTy() ||
+              Ty->isVectorTy()))
           continue; // the selector reports a used unsupported type by name
         uint64_t Byte = Offsets[i];
-        Align LoadAlign = commonAlignment(Align(8), Byte);
+        // The record aligns every argument to its ABI alignment; wide vector
+        // loads additionally require align 16 in this backend.
+        Align LoadAlign = Layout.getABITypeAlign(Ty);
         while (!Arg->use_empty()) {
           Use &U = *Arg->use_begin();
           auto *User = cast<Instruction>(U.getUser());
@@ -240,6 +526,11 @@ public:
         }
       }
     }
+    // Scalarise narrow vector values now that the argument records are
+    // known: the generic check below would otherwise reject every char/short
+    // vector kernel even when it is only moving bytes.
+    scalarizeNarrowVectors(F, F.getParent()->getDataLayout(),
+                           KernelArgumentBase);
     SmallVector<CallInst *, 8> Calls;
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))
