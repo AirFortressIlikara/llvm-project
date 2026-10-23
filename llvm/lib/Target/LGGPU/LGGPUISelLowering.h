@@ -24,6 +24,12 @@ public:
   // needs this hook. Legality and admission checks are separate responsibilities.
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
 
+  // Prefer the single native f32 MAC for llvm.fmuladd, whose IR contract
+  // permits contraction. This does not grant contraction to strict mul/add.
+  bool isFMAFasterThanFMulAndFAdd(const MachineFunction &, EVT VT) const override {
+    return VT == MVT::f32;
+  }
+
   SDValue LowerFormalArguments(SDValue Chain, CallingConv::ID CallConv,
                                bool IsVarArg,
                                const SmallVectorImpl<ISD::InputArg> &Ins,
