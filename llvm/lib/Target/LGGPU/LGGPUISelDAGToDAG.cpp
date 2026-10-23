@@ -1762,8 +1762,54 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     if (ID && ID->getZExtValue() == Intrinsic::lggpu_opencl_geometry) {
       auto *Slot = dyn_cast<ConstantSDNode>(N->getOperand(1));
       MachineFunction &MF = CurDAG->getMachineFunction();
-      if (!MF.getFunction().hasFnAttribute("lggpu-opencl-geometry") ||
-          !Slot || Slot->getZExtValue() >= 7)
+      if (Slot && Slot->getZExtValue() >= 22)
+        report_fatal_error("LGGPU geometry slot is out of range", false);
+      // v5: the record is host-written, read-only GPU memory at a fixed
+      // address. Reading it as a load keeps the uniformity analysis (which
+      // knows the intrinsic, not the load) valid, and the chain is the entry
+      // node because nothing in the kernel writes this record.
+      const Function &F = MF.getFunction();
+      if (Attribute Base = F.getFnAttribute("lggpu-opencl-geometry-base");
+          Base.isValid() && !Base.getValueAsString().empty()) {
+        uint64_t Address = 0;
+        if (Base.getValueAsString().getAsInteger(10, Address))
+          report_fatal_error("invalid native OpenCL geometry address", false);
+        static const uint32_t Words[] = {
+            0, 4, 8, 12, 16, 20,           // global offsets x/y/z
+            24, 32, 40,                    // group offsets x/y/z
+            48, 52, 56, 60, 64, 68,        // global sizes x/y/z
+            72, 76, 80,                    // number of groups x/y/z
+            84,                            // work_dim
+            88, 92, 96};                   // local sizes x/y/z
+        SDLoc DL(N);
+        uint64_t TargetAddress = Address + Words[Slot->getZExtValue()];
+        SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+        // The address is a compile-time constant; materialize its two words
+        // explicitly, exactly as type legalization does for an argument load.
+        auto Move = [&](uint32_t Word) {
+          SDValue Ops[] = {Pred, CurDAG->getTargetConstant(Word, DL, MVT::i32)};
+          return SDValue(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL,
+                                                MVT::i32, Ops), 0);
+        };
+        SDValue PairOps[] = {
+            CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+            Move(uint32_t(TargetAddress)),
+            CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+            Move(uint32_t(TargetAddress >> 32)),
+            CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+        SDValue Addr = SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE,
+            DL, MVT::i64, PairOps), 0);
+        SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
+        SDValue Ops[] = {Pred, Addr, Scalar,
+            CurDAG->getTargetConstant(1, DL, MVT::i32),
+            CurDAG->getTargetConstant(0, DL, MVT::i32),
+            CurDAG->getEntryNode()};
+        MachineSDNode *Res = CurDAG->getMachineNode(LGGPU::LOAD_V_FLAT_B32, DL,
+            CurDAG->getVTList(MVT::i32, MVT::Other), Ops);
+        ReplaceNode(N, Res);
+        return;
+      }
+      if (!F.hasFnAttribute("lggpu-opencl-geometry") || !Slot || Slot->getZExtValue() >= 7)
         report_fatal_error("LGGPU geometry requires the native OpenCL v3 ABI", false);
       static const unsigned Registers[] = {LGGPU::V120, LGGPU::V121,
           LGGPU::V122, LGGPU::V123, LGGPU::V124, LGGPU::V125, LGGPU::V126};

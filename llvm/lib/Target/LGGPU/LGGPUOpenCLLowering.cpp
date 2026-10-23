@@ -1,9 +1,20 @@
 //===-- LGGPUOpenCLLowering.cpp - bounded OpenCL execution ABI -------------===//
-// Native OpenCL executes a one-dimensional NDRange as serial single-wave groups.
-// The runtime supplies uniform geometry in reserved v120-v126 before entry;
-// only local_id comes from hardware. See the geometry slot map below. This
-// deliberately avoids depending on undocumented hardware group-ID selectors.
-// IR admission and final wave-uniform control checks are separate steps.
+// Native OpenCL executes a serial single-wave group per launch. Two geometry
+// contracts exist:
+//
+//  * v3/v4 (legacy): one-dimensional NDRange. The launcher patches seven
+//    uniform words into reserved v120-v126 before entry; only local_id comes
+//    from hardware.
+//  * v5: one-, two- or three-dimensional NDRange. The compiler reads the
+//    complete uniform geometry record from the launcher's read-only argument
+//    buffer at a fixed address, so no value is limited to one dimension and no
+//    extra VGPR is reserved. The launcher still submits one linear group; the
+//    local index is decomposed from the hardware thread ID with an unrolled
+//    restoring division (local sizes are bounded by the 32-lane wave).
+//
+// Both contracts deliberately avoid depending on undocumented hardware
+// group-ID selectors. IR admission and final wave-uniform control checks are
+// separate steps.
 
 #include "LGGPU.h"
 #include "llvm/ADT/SmallVector.h"
@@ -34,12 +45,25 @@ static cl::opt<bool> OneGroup("lggpu-opencl-one-group", cl::Hidden,
     cl::desc("OpenCL ABI: one 1D work-group with global offset zero"));
 
 static cl::opt<bool> NativeGeometry("lggpu-opencl-native", cl::Hidden,
-    cl::desc("OpenCL native v3: 1D groups with runtime-supplied geometry"));
+    cl::desc("OpenCL native ABI: groups with runtime-supplied geometry"));
 
 // The launcher owns this GPU buffer. An explicit address keeps the compiler
 // independent of Mesa's allocation policy and leaves ordinary llc ABI intact.
 static cl::opt<uint64_t> KernelArgumentBase("lggpu-opencl-kernarg-base", cl::Hidden,
     cl::desc("Native OpenCL argument-buffer GPU address"), cl::init(0));
+
+// v5 only: absolute GPU address of the uniform geometry record that follows
+// the naturally aligned public arguments. Zero keeps the v3/v4 register
+// contract. The record layout is fixed by Mesa's lggpu_native.h and written by
+// Rusticl before every dispatch:
+//   0..23  global offsets, x/y/z (u64 each)
+//  24..47  group offsets, x/y/z (u64 each, low word read)
+//  48..71  global sizes, x/y/z (u64 each)
+//  72..83  number of groups, x/y/z (u32 each)
+//  84      work_dim (u32; the launcher writes one byte plus zero padding)
+//  88..99  local sizes, x/y/z (u32 each)
+static cl::opt<uint64_t> GeometryBase("lggpu-opencl-geometry-base", cl::Hidden,
+    cl::desc("Native OpenCL v5 geometry-record GPU address"), cl::init(0));
 
 static cl::opt<uint64_t> WorkspaceBase("lggpu-opencl-workspace-base", cl::Hidden,
     cl::desc("Native OpenCL per-lane control workspace GPU address"), cl::init(0));
@@ -55,9 +79,19 @@ public:
       return false;
     if (OneGroup && NativeGeometry)
       report_fatal_error("select exactly one LGGPU OpenCL ABI", false);
-    bool AddedGeometry = NativeGeometry && !F.hasFnAttribute("lggpu-opencl-geometry");
-    if (NativeGeometry)
+    bool LoadGeometry = NativeGeometry && GeometryBase != 0;
+    bool LegacyGeometry = NativeGeometry && !LoadGeometry;
+    if (LoadGeometry && !KernelArgumentBase)
+      report_fatal_error("v5 geometry requires the native argument-buffer base", false);
+    bool AddedGeometry = (LegacyGeometry && !F.hasFnAttribute("lggpu-opencl-geometry")) ||
+                         (LoadGeometry && !F.hasFnAttribute("lggpu-opencl-geometry-base"));
+    // The legacy attribute reserves v120-v126 and selects the register slots;
+    // the v5 attribute selects fixed-address loads and leaves those registers
+    // to the allocator.
+    if (LegacyGeometry)
       F.addFnAttr("lggpu-opencl-geometry");
+    if (LoadGeometry)
+      F.addFnAttr("lggpu-opencl-geometry-base", Twine(GeometryBase).str());
     if (KernelArgumentBase) {
       if (!NativeGeometry || F.getCallingConv() != CallingConv::SPIR_KERNEL)
         report_fatal_error("buffer arguments require a native OpenCL kernel", false);
@@ -124,14 +158,87 @@ public:
       }
       IRBuilder<> B(Call);
       Value *Result = ConstantInt::get(Call->getType(), WorkDim ? 1 : 0);
-      if (!WorkDim && Dim == 0 && (Name == "_Z13get_global_idj" || Name == "_Z12get_local_idj")) {
+      if (!LoadGeometry && !WorkDim && Dim == 0 &&
+          (Name == "_Z13get_global_idj" || Name == "_Z12get_local_idj")) {
         // Use the existing convergent, chained target intrinsic so the lane
         // observation cannot be moved across execution-mask changes.
         Function *ThreadID = Intrinsic::getOrInsertDeclaration(
             F.getParent(), Intrinsic::lggpu_thread_id);
         Result = B.CreateZExt(B.CreateCall(ThreadID), Call->getType());
       }
-      if (NativeGeometry && !WorkDim) {
+      if (LoadGeometry) {
+        // v5 slot map (32-bit words of the geometry record):
+        //   0..5   global offsets x/y/z low/high
+        //   6..8   group offsets x/y/z (low word; the grid splitter keeps the
+        //          high half zero for this bounded group count)
+        //   9..14  global sizes x/y/z low/high
+        //  15..17  number of groups x/y/z
+        //  18      work_dim
+        //  19..21  local sizes x/y/z
+        // Every read is uniform for the group, so the uniformity analysis can
+        // treat the intrinsic as such; only the thread ID is lane-dependent.
+        auto Geometry = [&](unsigned Slot) -> Value * {
+          if (Slot > 21)
+            report_fatal_error("LGGPU v5 geometry slot is out of range", false);
+          Function *Read = Intrinsic::getOrInsertDeclaration(
+              F.getParent(), Intrinsic::lggpu_opencl_geometry);
+          return B.CreateCall(Read, B.getInt32(Slot));
+        };
+        auto Wide = [&](Value *V) -> Value * {
+          return B.CreateZExt(V, B.getInt64Ty());
+        };
+        auto Pair = [&](unsigned Low) -> Value * {
+          return B.CreateOr(Wide(Geometry(Low)),
+                            B.CreateShl(Wide(Geometry(Low + 1)), 32));
+        };
+        // Divide a lane index by a runtime local size. There is no integer
+        // divide instruction and local sizes are bounded by the 32-lane wave,
+        // so five unrolled restoring-division steps are exact and branch-free.
+        auto DivideLane = [&](Value *N, Value *D) -> Value * {
+          Value *Rem = N, *Quotient = B.getInt32(0);
+          for (int Bit = 4; Bit >= 0; --Bit) {
+            Value *Trial = B.CreateSub(Rem, B.CreateShl(D, B.getInt32(Bit)));
+            Value *Keep = B.CreateICmpSGE(Trial, B.getInt32(0));
+            Rem = B.CreateSelect(Keep, Trial, Rem);
+            Quotient = B.CreateSelect(Keep,
+                B.CreateOr(Quotient, B.getInt32(1u << Bit)), Quotient);
+          }
+          return Quotient;
+        };
+        auto LocalId = [&](unsigned D) -> Value * {
+          Function *ThreadID = Intrinsic::getOrInsertDeclaration(
+              F.getParent(), Intrinsic::lggpu_thread_id);
+          Value *Tid = B.CreateZExt(B.CreateCall(ThreadID), B.getInt32Ty());
+          Value *Lx = Geometry(19), *Ly = Geometry(20);
+          Value *Qx = DivideLane(Tid, Lx);
+          Value *Lid0 = B.CreateSub(Tid, B.CreateMul(Qx, Lx));
+          if (D == 0)
+            return Lid0;
+          Value *Qy = DivideLane(Qx, Ly);
+          Value *Lid1 = B.CreateSub(Qx, B.CreateMul(Qy, Ly));
+          return D == 1 ? Lid1 : Qy;
+        };
+        if (WorkDim) {
+          Result = Geometry(18);
+        } else if (Name == "_Z13get_global_idj") {
+          Value *Group = Wide(Geometry(6 + Dim));
+          Value *Size = Wide(Geometry(19 + Dim));
+          Result = B.CreateAdd(Pair(2 * Dim),
+              B.CreateAdd(B.CreateMul(Group, Size), Wide(LocalId(Dim))));
+        } else if (Name == "_Z12get_local_idj") {
+          Result = Wide(LocalId(Dim));
+        } else if (Name == "_Z12get_group_idj") {
+          Result = Wide(Geometry(6 + Dim));
+        } else if (Name == "_Z14get_local_sizej") {
+          Result = Wide(Geometry(19 + Dim));
+        } else if (Name == "_Z15get_global_sizej") {
+          Result = Pair(9 + 2 * Dim);
+        } else if (Name == "_Z14get_num_groupsj") {
+          Result = Wide(Geometry(15 + Dim));
+        } else if (Name == "_Z17get_global_offsetj") {
+          Result = Pair(2 * Dim);
+        }
+      } else if (NativeGeometry && !WorkDim) {
         // Slots: offset low/high, group ID, local size, global size low/high,
         // group count. Rusticl splits the API grid into single-group launches.
         auto Geometry = [&](unsigned Slot) -> Value * {
