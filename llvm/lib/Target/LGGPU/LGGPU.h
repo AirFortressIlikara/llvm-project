@@ -29,6 +29,7 @@ void initializeLGGPUFlatLoadFencePass(PassRegistry &);
 void initializeLGGPUUnmodelledCheckPass(PassRegistry &);
 void initializeLGGPULowerSMAtomicsPass(PassRegistry &);
 void initializeLGGPUOpenCLLoweringPass(PassRegistry &);
+void initializeLGGPUSIMTControlPass(PassRegistry &);
 void initializeLGGPUUniformControlPass(PassRegistry &);
 
 FunctionPass *createLGGPUISelDag(LGGPUTargetMachine &TM);
@@ -38,6 +39,7 @@ FunctionPass *createLGGPUFlatLoadFencePass();
 FunctionPass *createLGGPUUnmodelledCheckPass();
 FunctionPass *createLGGPULowerSMAtomicsPass();
 FunctionPass *createLGGPUOpenCLLoweringPass();
+FunctionPass *createLGGPUSIMTControlPass();
 FunctionPass *createLGGPUUniformControlPass();
 TargetTransformInfo getLGGPUTargetTransformInfo(const TargetMachine *, const Function &);
 

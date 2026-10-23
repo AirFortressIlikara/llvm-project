@@ -78,6 +78,9 @@ private:
                            ISD::CondCode CC, uint32_t TrueValue);
   bool selectScalarBitCompare(SDNode *N, SDValue Word, SDValue Index, bool Clear);
 
+  // A boolean DAG expression denotes one bit per lane, not one numeric bit.
+  SDValue booleanMask(SDValue Value, const SDLoc &DL);
+
   /// 64-bit add/subtract: the vendor's two-instruction carry chain.
   void selectI64AddSub(SDNode *N);
 
@@ -1027,7 +1030,49 @@ bool LGGPUDAGToDAGISel::selectScalarBitCompare(
   return true;
 }
 
+SDValue LGGPUDAGToDAGISel::booleanMask(SDValue V, const SDLoc &DL) {
+  SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+  SDValue Zero = CurDAG->getTargetConstant(0, DL, MVT::i32);
+  if (auto *K = dyn_cast<ConstantSDNode>(V))
+    return SDValue(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
+        CurDAG->getTargetConstant(K->isZero() ? 0 : 0xffffffffu, DL, MVT::i32)), 0);
+  if (V.getOpcode() == ISD::FREEZE)
+    return booleanMask(V.getOperand(0), DL);
+  if (V.getOpcode() == ISD::AND || V.getOpcode() == ISD::OR ||
+      V.getOpcode() == ISD::XOR) {
+    SDValue A = booleanMask(V.getOperand(0), DL);
+    SDValue B = booleanMask(V.getOperand(1), DL);
+    if (!A || !B) return SDValue();
+    unsigned Op = V.getOpcode() == ISD::AND ? LGGPU::S_AND_B32 :
+                  V.getOpcode() == ISD::OR ? LGGPU::S_OR_B32 : LGGPU::S_XOR_B32;
+    return SDValue(CurDAG->getMachineNode(Op, DL, MVT::i32, {A, B}), 0);
+  }
+  if (V.getOpcode() != ISD::SELECT_CC && V.getOpcode() != ISD::SETCC)
+    return SDValue();
+  if (V.getOpcode() == ISD::SELECT_CC) {
+    auto *T = dyn_cast<ConstantSDNode>(V.getOperand(2));
+    auto *F = dyn_cast<ConstantSDNode>(V.getOperand(3));
+    if (!T || !T->isAllOnes() || !F || !F->isZero()) return SDValue();
+  }
+  SDValue A = V.getOperand(0), B = V.getOperand(1);
+  unsigned Index = V.getOpcode() == ISD::SETCC ? 2 : 4;
+  auto CC = cast<CondCodeSDNode>(V.getOperand(Index))->get();
+  unsigned Op = A.getValueType() == MVT::i32 ? cmpOpcodeForCC(CC) :
+                A.getValueType() == MVT::f32 ? fcmpOpcodeForCC(CC) : 0;
+  if (!Op || B.getValueType() != A.getValueType()) return SDValue();
+  return SDValue(CurDAG->getMachineNode(Op, DL, MVT::i32,
+                                      {Gate, A, B, Zero, Zero}), 0);
+}
+
 void LGGPUDAGToDAGISel::Select(SDNode *N) {
+  if (N->getOpcode() == ISD::FREEZE && N->getValueType(0) == MVT::i32) {
+    // A register definition supplies one stable choice for all uses. The
+    // physical ALU already produces concrete bits for a poison input.
+    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::COPY_TO_REGCLASS,
+        SDLoc(N), MVT::i32, N->getOperand(0),
+        CurDAG->getTargetConstant(LGGPU::VGPRRegClassID, SDLoc(N), MVT::i32)));
+    return;
+  }
   // If we have a custom node, we already have selected!
   if (N->isMachineOpcode())
     return;
@@ -2183,6 +2228,19 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       }
     }
     if (N->getOpcode() == ISD::ZERO_EXTEND && Source.getValueType() == MVT::i1) {
+      if (N->getValueType(0) == MVT::i32) {
+        SDLoc DL(N);
+        if (SDValue Mask = booleanMask(Source, DL)) {
+          SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+          SDValue Zero = CurDAG->getTargetConstant(0, DL, MVT::i32);
+          SDValue One(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL,
+              MVT::i32, CurDAG->getTargetConstant(1, DL, MVT::i32)), 0);
+          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SELECT_B32, DL,
+              MVT::i32, {Gate, One, CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+                         Mask, Zero, Zero}));
+          return;
+        }
+      }
       // Testing a clear bit canonicalizes to xor(trunc(srl(word,index)),1).
       // A set bit may retain the same truncation without the complement.
       SDValue Bit = Source;
@@ -4000,6 +4058,24 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   }
 
   case ISD::SIGN_EXTEND: {
+    if (N->getValueType(0) == MVT::i64 && N->getOperand(0).getValueType() == MVT::i32) {
+      SDLoc DL(N);
+      SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+      SDValue Low(CurDAG->getMachineNode(TargetOpcode::COPY_TO_REGCLASS, DL,
+          MVT::i32, N->getOperand(0),
+          CurDAG->getTargetConstant(LGGPU::VGPRRegClassID, DL, MVT::i32)), 0);
+      SDValue Count(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+          {Gate, CurDAG->getTargetConstant(31, DL, MVT::i32)}), 0);
+      SDValue High(CurDAG->getMachineNode(LGGPU::V_SRA_B32, DL, MVT::i32,
+          {Gate, Low, Count, CurDAG->getTargetConstant(0, DL, MVT::i32),
+           CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
+      SDValue Ops[] = {CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          Low, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          High, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, Ops));
+      return;
+    }
+
     // A direct i16 argument already occupies one VGPR. Read its sign bit,
     // rather than requiring a preceding i32 truncation to form INREG.
     if (N->getValueType(0) != MVT::i32 ||
@@ -5258,11 +5334,12 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     SDValue FalseV = N->getOperand(3);
     ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(4))->get();
     EVT VT = N->getValueType(0);
-    if (VT != MVT::i32 && VT != MVT::f32)
+    if (VT != MVT::i32 && VT != MVT::f32 && VT != MVT::i64)
       break;
     const bool IsFP = LHS.getValueType() == MVT::f32;
     const bool IsI16 = LHS.getValueType() == MVT::i16;
-    if (!IsFP && !IsI16 && LHS.getValueType() != MVT::i32)
+    const bool IsBool = LHS.getValueType() == MVT::i1;
+    if (!IsFP && !IsI16 && !IsBool && LHS.getValueType() != MVT::i32)
       break;
     if (IsFP && RHS.getValueType() != MVT::f32)
       break;
@@ -5286,7 +5363,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     // condition's own.  No inversion here: the mask *is* the select condition.
     unsigned CmpOpc = IsFP ? fcmpOpcodeForCC(CC)
                           : IsI16 ? cmpOpcodeForI16CC(CC) : cmpOpcodeForCC(CC);
-    if (!CmpOpc)
+    if (!CmpOpc && !IsBool)
       break;
     SDLoc DL(N);
     SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
@@ -5296,6 +5373,18 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     // an operand of a branch, so it is consumed directly by the select's GA11.
     SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
     SDValue Mask;
+    if (IsBool) {
+      auto *K = dyn_cast<ConstantSDNode>(RHS);
+      if (!K || (CC != ISD::SETEQ && CC != ISD::SETNE)) break;
+      Mask = booleanMask(LHS, DL);
+      if (!Mask) break;
+      if ((CC == ISD::SETEQ) == K->isZero()) {
+        SDValue All(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
+            CurDAG->getTargetConstant(0xffffffffu, DL, MVT::i32)), 0);
+        Mask = SDValue(CurDAG->getMachineNode(LGGPU::S_XOR_B32, DL,
+                                            MVT::i32, {Mask, All}), 0);
+      }
+    }
     auto *Literal = IsFP ? nullptr : dyn_cast<ConstantSDNode>(RHS);
     unsigned ImmOpc = 0;
     uint32_t ImmBits = Literal ? uint32_t(Literal->getZExtValue()) : 0;
@@ -5350,13 +5439,35 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       default: break;
       }
     }
-    if (ImmOpc) {
+    if (IsBool) {
+      // booleanMask already supplies the lane mask used by both select words.
+    } else if (ImmOpc) {
       SDValue Imm = CurDAG->getTargetConstant(ImmBits, DL, MVT::i32);
       SDValue Ops[] = {Gate, LHS, Imm};
       Mask = SDValue(CurDAG->getMachineNode(ImmOpc, DL, CmpVTs, Ops), 0);
     } else {
       SDValue Ops[] = {Gate, LHS, RHS, Mod2, Clmp1};
       Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, Ops), 0);
+    }
+    if (VT == MVT::i64) {
+      // Pointer selects must keep both words from the same lane. Reuse one
+      // comparison mask for the low and high halves; truncating the address
+      // would silently redirect guarded SIMT memory accesses.
+      auto SelectWord = [&](unsigned Sub) {
+        SDValue T = CurDAG->getTargetExtractSubreg(Sub, DL, MVT::i32, TrueV);
+        SDValue F = CurDAG->getTargetExtractSubreg(Sub, DL, MVT::i32, FalseV);
+        return SDValue(CurDAG->getMachineNode(
+            LGGPU::V_SELECT_B32, DL, MVT::i32,
+            {Gate, T, F, Mask, Mod2, Clmp1}), 0);
+      };
+      SDValue Lo = SelectWord(sub0), Hi = SelectWord(sub1);
+      SDValue Pair[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          Lo, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          Hi, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                          MVT::i64, Pair));
+      return;
     }
     SDValue SelOps[] = {Gate, TrueV, FalseV, Mask, Mod2, Clmp1};
     ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SELECT_B32, DL, VT, SelOps));

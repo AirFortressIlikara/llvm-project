@@ -21,6 +21,7 @@ LLVMInitializeLGGPUTarget() {
   initializeLGGPUUnmodelledCheckPass(*PassRegistry::getPassRegistry());
   initializeLGGPULowerSMAtomicsPass(*PassRegistry::getPassRegistry());
   initializeLGGPUOpenCLLoweringPass(*PassRegistry::getPassRegistry());
+  initializeLGGPUSIMTControlPass(*PassRegistry::getPassRegistry());
   initializeLGGPUUniformControlPass(*PassRegistry::getPassRegistry());
 }
 
@@ -87,6 +88,7 @@ void LGGPUPassConfig::addIRPasses() {
   addPass(createLGGPUOpenCLLoweringPass());
   addPass(createLGGPULowerSMAtomicsPass());
   addPass(createLGGPUUnmodelledCheckPass());
+  addPass(createLGGPUSIMTControlPass());
 }
 
 void LGGPUPassConfig::addPreEmitPass() {

@@ -42,7 +42,8 @@ public:
         isa<FreezeInst>(V))
       return InstructionUniformity::NeverUniform;
     if (const auto *II = dyn_cast<IntrinsicInst>(V)) {
-      if (II->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry)
+      if (II->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry ||
+          II->getIntrinsicID() == Intrinsic::lggpu_read_first_lane)
         return InstructionUniformity::AlwaysUniform;
       if (II->getCalledFunction()->getName().starts_with("llvm.lggpu."))
         return InstructionUniformity::NeverUniform;

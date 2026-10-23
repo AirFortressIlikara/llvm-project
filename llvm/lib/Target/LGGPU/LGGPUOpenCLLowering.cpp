@@ -29,6 +29,9 @@ static cl::opt<bool> NativeGeometry("lggpu-opencl-native", cl::Hidden,
 static cl::opt<uint64_t> KernelArgumentBase("lggpu-opencl-kernarg-base", cl::Hidden,
     cl::desc("Native OpenCL argument-buffer GPU address"), cl::init(0));
 
+static cl::opt<uint64_t> WorkspaceBase("lggpu-opencl-workspace-base", cl::Hidden,
+    cl::desc("Native OpenCL per-lane control workspace GPU address"), cl::init(0));
+
 namespace {
 class LGGPUOpenCLLowering : public FunctionPass {
 public:
@@ -48,6 +51,8 @@ public:
         report_fatal_error("buffer arguments require a native OpenCL kernel", false);
       F.addFnAttr("lggpu-opencl-kernarg-base", Twine(KernelArgumentBase).str());
       AddedGeometry = true;
+      if (WorkspaceBase)
+        F.addFnAttr("lggpu-opencl-workspace-base", Twine(WorkspaceBase).str());
     }
     SmallVector<CallInst *, 8> Calls;
     for (Instruction &I : instructions(F)) {
