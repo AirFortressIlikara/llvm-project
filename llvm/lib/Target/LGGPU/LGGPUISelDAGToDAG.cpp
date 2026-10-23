@@ -4793,6 +4793,14 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     return;
   }
 
+  case ISD::ADDRSPACECAST: {
+    // Every address space this target uses is a 64-bit flat address; the
+    // generic cast is the identity on a pointer value. libclc's vload/vstore
+    // and the conversion tests otherwise reach the selector as this node.
+    ReplaceNode(N, N->getOperand(0).getNode());
+    return;
+  }
+
   case ISD::STORE: {
     auto *St = cast<StoreSDNode>(N);
     SDLoc DL(N);

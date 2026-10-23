@@ -79,7 +79,7 @@ static cl::opt<uint64_t> LocalBase("lggpu-opencl-local-base", cl::Hidden,
 // in that frame; the launcher maps the whole pool once.
 static cl::opt<uint64_t> PrivateBase("lggpu-opencl-private-base", cl::Hidden,
     cl::desc("Native OpenCL per-work-item private-pool GPU address"), cl::init(0));
-static constexpr uint64_t PrivateStride = 256;
+static constexpr uint64_t PrivateStride = 4096;
 
 static cl::opt<uint64_t> WorkspaceBase("lggpu-opencl-workspace-base", cl::Hidden,
     cl::desc("Native OpenCL per-lane control workspace GPU address"), cl::init(0));
@@ -139,13 +139,15 @@ public:
     // manipulation; whole-vector arithmetic is selected by the ISA's vector
     // rows, but shuffles/extracts/inserts have no lowering.
     bool HasLaneOps = false;
-    for (Instruction &I : instructions(F))
-      if ((isa<ShuffleVectorInst>(I) || isa<ExtractElementInst>(I) ||
-           isa<InsertElementInst>(I)) &&
-          isLaneVector(isa<ShuffleVectorInst>(I) || isa<ExtractElementInst>(I)
-                           ? I.getType()
-                           : cast<InsertElementInst>(&I)->getType()))
+    for (Instruction &I : instructions(F)) {
+      Type *VecTy = nullptr;
+      if (auto *EE = dyn_cast<ExtractElementInst>(&I))
+        VecTy = EE->getVectorOperandType();
+      else if (isa<ShuffleVectorInst>(I) || isa<InsertElementInst>(I))
+        VecTy = I.getType();
+      if (VecTy && isLaneVector(VecTy))
         HasLaneOps = true;
+    }
     auto scalarize = [&](Type *T) {
       return isNarrowVector(T) || isUnselectableVector(T) ||
              (HasLaneOps && isLaneVector(T));
@@ -224,7 +226,19 @@ public:
 
     for (Instruction &I : instructions(F)) {
       if (auto *LI = dyn_cast<LoadInst>(&I)) {
-        if (!scalarize(LI->getType()))
+        bool NeedScalar = scalarize(LI->getType());
+        if (!NeedScalar &&
+            LI->getAlign().value() <
+                Layout.getTypeAllocSize(LI->getType()).getFixedValue()) {
+          // vload of an element-aligned address: the wide row wants align 16.
+          // Only the straight copy pattern is rewritten; any other use keeps
+          // the wide-access refusal.
+          for (User *U : LI->users())
+            if (!isa<StoreInst>(U))
+              rejectNarrow("unaligned vector load");
+          NeedScalar = true;
+        }
+        if (!NeedScalar)
           continue;
         Type *Vec = LI->getType();
         Type *Lane = laneType(Vec);
@@ -341,7 +355,8 @@ public:
         continue;
       }
       if (auto *SI = dyn_cast<StoreInst>(&I)) {
-        if (!scalarize(SI->getValueOperand()->getType()))
+        if (!scalarize(SI->getValueOperand()->getType()) &&
+            !Lanes.count(SI->getValueOperand()))
           continue;
         Type *Vec = SI->getValueOperand()->getType();
         Type *Lane = laneType(Vec);
@@ -457,7 +472,7 @@ public:
         Frame += AI->getAllocationSize(DL)->getFixedValue();
       }
       if (Frame > PrivateStride)
-        report_fatal_error("native OpenCL private frame exceeds 256 bytes per work-item",
+        report_fatal_error("native OpenCL private frame exceeds 4096 bytes per work-item",
                            false);
       Function *ThreadID = Intrinsic::getOrInsertDeclaration(
           F.getParent(), Intrinsic::lggpu_thread_id);
