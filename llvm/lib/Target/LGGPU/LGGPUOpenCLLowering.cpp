@@ -726,7 +726,8 @@ public:
     for (Instruction &I : make_early_inc_range(instructions(F))) {
       IRBuilder<> B(&I);
       if (auto *CI = dyn_cast<SIToFPInst>(&I)) {
-        if (!CI->getOperand(0)->getType()->isIntegerTy(16))
+        if (!CI->getOperand(0)->getType()->isIntegerTy() ||
+            CI->getOperand(0)->getType()->getIntegerBitWidth() >= 32)
           continue;
         Value *Wide = B.CreateSExt(CI->getOperand(0), B.getInt32Ty());
         CI->replaceAllUsesWith(B.CreateSIToFP(Wide, CI->getType()));
@@ -734,7 +735,8 @@ public:
         continue;
       }
       if (auto *CI = dyn_cast<UIToFPInst>(&I)) {
-        if (!CI->getOperand(0)->getType()->isIntegerTy(16))
+        if (!CI->getOperand(0)->getType()->isIntegerTy() ||
+            CI->getOperand(0)->getType()->getIntegerBitWidth() >= 32)
           continue;
         Value *Wide = B.CreateZExt(CI->getOperand(0), B.getInt32Ty());
         CI->replaceAllUsesWith(B.CreateUIToFP(Wide, CI->getType()));
@@ -742,18 +744,20 @@ public:
         continue;
       }
       if (auto *CI = dyn_cast<FPToSIInst>(&I)) {
-        if (!CI->getType()->isIntegerTy(16))
+        if (!CI->getType()->isIntegerTy() ||
+            CI->getType()->getIntegerBitWidth() >= 32)
           continue;
         Value *Wide = B.CreateFPToSI(CI->getOperand(0), B.getInt32Ty());
-        CI->replaceAllUsesWith(B.CreateTrunc(Wide, B.getInt16Ty()));
+        CI->replaceAllUsesWith(B.CreateTrunc(Wide, CI->getType()));
         CI->eraseFromParent();
         continue;
       }
       if (auto *CI = dyn_cast<FPToUIInst>(&I)) {
-        if (!CI->getType()->isIntegerTy(16))
+        if (!CI->getType()->isIntegerTy() ||
+            CI->getType()->getIntegerBitWidth() >= 32)
           continue;
         Value *Wide = B.CreateFPToUI(CI->getOperand(0), B.getInt32Ty());
-        CI->replaceAllUsesWith(B.CreateTrunc(Wide, B.getInt16Ty()));
+        CI->replaceAllUsesWith(B.CreateTrunc(Wide, CI->getType()));
         CI->eraseFromParent();
         continue;
       }
