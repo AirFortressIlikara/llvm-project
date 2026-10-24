@@ -5642,7 +5642,10 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     SDValue Imm =
         CurDAG->getTargetConstant(uint32_t(uint64_t(Val)), DL, MVT::i32);
     SDValue Ops[] = {Pred, Imm};
-    SDNode *Res = CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32, Ops);
+    // The result type must match the constant node. An i8/i16 value lives in
+    // the low half of a 32-bit register, so the same immediate row defines it;
+    // returning an i32-typed node instead aborts in ReplaceAllUsesWith.
+    SDNode *Res = CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, VT, Ops);
     ReplaceNode(N, Res);
     return;
   }
