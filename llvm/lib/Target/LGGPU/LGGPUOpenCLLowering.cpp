@@ -138,6 +138,8 @@ public:
     // 32-bit-lane vectors are left alone unless the kernel actually does lane
     // manipulation; whole-vector arithmetic is selected by the ISA's vector
     // rows, but shuffles/extracts/inserts have no lowering.
+    // Vector arithmetic, comparisons and selects also scalarise per lane:
+    // the backend has no whole-vector rows for them (only some loads/stores).
     bool HasLaneOps = false;
     for (Instruction &I : instructions(F)) {
       Type *VecTy = nullptr;
@@ -145,6 +147,22 @@ public:
         VecTy = EE->getVectorOperandType();
       else if (isa<ShuffleVectorInst>(I) || isa<InsertElementInst>(I))
         VecTy = I.getType();
+      else if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
+        if (BO->getType()->isVectorTy())
+          VecTy = BO->getType();
+      } else if (auto *Cmp = dyn_cast<CmpInst>(&I)) {
+        if (Cmp->getOperand(0)->getType()->isVectorTy())
+          VecTy = Cmp->getOperand(0)->getType();
+      } else if (auto *Sel = dyn_cast<SelectInst>(&I)) {
+        if (Sel->getType()->isVectorTy())
+          VecTy = Sel->getType();
+      } else if (auto *U = dyn_cast<UnaryOperator>(&I)) {
+        if (U->getOpcode() == Instruction::FNeg && U->getType()->isVectorTy())
+          VecTy = U->getType();
+      } else if (auto *C = dyn_cast<CallInst>(&I)) {
+        if (C->getType()->isVectorTy())
+          VecTy = C->getType();
+      }
       if (VecTy && isLaneVector(VecTy))
         HasLaneOps = true;
     }
@@ -375,6 +393,144 @@ public:
           Store->setAlignment(Align(Bits / 8));
         }
         Erase.push_back(SI);
+        Changed = true;
+        continue;
+      }
+      if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
+        if (!BO->getType()->isVectorTy() || !scalarize(BO->getType()))
+          continue;
+        if (isNarrowVector(BO->getType()))
+          rejectNarrow(BO->getOpcodeName());
+        LaneVec &A = lanesOf(BO->getOperand(0));
+        LaneVec &C = lanesOf(BO->getOperand(1));
+        LaneVec Result;
+        IRBuilder<> B(BO);
+        for (unsigned L = 0; L < A.size(); ++L) {
+          Value *V = nullptr;
+          switch (BO->getOpcode()) {
+          case Instruction::Add: V = B.CreateAdd(A[L], C[L]); break;
+          case Instruction::Sub: V = B.CreateSub(A[L], C[L]); break;
+          case Instruction::Mul: V = B.CreateMul(A[L], C[L]); break;
+          case Instruction::SDiv: V = B.CreateSDiv(A[L], C[L]); break;
+          case Instruction::UDiv: V = B.CreateUDiv(A[L], C[L]); break;
+          case Instruction::SRem: V = B.CreateSRem(A[L], C[L]); break;
+          case Instruction::URem: V = B.CreateURem(A[L], C[L]); break;
+          case Instruction::And: V = B.CreateAnd(A[L], C[L]); break;
+          case Instruction::Or: V = B.CreateOr(A[L], C[L]); break;
+          case Instruction::Xor: V = B.CreateXor(A[L], C[L]); break;
+          case Instruction::Shl: V = B.CreateShl(A[L], C[L]); break;
+          case Instruction::LShr: V = B.CreateLShr(A[L], C[L]); break;
+          case Instruction::AShr: V = B.CreateAShr(A[L], C[L]); break;
+          default: break;
+          }
+          if (!V)
+            rejectNarrow(BO->getOpcodeName());
+          Result.push_back(V);
+        }
+        Lanes[BO] = Result;
+        Erase.push_back(BO);
+        Changed = true;
+        continue;
+      }
+      if (auto *Cmp = dyn_cast<ICmpInst>(&I)) {
+        Type *VT = Cmp->getOperand(0)->getType();
+        if (!VT->isVectorTy() || !scalarize(Cmp->getType()))
+          continue;
+        if (isNarrowVector(VT))
+          rejectNarrow("icmp");
+        LaneVec &A = lanesOf(Cmp->getOperand(0));
+        LaneVec &C = lanesOf(Cmp->getOperand(1));
+        LaneVec Result;
+        IRBuilder<> B(Cmp);
+        for (unsigned L = 0; L < A.size(); ++L)
+          Result.push_back(B.CreateICmp(Cmp->getPredicate(), A[L], C[L]));
+        Lanes[Cmp] = Result;
+        Erase.push_back(Cmp);
+        Changed = true;
+        continue;
+      }
+      if (auto *Cmp = dyn_cast<FCmpInst>(&I)) {
+        Type *VT = Cmp->getOperand(0)->getType();
+        if (!VT->isVectorTy() || !scalarize(Cmp->getType()))
+          continue;
+        if (isNarrowVector(VT))
+          rejectNarrow("fcmp");
+        LaneVec &A = lanesOf(Cmp->getOperand(0));
+        LaneVec &C = lanesOf(Cmp->getOperand(1));
+        LaneVec Result;
+        IRBuilder<> B(Cmp);
+        for (unsigned L = 0; L < A.size(); ++L)
+          Result.push_back(B.CreateFCmp(Cmp->getPredicate(), A[L], C[L]));
+        Lanes[Cmp] = Result;
+        Erase.push_back(Cmp);
+        Changed = true;
+        continue;
+      }
+      if (auto *Sel = dyn_cast<SelectInst>(&I)) {
+        if (!Sel->getType()->isVectorTy() || !scalarize(Sel->getType()))
+          continue;
+        if (isNarrowVector(Sel->getType()))
+          rejectNarrow("select");
+        LaneVec &T = lanesOf(Sel->getOperand(1));
+        LaneVec &F = lanesOf(Sel->getOperand(2));
+        LaneVec Result;
+        IRBuilder<> B(Sel);
+        if (Sel->getCondition()->getType()->isVectorTy()) {
+          LaneVec &C = lanesOf(Sel->getCondition());
+          for (unsigned L = 0; L < T.size(); ++L)
+            Result.push_back(B.CreateSelect(C[L], T[L], F[L]));
+        } else {
+          for (unsigned L = 0; L < T.size(); ++L)
+            Result.push_back(B.CreateSelect(Sel->getCondition(), T[L], F[L]));
+        }
+        Lanes[Sel] = Result;
+        Erase.push_back(Sel);
+        Changed = true;
+        continue;
+      }
+      if (auto *C = dyn_cast<CallInst>(&I)) {
+        if (!C->getType()->isVectorTy() || !scalarize(C->getType()))
+          continue;
+        if (isNarrowVector(C->getType()))
+          rejectNarrow("vector call");
+        Function *Callee = C->getCalledFunction();
+        Intrinsic::ID ID = Callee ? Callee->getIntrinsicID() : Intrinsic::not_intrinsic;
+        if (C->arg_size() != 2 || (ID != Intrinsic::smin && ID != Intrinsic::smax &&
+                                   ID != Intrinsic::umin && ID != Intrinsic::umax))
+          rejectNarrow("vector call");
+        LaneVec &A = lanesOf(C->getArgOperand(0));
+        LaneVec &Bv = lanesOf(C->getArgOperand(1));
+        LaneVec Result;
+        IRBuilder<> B(C);
+        for (unsigned L = 0; L < A.size(); ++L) {
+          Value *Cond = nullptr;
+          switch (ID) {
+          case Intrinsic::smin: Cond = B.CreateICmpSLT(A[L], Bv[L]); break;
+          case Intrinsic::smax: Cond = B.CreateICmpSGT(A[L], Bv[L]); break;
+          case Intrinsic::umin: Cond = B.CreateICmpULT(A[L], Bv[L]); break;
+          case Intrinsic::umax: Cond = B.CreateICmpUGT(A[L], Bv[L]); break;
+          default: break;
+          }
+          Result.push_back(B.CreateSelect(Cond, A[L], Bv[L]));
+        }
+        Lanes[C] = Result;
+        Erase.push_back(C);
+        Changed = true;
+        continue;
+      }
+      if (auto *U = dyn_cast<UnaryOperator>(&I)) {
+        if (U->getOpcode() != Instruction::FNeg || !U->getType()->isVectorTy() ||
+            !scalarize(U->getType()))
+          continue;
+        if (isNarrowVector(U->getType()))
+          rejectNarrow("fneg");
+        LaneVec &A = lanesOf(U->getOperand(0));
+        LaneVec Result;
+        IRBuilder<> B(U);
+        for (Value *L : A)
+          Result.push_back(B.CreateFNeg(L));
+        Lanes[U] = Result;
+        Erase.push_back(U);
         Changed = true;
         continue;
       }
