@@ -4715,6 +4715,9 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                                                        : LGGPU::LOAD_V_FLAT_U8;
       break;
     case MVT::i16:
+    case MVT::f16:
+      // f16 shares the half-word row: the bits land in the low half of the
+      // register and the extension is unobservable for an f16 interpretation.
       Opcode = Ld->getExtensionType() == ISD::SEXTLOAD ? LGGPU::LOAD_V_FLAT_I16
                                                        : LGGPU::LOAD_V_FLAT_U16;
       break;
@@ -4814,6 +4817,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       Opcode = LGGPU::STORE_V_FLAT_B8;
       break;
     case MVT::i16:
+    case MVT::f16:
       Opcode = LGGPU::STORE_V_FLAT_B16;
       break;
     case MVT::i32:
