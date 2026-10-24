@@ -227,7 +227,7 @@ public:
     for (Instruction &I : instructions(F)) {
       if (auto *LI = dyn_cast<LoadInst>(&I)) {
         bool NeedScalar = scalarize(LI->getType());
-        if (!NeedScalar &&
+        if (!NeedScalar && LI->getType()->isVectorTy() &&
             LI->getAlign().value() <
                 Layout.getTypeAllocSize(LI->getType()).getFixedValue()) {
           // vload of an element-aligned address: the wide row wants align 16.
@@ -355,8 +355,13 @@ public:
         continue;
       }
       if (auto *SI = dyn_cast<StoreInst>(&I)) {
-        if (!scalarize(SI->getValueOperand()->getType()) &&
-            !Lanes.count(SI->getValueOperand()))
+        Type *StoredTy = SI->getValueOperand()->getType();
+        bool NeedScalar = scalarize(StoredTy) || Lanes.count(SI->getValueOperand());
+        if (!NeedScalar && StoredTy->isVectorTy() &&
+            SI->getAlign().value() <
+                Layout.getTypeAllocSize(StoredTy).getFixedValue())
+          NeedScalar = true; // vstore of an element-aligned address
+        if (!NeedScalar)
           continue;
         Type *Vec = SI->getValueOperand()->getType();
         Type *Lane = laneType(Vec);
@@ -559,6 +564,43 @@ public:
         continue;
       CI->replaceAllUsesWith(B.CreateTrunc(Wide, B.getInt16Ty()));
       CI->eraseFromParent();
+    }
+    // Float <-> i16 conversions: the backend models them only at register
+    // width, so convert through i32 (the i16 step is a cast the model allows).
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      IRBuilder<> B(&I);
+      if (auto *CI = dyn_cast<SIToFPInst>(&I)) {
+        if (!CI->getOperand(0)->getType()->isIntegerTy(16))
+          continue;
+        Value *Wide = B.CreateSExt(CI->getOperand(0), B.getInt32Ty());
+        CI->replaceAllUsesWith(B.CreateSIToFP(Wide, CI->getType()));
+        CI->eraseFromParent();
+        continue;
+      }
+      if (auto *CI = dyn_cast<UIToFPInst>(&I)) {
+        if (!CI->getOperand(0)->getType()->isIntegerTy(16))
+          continue;
+        Value *Wide = B.CreateZExt(CI->getOperand(0), B.getInt32Ty());
+        CI->replaceAllUsesWith(B.CreateUIToFP(Wide, CI->getType()));
+        CI->eraseFromParent();
+        continue;
+      }
+      if (auto *CI = dyn_cast<FPToSIInst>(&I)) {
+        if (!CI->getType()->isIntegerTy(16))
+          continue;
+        Value *Wide = B.CreateFPToSI(CI->getOperand(0), B.getInt32Ty());
+        CI->replaceAllUsesWith(B.CreateTrunc(Wide, B.getInt16Ty()));
+        CI->eraseFromParent();
+        continue;
+      }
+      if (auto *CI = dyn_cast<FPToUIInst>(&I)) {
+        if (!CI->getType()->isIntegerTy(16))
+          continue;
+        Value *Wide = B.CreateFPToUI(CI->getOperand(0), B.getInt32Ty());
+        CI->replaceAllUsesWith(B.CreateTrunc(Wide, B.getInt16Ty()));
+        CI->eraseFromParent();
+        continue;
+      }
     }
     // The symmetric narrowing (trunc i16 -> i8) is not modelled either; the
     // low byte is unchanged by widening the source first.
