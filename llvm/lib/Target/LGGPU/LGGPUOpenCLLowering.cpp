@@ -159,6 +159,9 @@ public:
       } else if (auto *U = dyn_cast<UnaryOperator>(&I)) {
         if (U->getOpcode() == Instruction::FNeg && U->getType()->isVectorTy())
           VecTy = U->getType();
+      } else if (auto *CI = dyn_cast<CastInst>(&I)) {
+        if (!isa<BitCastInst>(CI) && CI->getType()->isVectorTy())
+          VecTy = CI->getType();
       } else if (auto *C = dyn_cast<CallInst>(&I)) {
         if (C->getType()->isVectorTy())
           VecTy = C->getType();
@@ -349,6 +352,84 @@ public:
         }
         EE->replaceAllUsesWith(Result);
         Erase.push_back(EE);
+        Changed = true;
+        continue;
+      }
+      if (auto *CI = dyn_cast<CastInst>(&I)) {
+        if (isa<BitCastInst>(CI) || !CI->getType()->isVectorTy() ||
+            !scalarize(CI->getType()))
+          continue;
+        Type *SrcTy = CI->getOperand(0)->getType();
+        Type *DstTy = CI->getType();
+        if (!SrcTy->isVectorTy() ||
+            cast<VectorType>(SrcTy)->getElementCount() !=
+                cast<VectorType>(DstTy)->getElementCount())
+          rejectNarrow("vector cast");
+        LaneVec &A = lanesOf(CI->getOperand(0));
+        LaneVec Result;
+        IRBuilder<> B(CI);
+        Type *DstLane = laneType(DstTy);
+        auto narrowTo32 = [&](Value *L, bool Signed) -> Value * {
+          if (!L->getType()->isIntegerTy() ||
+              L->getType()->getIntegerBitWidth() >= 32)
+            return L;
+          return Signed ? B.CreateSExt(L, B.getInt32Ty())
+                        : B.CreateZExt(L, B.getInt32Ty());
+        };
+        for (Value *L : A) {
+          unsigned Op = CI->getOpcode();
+          Value *V = nullptr;
+          if (L->getType()->isIntegerTy(64) && DstLane->isFloatingPointTy())
+            report_fatal_error(
+                "native OpenCL 64-bit integer <-> float conversion is not implemented",
+                false);
+          if (DstLane->isIntegerTy(64) && L->getType()->isFloatingPointTy())
+            report_fatal_error(
+                "native OpenCL 64-bit integer <-> float conversion is not implemented",
+                false);
+          switch (Op) {
+          case Instruction::SIToFP:
+            V = B.CreateSIToFP(narrowTo32(L, true), DstLane);
+            break;
+          case Instruction::UIToFP:
+            V = B.CreateUIToFP(narrowTo32(L, false), DstLane);
+            break;
+          case Instruction::FPToSI: {
+            Value *Wide = B.CreateFPToSI(L, B.getInt32Ty());
+            V = DstLane->getIntegerBitWidth() < 32
+                    ? B.CreateTrunc(Wide, DstLane) : Wide;
+            break;
+          }
+          case Instruction::FPToUI: {
+            Value *Wide = B.CreateFPToUI(L, B.getInt32Ty());
+            V = DstLane->getIntegerBitWidth() < 32
+                    ? B.CreateTrunc(Wide, DstLane) : Wide;
+            break;
+          }
+          case Instruction::SExt:
+            V = B.CreateSExt(narrowTo32(L, true), DstLane);
+            break;
+          case Instruction::ZExt:
+            V = B.CreateZExt(narrowTo32(L, false), DstLane);
+            break;
+          case Instruction::Trunc:
+            V = B.CreateTrunc(L, DstLane);
+            break;
+          case Instruction::FPTrunc:
+            V = B.CreateFPTrunc(L, DstLane);
+            break;
+          case Instruction::FPExt:
+            V = B.CreateFPExt(L, DstLane);
+            break;
+          default:
+            break;
+          }
+          if (!V)
+            rejectNarrow("vector cast");
+          Result.push_back(V);
+        }
+        Lanes[CI] = Result;
+        Erase.push_back(CI);
         Changed = true;
         continue;
       }
@@ -544,6 +625,20 @@ public:
     }
     // Users were collected after their producers, so erase in reverse order to
     // drop each use before its definition.
+    // Anything still touching a scalarised vector was not rewritten; refuse it
+    // by name before erasing the producers it still uses.
+    DenseSet<Instruction *> Handled;
+    for (Instruction *I : Erase)
+      Handled.insert(I);
+    for (Instruction &I : instructions(F)) {
+      if (Handled.count(&I))
+        continue;
+      if (scalarize(I.getType()))
+        rejectNarrow(I.getOpcodeName());
+      for (const Use &U : I.operands())
+        if (scalarize(U->getType()))
+          rejectNarrow("operation");
+    }
     for (Instruction *I : reverse(Erase))
       I->eraseFromParent();
     return Changed;
@@ -720,6 +815,20 @@ public:
         continue;
       CI->replaceAllUsesWith(B.CreateTrunc(Wide, B.getInt16Ty()));
       CI->eraseFromParent();
+    }
+    // The selector has conversion rows only between 32-bit integers/floats;
+    // 64-bit <-> float has no sequence here, so refuse it by name instead of
+    // letting SelectionDAG abort on the node.
+    for (Instruction &I : instructions(F)) {
+      auto *CI = dyn_cast<CastInst>(&I);
+      if (!CI)
+        continue;
+      bool ToFP = isa<SIToFPInst>(CI) || isa<UIToFPInst>(CI);
+      Type *IntTy = ToFP ? CI->getOperand(0)->getType() : CI->getType();
+      Type *FpTy = ToFP ? CI->getType() : CI->getOperand(0)->getType();
+      if (IntTy->isIntegerTy(64) && FpTy->isFloatingPointTy())
+        report_fatal_error("native OpenCL 64-bit integer <-> float conversion is not implemented",
+                           false);
     }
     // Float <-> i16 conversions: the backend models them only at register
     // width, so convert through i32 (the i16 step is a cast the model allows).
