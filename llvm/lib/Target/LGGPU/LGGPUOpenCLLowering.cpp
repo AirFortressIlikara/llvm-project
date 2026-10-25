@@ -84,57 +84,48 @@ static constexpr uint64_t PrivateStride = 4096;
 static cl::opt<uint64_t> WorkspaceBase("lggpu-opencl-workspace-base", cl::Hidden,
     cl::desc("Native OpenCL per-lane control workspace GPU address"), cl::init(0));
 
+static bool isLaneVector(Type *T) {
+  if (!T->isVectorTy())
+    return false;
+  Type *E = T->getScalarType();
+  return (E->isIntegerTy() && E->getIntegerBitWidth() <= 64) || E->isHalfTy() ||
+         E->isFloatTy() || E->isDoubleTy();
+}
+
+static bool isNarrowVector(Type *T) {
+  if (!T->isVectorTy())
+    return false;
+  Type *E = T->getScalarType();
+  return (E->isIntegerTy() && E->getIntegerBitWidth() < 32) || E->isHalfTy();
+}
+
+// Whole-vector memory rows exist for 32-bit lanes only at 3, 4 and (via a
+// widened i64/f64 view) 2 lanes; 8/16-lane i32 vectors and the 2-lane i32
+// vector fall through the selector. Those shapes are scalarised as well.
+static bool isUnselectableVector(Type *T) {
+  if (!T->isVectorTy())
+    return false;
+  Type *E = T->getScalarType();
+  unsigned N = cast<VectorType>(T)->getElementCount().getKnownMinValue();
+  return E->isIntegerTy(32) && (N == 2 || N >= 8);
+}
+
+static Type *laneType(Type *Vec) {
+  Type *E = Vec->getScalarType();
+  if (E->isHalfTy())
+    return Type::getInt16Ty(Vec->getContext());
+  return E;
+}
+
+[[noreturn]] static void rejectNarrow(const char *What) {
+  report_fatal_error(Twine("native OpenCL narrow vector ") + What +
+                         " is not implemented",
+                     false);
+}
+
 namespace {
-class LGGPUOpenCLLowering : public FunctionPass {
-public:
-  static char ID;
-  LGGPUOpenCLLowering() : FunctionPass(ID) {}
-
-  // Narrow-element vectors (<N x i8/i16/half>) are scalarised lane by lane:
-  // the backend has byte/half flat loads and stores but no vector lane
-  // construction. A half vector is handled as i16 bits because the selector
-  // has no f16 memory rows.
-  static bool isLaneVector(Type *T) {
-    if (!T->isVectorTy())
-      return false;
-    Type *E = T->getScalarType();
-    return (E->isIntegerTy() && E->getIntegerBitWidth() <= 64) || E->isHalfTy() ||
-           E->isFloatTy() || E->isDoubleTy();
-  }
-
-  static bool isNarrowVector(Type *T) {
-    if (!T->isVectorTy())
-      return false;
-    Type *E = T->getScalarType();
-    return (E->isIntegerTy() && E->getIntegerBitWidth() < 32) || E->isHalfTy();
-  }
-
-  // Whole-vector memory rows exist for 32-bit lanes only at 3, 4 and (via a
-  // widened i64/f64 view) 2 lanes; 8/16-lane i32 vectors and the 2-lane i32
-  // vector fall through the selector. Those shapes are scalarised as well.
-  static bool isUnselectableVector(Type *T) {
-    if (!T->isVectorTy())
-      return false;
-    Type *E = T->getScalarType();
-    unsigned N = cast<VectorType>(T)->getElementCount().getKnownMinValue();
-    return E->isIntegerTy(32) && (N == 2 || N >= 8);
-  }
-
-  static Type *laneType(Type *Vec) {
-    Type *E = Vec->getScalarType();
-    if (E->isHalfTy())
-      return Type::getInt16Ty(Vec->getContext());
-    return E;
-  }
-
-  [[noreturn]] static void rejectNarrow(const char *What) {
-    report_fatal_error(Twine("native OpenCL narrow vector ") + What +
-                           " is not implemented",
-                       false);
-  }
-
-  bool scalarizeNarrowVectors(Function &F, const DataLayout &Layout,
-                              uint64_t ArgBase) {
+static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
+                                      uint64_t ArgBase) {
     // 32-bit-lane vectors are left alone unless the kernel actually does lane
     // manipulation; whole-vector arithmetic is selected by the ISA's vector
     // rows, but shuffles/extracts/inserts have no lowering.
@@ -191,6 +182,14 @@ public:
     }
     using LaneVec = SmallVector<Value *, 16>;
     DenseMap<Value *, LaneVec> Lanes;
+    // Vector phis are created with per-lane phis whose incoming values are
+    // patched after the walk, because a loop backedge's producer is visited
+    // later than the phi itself.
+    struct PendingPhi {
+      PHINode *Phi;
+      LaneVec LanePhis;
+    };
+    SmallVector<PendingPhi, 4> PendingPhis;
     SmallVector<Instruction *, 16> Erase;
     bool Changed = false;
 
@@ -494,6 +493,31 @@ public:
         Changed = true;
         continue;
       }
+      if (auto *Phi = dyn_cast<PHINode>(&I)) {
+        if (!scalarize(Phi->getType()))
+          continue;
+        // A narrow vector phi is fine: its per-lane phis carry i8/i16 scalars
+        // that the store/shuffle side already handles.
+        unsigned N = cast<VectorType>(Phi->getType())
+                         ->getElementCount().getKnownMinValue();
+        Type *LaneTy = laneType(Phi->getType());
+        LaneVec LanePhis;
+        for (unsigned L = 0; L < N; ++L) {
+          PHINode *LP = PHINode::Create(LaneTy, Phi->getNumIncomingValues(),
+                                        Phi->getName() + ".lane",
+                                        Phi->getIterator());
+          for (unsigned i = 0; i < Phi->getNumIncomingValues(); ++i)
+            LP->addIncoming(UndefValue::get(LaneTy), Phi->getIncomingBlock(i));
+          LanePhis.push_back(LP);
+        }
+        Lanes[Phi] = LanePhis;
+        PendingPhis.push_back({Phi, LanePhis});
+        // Do not queue the vector phi for erasure: a user we cannot scalarise
+        // would then be destroyed with it. The pre-erase scan rejects such a
+        // remaining use by name instead.
+        Changed = true;
+        continue;
+      }
       if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
         if (!BO->getType()->isVectorTy() || !scalarize(BO->getType()))
           continue;
@@ -642,6 +666,17 @@ public:
     }
     // Users were collected after their producers, so erase in reverse order to
     // drop each use before its definition.
+    // Patch the deferred phi incoming values now that every producer has a
+    // lane record.
+    for (PendingPhi &P : PendingPhis) {
+      for (unsigned i = 0; i < P.Phi->getNumIncomingValues(); ++i) {
+        LaneVec &Incoming = lanesOf(P.Phi->getIncomingValue(i));
+        for (unsigned L = 0; L < Incoming.size(); ++L)
+          cast<PHINode>(P.LanePhis[L])->setIncomingValue(i, Incoming[L]);
+      }
+      if (P.Phi->use_empty())
+        P.Phi->eraseFromParent();
+    }
     // Anything still touching a scalarised vector was not rewritten; refuse it
     // by name before erasing the producers it still uses.
     DenseSet<Instruction *> Handled;
@@ -659,7 +694,19 @@ public:
     for (Instruction *I : reverse(Erase))
       I->eraseFromParent();
     return Changed;
-  }
+}
+
+class LGGPUOpenCLLowering : public FunctionPass {
+public:
+  static char ID;
+  LGGPUOpenCLLowering() : FunctionPass(ID) {}
+
+  // Narrow-element vectors (<N x i8/i16/half>) are scalarised lane by lane:
+  // the backend has byte/half flat loads and stores but no vector lane
+  // construction. A half vector is handled as i16 bits because the selector
+  // has no f16 memory rows.
+
+
 
   bool runOnFunction(Function &F) override {
     if (!OneGroup && !NativeGeometry)
@@ -971,8 +1018,8 @@ public:
     // Scalarise narrow vector values now that the argument records are
     // known: the generic check below would otherwise reject every char/short
     // vector kernel even when it is only moving bytes.
-    scalarizeNarrowVectors(F, F.getParent()->getDataLayout(),
-                           KernelArgumentBase);
+    lggpuScalarizeVectorValues(F, F.getParent()->getDataLayout(),
+                               KernelArgumentBase);
     SmallVector<CallInst *, 8> Calls;
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))
@@ -1197,4 +1244,29 @@ INITIALIZE_PASS(LGGPUOpenCLLowering, "lggpu-opencl-lowering",
                 "LGGPU OpenCL builtin lowering", false, false)
 FunctionPass *llvm::createLGGPUOpenCLLoweringPass() {
   return new LGGPUOpenCLLowering();
+}
+
+namespace {
+/// The SIMT control pass introduces whole-vector selects (and possibly other
+/// vector shapes) after the OpenCL lowering ran, so scalarise what it leaves
+/// behind as well. The same lane expansion is used; anything it cannot model
+/// is refused by name.
+class LGGPUVectorScalarize : public FunctionPass {
+public:
+  static char ID;
+  LGGPUVectorScalarize() : FunctionPass(ID) {}
+  bool runOnFunction(Function &F) override {
+    if (!NativeGeometry && !OneGroup)
+      return false;
+    return lggpuScalarizeVectorValues(F, F.getParent()->getDataLayout(),
+                                      KernelArgumentBase);
+  }
+};
+} // namespace
+
+char LGGPUVectorScalarize::ID = 0;
+INITIALIZE_PASS(LGGPUVectorScalarize, "lggpu-vector-scalarize",
+                "Scalarise vector values left after SIMT control", false, false)
+FunctionPass *llvm::createLGGPUVectorScalarizePass() {
+  return new LGGPUVectorScalarize();
 }
