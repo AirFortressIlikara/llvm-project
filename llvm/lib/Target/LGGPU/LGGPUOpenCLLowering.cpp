@@ -193,6 +193,8 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       LaneVec LanePhis;
     };
     SmallVector<PendingPhi, 4> PendingPhis;
+    DenseSet<Instruction *> Deferred;
+    SmallVector<Instruction *, 4> DeferredOrder;
     SmallVector<Instruction *, 16> Erase;
     bool Changed = false;
 
@@ -515,6 +517,8 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         }
         Lanes[Phi] = LanePhis;
         PendingPhis.push_back({Phi, LanePhis});
+        Deferred.insert(Phi);
+        DeferredOrder.push_back(Phi);
         // Do not queue the vector phi for erasure: a user we cannot scalarise
         // would then be destroyed with it. The pre-erase scan rejects such a
         // remaining use by name instead.
@@ -685,16 +689,82 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     DenseSet<Instruction *> Handled;
     for (Instruction *I : Erase)
       Handled.insert(I);
+    SmallVector<Instruction *, 4> LateErase;
     for (Instruction &I : instructions(F)) {
-      if (Handled.count(&I))
+      if (Handled.count(&I) || Deferred.count(&I))
         continue;
-      if (scalarize(I.getType()))
+      if (scalarize(I.getType())) {
+        // A value whose users are all being erased is dead once they are gone;
+        // delete it after the main pass instead of refusing it. Vector phis
+        // deliberately stay out of Erase so an unmodelled user is reported by
+        // name rather than aborting during deletion.
+        bool AllUsersErased = true;
+        for (User *U : I.users()) {
+          auto *UI = dyn_cast<Instruction>(U);
+          if (!UI || !Handled.count(UI)) {
+            AllUsersErased = false;
+            break;
+          }
+        }
+        if (AllUsersErased) {
+          LateErase.push_back(&I);
+          continue;
+        }
         rejectNarrow(I.getOpcodeName());
+      }
       for (const Use &U : I.operands())
         if (scalarize(U->getType()))
           rejectNarrow("operation");
     }
-    for (Instruction *I : reverse(Erase))
+    // Erase in use-def order: an instruction can go once every user is gone.
+    // Program order is not enough because a vector phi uses values defined in
+    // its latch while its own users may be selects that also consume the phi.
+    DenseSet<Instruction *> Pending(Erase.begin(), Erase.end());
+    for (Instruction *I : DeferredOrder)
+      Pending.insert(I);
+    bool Progress = true;
+    while (Progress && !Pending.empty()) {
+      Progress = false;
+      SmallVector<Instruction *, 16> Snapshot(Pending.begin(), Pending.end());
+      for (Instruction *I : Snapshot) {
+        if (!Pending.count(I))
+          continue;
+        bool UsersGone = true;
+        for (User *U : I->users())
+          if (auto *UI = dyn_cast<Instruction>(U))
+            if (Pending.count(UI)) {
+              UsersGone = false;
+              break;
+            }
+        if (UsersGone) {
+          Pending.erase(I);
+          I->eraseFromParent();
+          Progress = true;
+        }
+      }
+    }
+    // A vector phi pair can reference each other (header uses the latch value
+    // and vice versa), so the use-def loop above cannot empty that cycle. All
+    // users of the cycle are inside Pending by construction, so poison the
+    // remaining uses and delete the whole cycle.
+    SmallVector<Instruction *, 8> Cycle;
+    for (Instruction *I : Pending) {
+      bool AllInside = true;
+      for (User *U : I->users()) {
+        auto *UI = dyn_cast<Instruction>(U);
+        if (!UI || !Pending.count(UI)) {
+          AllInside = false;
+          break;
+        }
+      }
+      if (AllInside)
+        Cycle.push_back(I);
+    }
+    for (Instruction *I : Cycle)
+      I->replaceAllUsesWith(PoisonValue::get(I->getType()));
+    for (Instruction *I : Cycle)
+      I->eraseFromParent();
+    for (Instruction *I : LateErase)
       I->eraseFromParent();
     return Changed;
 }
