@@ -173,6 +173,22 @@ public:
       return isNarrowVector(T) || isUnselectableVector(T) ||
              (HasLaneOps && isLaneVector(T));
     };
+    // A wide vector store with element alignment must be scalarised; when its
+    // value is a load, that load has to be scalarised too even though it could
+    // have used the wide row. Decide before the instruction walk, because the
+    // load is visited first.
+    DenseSet<Value *> ForceScalarLoads;
+    for (Instruction &I : instructions(F)) {
+      auto *SI = dyn_cast<StoreInst>(&I);
+      if (!SI)
+        continue;
+      Type *V = SI->getValueOperand()->getType();
+      if (!V->isVectorTy())
+        continue;
+      if (SI->getAlign().value() < Layout.getTypeAllocSize(V).getFixedValue())
+        if (auto *LI = dyn_cast<LoadInst>(SI->getValueOperand()))
+          ForceScalarLoads.insert(LI);
+    }
     using LaneVec = SmallVector<Value *, 16>;
     DenseMap<Value *, LaneVec> Lanes;
     SmallVector<Instruction *, 16> Erase;
@@ -247,7 +263,8 @@ public:
 
     for (Instruction &I : instructions(F)) {
       if (auto *LI = dyn_cast<LoadInst>(&I)) {
-        bool NeedScalar = scalarize(LI->getType());
+        bool NeedScalar = scalarize(LI->getType()) ||
+                          ForceScalarLoads.count(LI);
         if (!NeedScalar && LI->getType()->isVectorTy() &&
             LI->getAlign().value() <
                 Layout.getTypeAllocSize(LI->getType()).getFixedValue()) {
@@ -795,6 +812,73 @@ public:
           Load->setAlignment(LoadAlign);
           U.set(Load);
         }
+      }
+    }
+    // SelectionDAG may turn a small memcpy/memset into a libcall, which is
+    // invalid for a non-zero address space (and this backend has no call ABI).
+    // Expand them into plain loads and stores instead; the private-memory
+    // rewrite above already turned a private buffer into a pool address.
+    {
+      SmallVector<CallInst *, 4> MemoryOps;
+      for (Instruction &I : instructions(F)) {
+        auto *Call = dyn_cast<CallInst>(&I);
+        Function *Callee = Call ? Call->getCalledFunction() : nullptr;
+        if (!Callee)
+          continue;
+        switch (Callee->getIntrinsicID()) {
+        case Intrinsic::memcpy:
+        case Intrinsic::memset:
+          MemoryOps.push_back(Call);
+          break;
+        case Intrinsic::memmove:
+          report_fatal_error("native OpenCL memmove is not implemented", false);
+        default:
+          break;
+        }
+      }
+      for (CallInst *Call : MemoryOps) {
+        bool IsSet = Call->getCalledFunction()->getIntrinsicID() == Intrinsic::memset;
+        Value *Dst = Call->getArgOperand(0);
+        Value *SrcOrVal = Call->getArgOperand(1);
+        auto *Len = dyn_cast<ConstantInt>(Call->getArgOperand(2));
+        if (!Len)
+          report_fatal_error("native OpenCL variable-length memcpy/memset is not implemented",
+                             false);
+        uint64_t N = Len->getZExtValue();
+        if (N > 65536)
+          report_fatal_error("native OpenCL memcpy/memset is too large", false);
+        IRBuilder<> B(Call);
+        uint64_t Off = 0;
+        if (IsSet) {
+          auto *Val = dyn_cast<ConstantInt>(SrcOrVal);
+          if (!Val)
+            report_fatal_error("native OpenCL memset with a runtime value is not implemented",
+                               false);
+          uint8_t Byte = uint8_t(Val->getZExtValue());
+          uint32_t Word = Byte * 0x01010101u;
+          for (; Off + 4 <= N; Off += 4) {
+            Value *Ptr = B.CreateGEP(B.getInt8Ty(), Dst, B.getInt64(Off));
+            B.CreateStore(B.getInt32(Word), B.CreatePointerCast(Ptr, B.getInt32Ty()->getPointerTo()));
+          }
+          for (; Off < N; ++Off) {
+            Value *Ptr = B.CreateGEP(B.getInt8Ty(), Dst, B.getInt64(Off));
+            B.CreateStore(B.getInt8(Byte), Ptr);
+          }
+        } else {
+          for (; Off + 4 <= N; Off += 4) {
+            Value *SrcP = B.CreateGEP(B.getInt8Ty(), SrcOrVal, B.getInt64(Off));
+            Value *DstP = B.CreateGEP(B.getInt8Ty(), Dst, B.getInt64(Off));
+            Value *V = B.CreateLoad(B.getInt32Ty(),
+                                    B.CreatePointerCast(SrcP, B.getInt32Ty()->getPointerTo()));
+            B.CreateStore(V, B.CreatePointerCast(DstP, B.getInt32Ty()->getPointerTo()));
+          }
+          for (; Off < N; ++Off) {
+            Value *SrcP = B.CreateGEP(B.getInt8Ty(), SrcOrVal, B.getInt64(Off));
+            Value *DstP = B.CreateGEP(B.getInt8Ty(), Dst, B.getInt64(Off));
+            B.CreateStore(B.CreateLoad(B.getInt8Ty(), SrcP), DstP);
+          }
+        }
+        Call->eraseFromParent();
       }
     }
     // The backend models casts out of i8 into a register-width integer, not an

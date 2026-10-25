@@ -5430,7 +5430,10 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     SDValue FalseV = N->getOperand(3);
     ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(4))->get();
     EVT VT = N->getValueType(0);
-    if (VT != MVT::i32 && VT != MVT::f32 && VT != MVT::i64)
+    // i16 selects share the 32-bit row: the value lives in the low half and
+    // the comparison has its own half-word rows (cmpOpcodeForI16CC). The
+    // SIMT branch lowering produces these for divergent i16 values.
+    if (VT != MVT::i32 && VT != MVT::f32 && VT != MVT::i64 && VT != MVT::i16)
       break;
     const bool IsFP = LHS.getValueType() == MVT::f32;
     const bool IsI16 = LHS.getValueType() == MVT::i16;
