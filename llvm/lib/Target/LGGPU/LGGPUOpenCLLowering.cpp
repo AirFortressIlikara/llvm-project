@@ -1154,6 +1154,10 @@ public:
                         Name == "_Z14get_num_groupsj";
             return B.getInt64(Size ? 1 : 0);
           }
+          // get_local_id was already materialised as the thread id by the
+          // common prelude; ForDim must return it rather than the default 0.
+          if (Name == "_Z12get_local_idj")
+            return Result;
           if (Name == "_Z13get_global_idj")
             return B.CreateAdd(Pair(0), B.CreateAdd(Result,
                        B.CreateMul(Geometry(2), Geometry(3))));
