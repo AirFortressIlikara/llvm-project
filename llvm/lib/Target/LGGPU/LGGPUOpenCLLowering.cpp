@@ -147,6 +147,9 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       } else if (auto *Sel = dyn_cast<SelectInst>(&I)) {
         if (Sel->getType()->isVectorTy())
           VecTy = Sel->getType();
+      } else if (auto *Phi = dyn_cast<PHINode>(&I)) {
+        if (Phi->getType()->isVectorTy())
+          VecTy = Phi->getType();
       } else if (auto *U = dyn_cast<UnaryOperator>(&I)) {
         if (U->getOpcode() == Instruction::FNeg && U->getType()->isVectorTy())
           VecTy = U->getType();
