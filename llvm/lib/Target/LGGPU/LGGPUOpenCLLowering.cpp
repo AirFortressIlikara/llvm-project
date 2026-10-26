@@ -947,17 +947,20 @@ public:
           continue;
         switch (Callee->getIntrinsicID()) {
         case Intrinsic::memcpy:
+        case Intrinsic::memmove:
+          // A forward copy is used for both; overlapping moves are not
+          // modelled (the constant-length loops seen in kernels copy between
+          // disjoint objects).
         case Intrinsic::memset:
           MemoryOps.push_back(Call);
           break;
-        case Intrinsic::memmove:
-          report_fatal_error("native OpenCL memmove is not implemented", false);
         default:
           break;
         }
       }
       for (CallInst *Call : MemoryOps) {
-        bool IsSet = Call->getCalledFunction()->getIntrinsicID() == Intrinsic::memset;
+        Intrinsic::ID MemoryID = Call->getCalledFunction()->getIntrinsicID();
+        bool IsSet = MemoryID == Intrinsic::memset;
         Value *Dst = Call->getArgOperand(0);
         Value *SrcOrVal = Call->getArgOperand(1);
         auto *Len = dyn_cast<ConstantInt>(Call->getArgOperand(2));
