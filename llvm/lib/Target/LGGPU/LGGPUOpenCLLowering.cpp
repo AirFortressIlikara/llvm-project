@@ -1033,18 +1033,17 @@ public:
           Type *T = LI->getType();
           unsigned Bytes = T->getPrimitiveSizeInBits() / 8;
           IRBuilder<> B(LI);
-          Value *Acc = B.getInt8(0);
+          Value *Acc = nullptr;
           for (unsigned Byte = 0; Byte < Bytes; ++Byte) {
             Value *Ptr = B.CreateGEP(B.getInt8Ty(), LI->getPointerOperand(),
                                      B.getInt64(Byte));
             LoadInst *L = B.CreateLoad(B.getInt8Ty(), Ptr);
             L->setAlignment(Align(1));
-            if (Byte == 0) {
-              Acc = L;
-            } else {
-              Value *Wide = B.CreateZExt(L, T);
+            Value *Wide = B.CreateZExt(L, T);
+            if (!Acc)
+              Acc = Wide;
+            else
               Acc = B.CreateOr(Acc, B.CreateShl(Wide, 8 * Byte));
-            }
           }
           LI->replaceAllUsesWith(Acc);
           LI->eraseFromParent();
