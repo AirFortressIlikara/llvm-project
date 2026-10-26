@@ -991,9 +991,14 @@ public:
           for (; Off + 4 <= N; Off += 4) {
             Value *SrcP = B.CreateGEP(B.getInt8Ty(), SrcOrVal, B.getInt64(Off));
             Value *DstP = B.CreateGEP(B.getInt8Ty(), Dst, B.getInt64(Off));
-            Value *V = B.CreateLoad(B.getInt32Ty(),
-                                    B.CreatePointerCast(SrcP, B.getInt32Ty()->getPointerTo()));
-            B.CreateStore(V, B.CreatePointerCast(DstP, B.getInt32Ty()->getPointerTo()));
+            // The byte loop may start at an odd offset: state align 1 so the
+            // DAG cannot assume the natural word alignment and round it.
+            LoadInst *L = B.CreateLoad(
+                B.getInt32Ty(), B.CreatePointerCast(SrcP, B.getInt32Ty()->getPointerTo()));
+            L->setAlignment(Align(1));
+            StoreInst *S = B.CreateStore(
+                L, B.CreatePointerCast(DstP, B.getInt32Ty()->getPointerTo()));
+            S->setAlignment(Align(1));
           }
           for (; Off < N; ++Off) {
             Value *SrcP = B.CreateGEP(B.getInt8Ty(), SrcOrVal, B.getInt64(Off));
