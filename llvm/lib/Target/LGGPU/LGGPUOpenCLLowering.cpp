@@ -981,7 +981,11 @@ public:
           uint32_t Word = Byte * 0x01010101u;
           for (; Off + 4 <= N; Off += 4) {
             Value *Ptr = B.CreateGEP(B.getInt8Ty(), Dst, B.getInt64(Off));
-            B.CreateStore(B.getInt32(Word), B.CreatePointerCast(Ptr, B.getInt32Ty()->getPointerTo()));
+            // Same align-1 rule as the memcpy words: the destination may start
+            // at an odd offset.
+            StoreInst *S = B.CreateStore(
+                B.getInt32(Word), B.CreatePointerCast(Ptr, B.getInt32Ty()->getPointerTo()));
+            S->setAlignment(Align(1));
           }
           for (; Off < N; ++Off) {
             Value *Ptr = B.CreateGEP(B.getInt8Ty(), Dst, B.getInt64(Off));
