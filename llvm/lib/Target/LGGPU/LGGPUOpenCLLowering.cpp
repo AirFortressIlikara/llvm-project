@@ -1009,6 +1009,62 @@ public:
         Call->eraseFromParent();
       }
     }
+    // The DAG splits an unaligned 32-bit store into two 16-bit stores and the
+    // high half ends up at the low address with the low half lost (seen with
+    // an align-1 store at dst+2). Rewrite unaligned integer accesses wider
+    // than a byte into per-byte accesses so the split never happens.
+    {
+      SmallVector<Instruction *, 16> Unaligned;
+      for (Instruction &I : instructions(F)) {
+        if (auto *LI = dyn_cast<LoadInst>(&I)) {
+          Type *T = LI->getType();
+          if (T->isIntegerTy() && T->getIntegerBitWidth() > 8 &&
+              LI->getAlign().value() < T->getPrimitiveSizeInBits() / 8)
+            Unaligned.push_back(&I);
+        } else if (auto *SI = dyn_cast<StoreInst>(&I)) {
+          Type *T = SI->getValueOperand()->getType();
+          if (T->isIntegerTy() && T->getIntegerBitWidth() > 8 &&
+              SI->getAlign().value() < T->getPrimitiveSizeInBits() / 8)
+            Unaligned.push_back(&I);
+        }
+      }
+      for (Instruction *I : Unaligned) {
+        if (auto *LI = dyn_cast<LoadInst>(I)) {
+          Type *T = LI->getType();
+          unsigned Bytes = T->getPrimitiveSizeInBits() / 8;
+          IRBuilder<> B(LI);
+          Value *Acc = B.getInt8(0);
+          for (unsigned Byte = 0; Byte < Bytes; ++Byte) {
+            Value *Ptr = B.CreateGEP(B.getInt8Ty(), LI->getPointerOperand(),
+                                     B.getInt64(Byte));
+            LoadInst *L = B.CreateLoad(B.getInt8Ty(), Ptr);
+            L->setAlignment(Align(1));
+            if (Byte == 0) {
+              Acc = L;
+            } else {
+              Value *Wide = B.CreateZExt(L, T);
+              Acc = B.CreateOr(Acc, B.CreateShl(Wide, 8 * Byte));
+            }
+          }
+          LI->replaceAllUsesWith(Acc);
+          LI->eraseFromParent();
+        } else {
+          auto *SI = cast<StoreInst>(I);
+          Value *Val = SI->getValueOperand();
+          Type *T = Val->getType();
+          unsigned Bytes = T->getPrimitiveSizeInBits() / 8;
+          IRBuilder<> B(SI);
+          for (unsigned Byte = 0; Byte < Bytes; ++Byte) {
+            Value *Ptr = B.CreateGEP(B.getInt8Ty(), SI->getPointerOperand(),
+                                     B.getInt64(Byte));
+            Value *Part = B.CreateTrunc(B.CreateLShr(Val, 8 * Byte), B.getInt8Ty());
+            StoreInst *S = B.CreateStore(Part, Ptr);
+            S->setAlignment(Align(1));
+          }
+          SI->eraseFromParent();
+        }
+      }
+    }
     // The backend models casts out of i8 into a register-width integer, not an
     // i8 -> i16 cast. Express the half-width result through i32 (the trunc back
     // to i16 is modelled). Clang emits these for (short4)char conversions.
