@@ -1033,18 +1033,24 @@ public:
           Type *T = LI->getType();
           unsigned Bytes = T->getPrimitiveSizeInBits() / 8;
           IRBuilder<> B(LI);
+          // Assemble in a 32-bit (or 64-bit) accumulator: the i16 model
+          // rejects shifts on i16 values.
+          Type *AccTy = T->getIntegerBitWidth() <= 32 ? B.getInt32Ty()
+                                                     : B.getInt64Ty();
           Value *Acc = nullptr;
           for (unsigned Byte = 0; Byte < Bytes; ++Byte) {
             Value *Ptr = B.CreateGEP(B.getInt8Ty(), LI->getPointerOperand(),
                                      B.getInt64(Byte));
             LoadInst *L = B.CreateLoad(B.getInt8Ty(), Ptr);
             L->setAlignment(Align(1));
-            Value *Wide = B.CreateZExt(L, T);
+            Value *Wide = B.CreateZExt(L, AccTy);
             if (!Acc)
               Acc = Wide;
             else
               Acc = B.CreateOr(Acc, B.CreateShl(Wide, 8 * Byte));
           }
+          if (Acc->getType() != T)
+            Acc = B.CreateTrunc(Acc, T);
           LI->replaceAllUsesWith(Acc);
           LI->eraseFromParent();
         } else {
@@ -1053,10 +1059,13 @@ public:
           Type *T = Val->getType();
           unsigned Bytes = T->getPrimitiveSizeInBits() / 8;
           IRBuilder<> B(SI);
+          Type *AccTy = T->getIntegerBitWidth() <= 32 ? B.getInt32Ty()
+                                                     : B.getInt64Ty();
+          Value *Wide = Val->getType() == AccTy ? Val : B.CreateZExt(Val, AccTy);
           for (unsigned Byte = 0; Byte < Bytes; ++Byte) {
             Value *Ptr = B.CreateGEP(B.getInt8Ty(), SI->getPointerOperand(),
                                      B.getInt64(Byte));
-            Value *Part = B.CreateTrunc(B.CreateLShr(Val, 8 * Byte), B.getInt8Ty());
+            Value *Part = B.CreateTrunc(B.CreateLShr(Wide, 8 * Byte), B.getInt8Ty());
             StoreInst *S = B.CreateStore(Part, Ptr);
             S->setAlignment(Align(1));
           }
