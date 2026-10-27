@@ -123,6 +123,47 @@ static Type *laneType(Type *Vec) {
                      false);
 }
 
+// Flatten a module-constant initialiser (integers, floats, arrays, structs,
+// vectors, zero/undef aggregates) into little-endian bytes.
+static bool flattenConstantBytes(Constant *C, SmallVectorImpl<uint8_t> &Bytes,
+                                 const DataLayout &DL) {
+  if (auto *CI = dyn_cast<ConstantInt>(C)) {
+    APInt V = CI->getValue();
+    for (unsigned B = 0; B < V.getBitWidth() / 8; ++B)
+      Bytes.push_back(uint8_t(V.lshr(8 * B).getZExtValue()));
+    return true;
+  }
+  if (auto *FP = dyn_cast<ConstantFP>(C)) {
+    APInt V = FP->getValueAPF().bitcastToAPInt();
+    for (unsigned B = 0; B < V.getBitWidth() / 8; ++B)
+      Bytes.push_back(uint8_t(V.lshr(8 * B).getZExtValue()));
+    return true;
+  }
+  if (isa<ConstantAggregateZero>(C) || isa<UndefValue>(C) || isa<PoisonValue>(C)) {
+    uint64_t Size = DL.getTypeAllocSize(C->getType());
+    Bytes.append(Size, 0);
+    return true;
+  }
+  if (auto *Seq = dyn_cast<ConstantDataSequential>(C)) {
+    for (unsigned I = 0; I < Seq->getNumElements(); ++I)
+      if (!flattenConstantBytes(Seq->getElementAsConstant(I), Bytes, DL))
+        return false;
+    return true;
+  }
+  if (auto *Agg = dyn_cast<ConstantAggregate>(C)) {
+    for (Value *Op : Agg->operands())
+      if (!flattenConstantBytes(cast<Constant>(Op), Bytes, DL))
+        return false;
+    return true;
+  }
+  if (auto *CE = dyn_cast<ConstantExpr>(C)) {
+    if (CE->isCast() && CE->getOperand(0)->getType()->isIntegerTy())
+      return flattenConstantBytes(cast<Constant>(CE->getOperand(0)), Bytes, DL);
+    return false;
+  }
+  return false;
+}
+
 namespace {
 static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
                                       uint64_t ArgBase) {
@@ -818,6 +859,7 @@ public:
     // back to SSA.
     bool StaticLocal = false;
     SmallVector<GlobalVariable *, 4> ModuleConstants;
+    SmallVector<uint8_t, 64> TmpBytes;
     for (GlobalVariable &GV : F.getParent()->globals()) {
       unsigned AS = GV.getType()->getAddressSpace();
       // The extractor keeps constant initializers, so an unused global may be
@@ -828,11 +870,10 @@ public:
         report_fatal_error(Twine("native OpenCL private module global is not implemented: ") +
                                GV.getName(), false);
       if (AS == 2) {
-        auto *Data = dyn_cast_or_null<ConstantDataArray>(GV.getInitializer());
-        if (!Data ||
-            !(Data->getElementType()->isIntegerTy() ||
-              Data->getElementType()->isFloatingPointTy()))
-          report_fatal_error(Twine("native OpenCL module constant is not a simple array: ") +
+        if (!GV.hasInitializer() ||
+            !flattenConstantBytes(GV.getInitializer(), TmpBytes,
+                                  F.getParent()->getDataLayout()))
+          report_fatal_error(Twine("native OpenCL module constant has an unsupported initialiser: ") +
                                  GV.getName(), false);
         ModuleConstants.push_back(&GV);
         continue;
@@ -879,8 +920,7 @@ public:
           BasicBlock::Create(F.getContext(), "const.init", &F, OldEntry);
       IRBuilder<> B(InitBB);
       for (GlobalVariable *GV : ModuleConstants) {
-        auto *Data = cast<ConstantDataArray>(GV->getInitializer());
-        uint64_t N = Data->getNumElements();
+        uint64_t N = DL.getTypeAllocSize(GV->getValueType());
         if (N == 0)
           continue;
         if (N > 256)
@@ -890,18 +930,10 @@ public:
         auto *SlotTy = PointerType::get(F.getContext(), 3);
         Value *BaseAddr = B.CreateIntToPtr(
             B.getInt64(LocalBase + Offsets[GV]), SlotTy);
-        // Flatten the initialiser to little-endian bytes so integer, float
-        // and double tables share the byte-store initialisation.
-        Type *ElemTy = Data->getElementType();
-        unsigned ElemBits = ElemTy->getPrimitiveSizeInBits();
         SmallVector<uint8_t, 64> Bytes;
-        for (uint64_t I = 0; I < N; ++I) {
-          APInt Bits = ElemTy->isIntegerTy()
-                           ? Data->getElementAsAPInt(I).zextOrTrunc(ElemBits)
-                           : Data->getElementAsAPFloat(I).bitcastToAPInt();
-          for (unsigned B = 0; B < ElemBits / 8; ++B)
-            Bytes.push_back(uint8_t(Bits.lshr(8 * B).getZExtValue()));
-        }
+        if (!flattenConstantBytes(GV->getInitializer(), Bytes, DL))
+          report_fatal_error("native OpenCL module constant has an unsupported initialiser",
+                             false);
         N = Bytes.size();
         if (N > 256)
           report_fatal_error(
