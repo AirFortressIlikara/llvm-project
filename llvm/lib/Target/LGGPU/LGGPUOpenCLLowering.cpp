@@ -528,7 +528,11 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
         if (!BO->getType()->isVectorTy() || !scalarize(BO->getType()))
           continue;
-        if (isNarrowVector(BO->getType()))
+        // Narrow *floating* lanes (half) have their own arithmetic rows, so
+        // they can be scalarised per lane; narrow integer arithmetic still
+        // has to go through the i16 model and keeps its named rejection.
+        if (isNarrowVector(BO->getType()) &&
+            !BO->getType()->getScalarType()->isFloatingPointTy())
           rejectNarrow(BO->getOpcodeName());
         LaneVec &A = lanesOf(BO->getOperand(0));
         LaneVec &C = lanesOf(BO->getOperand(1));
