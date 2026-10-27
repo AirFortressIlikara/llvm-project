@@ -1144,6 +1144,71 @@ public:
         }
       }
     }
+    // Switch instructions (clang turns long if/else chains into switches) are
+    // lowered to conditional branch chains: the SIMT pass and the selector
+    // only model branch/return control flow.
+    {
+      SmallVector<SwitchInst *, 4> Switches;
+      for (BasicBlock &BB : F)
+        if (auto *SI = dyn_cast<SwitchInst>(BB.getTerminator()))
+          Switches.push_back(SI);
+      for (SwitchInst *SI : Switches) {
+        BasicBlock *Head = SI->getParent();
+        BasicBlock *Default = SI->getDefaultDest();
+        Value *Cond = SI->getCondition();
+        SmallVector<std::pair<ConstantInt *, BasicBlock *>, 8> Cases;
+        for (auto &Case : SI->cases())
+          Cases.push_back({Case.getCaseValue(), Case.getCaseSuccessor()});
+        // Rewrite phi incoming edges from Head to the new comparison blocks.
+        SmallVector<BasicBlock *, 8> NewBlocks;
+        BasicBlock *Next = nullptr;
+        for (unsigned I = Cases.size(); I-- > 0;) {
+          BasicBlock *Cmp =
+              BasicBlock::Create(F.getContext(), "switch.cmp", &F, Next);
+          NewBlocks.push_back(Cmp);
+          IRBuilder<> CB(Cmp);
+          Value *IsCase = CB.CreateICmpEQ(Cond, Cases[I].first);
+          CB.CreateCondBr(IsCase, Cases[I].second, Next ? Next : Default);
+          Next = Cmp;
+        }
+        if (NewBlocks.empty()) {
+          // A switch with no cases is a plain branch to the default.
+          IRBuilder<> HB(Head);
+          HB.CreateBr(Default);
+          SI->eraseFromParent();
+          continue;
+        }
+        // The first comparison block is reached from Head directly; its own
+        // block was created before the previous one in program order.
+        BasicBlock *First = Next;
+        // Fix phi nodes: each case target that used to take an edge from Head
+        // now takes it from the corresponding comparison block.
+        for (unsigned I = 0; I < Cases.size(); ++I) {
+          BasicBlock *Target = Cases[I].second;
+          BasicBlock *From = nullptr;
+          // NewBlocks was filled in reverse case order.
+          unsigned Index = Cases.size() - 1 - I;
+          From = NewBlocks[Index];
+          for (PHINode &Phi : Target->phis())
+            for (unsigned In = 0; In < Phi.getNumIncomingValues(); ++In)
+              if (Phi.getIncomingBlock(In) == Head) {
+                Phi.setIncomingBlock(In, From);
+                break;
+              }
+        }
+        // The default target now takes its edge from the last comparison
+        // block in the chain, not from Head.
+        for (PHINode &Phi : Default->phis())
+          for (unsigned In = 0; In < Phi.getNumIncomingValues(); ++In)
+            if (Phi.getIncomingBlock(In) == Head) {
+              Phi.setIncomingBlock(In, NewBlocks.front());
+              break;
+            }
+        IRBuilder<> HB(Head);
+        HB.CreateBr(First);
+        SI->eraseFromParent();
+      }
+    }
     // The backend models casts out of i8 into a register-width integer, not an
     // i8 -> i16 cast. Express the half-width result through i32 (the trunc back
     // to i16 is modelled). Clang emits these for (short4)char conversions.
