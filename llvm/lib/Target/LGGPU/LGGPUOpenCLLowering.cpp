@@ -877,9 +877,9 @@ public:
         uint64_t N = Data->getNumElements();
         if (N == 0)
           continue;
-        if (N > 32)
+        if (N > 256)
           report_fatal_error(
-              "native OpenCL module constants larger than 32 bytes are not implemented",
+              "native OpenCL module constants larger than 256 bytes are not implemented",
               false);
         auto *SlotTy = PointerType::get(F.getContext(), 3);
         Value *BaseAddr = B.CreateIntToPtr(
