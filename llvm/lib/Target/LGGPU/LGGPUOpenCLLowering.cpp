@@ -595,6 +595,11 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           case Instruction::Shl: V = B.CreateShl(A[L], C[L]); break;
           case Instruction::LShr: V = B.CreateLShr(A[L], C[L]); break;
           case Instruction::AShr: V = B.CreateAShr(A[L], C[L]); break;
+          case Instruction::FAdd: V = B.CreateFAdd(A[L], C[L]); break;
+          case Instruction::FSub: V = B.CreateFSub(A[L], C[L]); break;
+          case Instruction::FMul: V = B.CreateFMul(A[L], C[L]); break;
+          case Instruction::FDiv: V = B.CreateFDiv(A[L], C[L]); break;
+          case Instruction::FRem: V = B.CreateFRem(A[L], C[L]); break;
           default: break;
           }
           if (!V)
