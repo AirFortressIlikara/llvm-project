@@ -813,6 +813,7 @@ public:
     // SIMT scheduler's own frames are created after this pass and promoted
     // back to SSA.
     bool StaticLocal = false;
+    SmallVector<GlobalVariable *, 4> ModuleConstants;
     for (GlobalVariable &GV : F.getParent()->globals()) {
       unsigned AS = GV.getType()->getAddressSpace();
       // The extractor keeps constant initializers, so an unused global may be
@@ -822,6 +823,14 @@ public:
       if (AS == 0)
         report_fatal_error(Twine("native OpenCL private module global is not implemented: ") +
                                GV.getName(), false);
+      if (AS == 2) {
+        auto *Data = dyn_cast_or_null<ConstantDataArray>(GV.getInitializer());
+        if (!Data || !Data->getElementType()->isIntegerTy(8))
+          report_fatal_error(Twine("native OpenCL module constant is not a byte array: ") +
+                                 GV.getName(), false);
+        ModuleConstants.push_back(&GV);
+        continue;
+      }
       if (AS != 3)
         report_fatal_error(Twine("native OpenCL module-level global is not implemented: ") +
                                GV.getName(), false);
@@ -832,6 +841,64 @@ public:
         report_fatal_error("native OpenCL static local memory requires ABI 5 and the local pool base",
                            false);
       F.addFnAttr("lggpu-opencl-local-base", Twine(LocalBase).str());
+    }
+
+    if (!ModuleConstants.empty()) {
+      if (!NativeGeometry || GeometryBase == 0 || LocalBase == 0)
+        report_fatal_error(
+            "native OpenCL module constants require ABI 5 and the local pool base",
+            false);
+      F.addFnAttr("lggpu-opencl-local-base", Twine(LocalBase).str());
+      const DataLayout &DL = F.getParent()->getDataLayout();
+      // Same layout rule as the selector and the image builder: module order
+      // over addrspace(2)/(3) globals, ABI alignment, allocation size, with
+      // module constants padded to a full wave.
+      DenseMap<GlobalVariable *, uint64_t> Offsets;
+      uint64_t Offset = 0;
+      for (GlobalVariable &GV : F.getParent()->globals()) {
+        unsigned AS = GV.getType()->getAddressSpace();
+        if (AS != 2 && AS != 3)
+          continue;
+        Offset = alignTo(Offset, DL.getABITypeAlign(GV.getValueType()));
+        if (AS == 2)
+          Offsets[&GV] = Offset;
+        uint64_t Size = DL.getTypeAllocSize(GV.getValueType());
+        Offset += AS == 2 ? alignTo(Size, 32) : Size;
+      }
+      // The launcher pre-fills the pool, so every work item writes the whole
+      // padded slot (identical values, so the concurrent writes are benign)
+      // and a work-group barrier publishes it.
+      BasicBlock *OldEntry = &F.getEntryBlock();
+      BasicBlock *InitBB =
+          BasicBlock::Create(F.getContext(), "const.init", &F, OldEntry);
+      IRBuilder<> B(InitBB);
+      for (GlobalVariable *GV : ModuleConstants) {
+        auto *Data = cast<ConstantDataArray>(GV->getInitializer());
+        uint64_t N = Data->getNumElements();
+        if (N == 0)
+          continue;
+        if (N > 32)
+          report_fatal_error(
+              "native OpenCL module constants larger than 32 bytes are not implemented",
+              false);
+        auto *SlotTy = PointerType::get(F.getContext(), 3);
+        Value *BaseAddr = B.CreateIntToPtr(
+            B.getInt64(LocalBase + Offsets[GV]), SlotTy);
+        // Unrolled byte stores: every work item writes the whole padded slot,
+        // so a single-item dispatch initialises the complete constant and the
+        // concurrent identical writes are benign.
+        for (uint64_t I = 0; I < alignTo(N, 32); ++I) {
+          uint8_t ByteValue = I < N ? uint8_t(Data->getElementAsInteger(I)) : 0;
+          Value *Slot = B.CreateGEP(B.getInt8Ty(), BaseAddr, B.getInt64(I));
+          B.CreateStore(B.getInt8(ByteValue), Slot);
+        }
+        // Uses read the pool address directly.
+        GV->replaceAllUsesWith(ConstantExpr::getIntToPtr(
+            B.getInt64(LocalBase + Offsets[GV]), GV->getType()));
+      }
+      B.CreateCall(Intrinsic::getOrInsertDeclaration(
+          F.getParent(), Intrinsic::lggpu_opencl_barrier));
+      B.CreateBr(OldEntry);
     }
     // Narrow-element vector *values* need lane construction (extract/insert/
     // shuffle) that this backend does not implement; only 32-bit lanes are

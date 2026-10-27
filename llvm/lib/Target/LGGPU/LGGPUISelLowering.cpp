@@ -473,7 +473,10 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
     auto *GA = cast<GlobalAddressSDNode>(Op);
     const GlobalValue *GV = GA->getGlobal();
     const MachineFunction &MF = DAG.getMachineFunction();
-    if (GV->getType()->getAddressSpace() != 3 ||
+    // Module constants (addrspace(2)) share the work-group pool with static
+    // locals; the pass writes their bytes at kernel entry.
+    unsigned GVAS = GV->getType()->getAddressSpace();
+    if ((GVAS != 3 && GVAS != 2) ||
         !MF.getFunction().hasFnAttribute("lggpu-opencl-local-base"))
       return SDValue();
     uint64_t Base = 0;
@@ -486,13 +489,15 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
     const DataLayout &DL = DAG.getDataLayout();
     uint64_t Offset = 0;
     for (const GlobalVariable &V : GV->getParent()->globals()) {
-      if (V.getType()->getAddressSpace() != 3)
+      unsigned VAS = V.getType()->getAddressSpace();
+      if (VAS != 3 && VAS != 2)
         continue;
       Offset = alignTo(Offset, DL.getABITypeAlign(V.getValueType()));
       if (&V == GV)
         return DAG.getConstant(Base + Offset + GA->getOffset(), SDLoc(Op),
                                MVT::i64);
-      Offset += DL.getTypeAllocSize(V.getValueType());
+      uint64_t Size = DL.getTypeAllocSize(V.getValueType());
+      Offset += VAS == 2 ? alignTo(Size, 32) : Size;
     }
     report_fatal_error("native OpenCL local variable is not in the pool layout",
                        false);
