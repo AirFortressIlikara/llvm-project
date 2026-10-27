@@ -1414,7 +1414,9 @@ public:
       else if (Name == "_Z13get_global_idj" || Name == "_Z12get_local_idj" ||
           Name == "_Z12get_group_idj" || Name == "_Z12get_work_dimv" ||
           (NativeGeometry && (Name == "_Z15get_global_sizej" ||
-           Name == "_Z14get_local_sizej" || Name == "_Z14get_num_groupsj" ||
+           Name == "_Z14get_local_sizej" ||
+           Name == "_Z23get_enqueued_local_sizej" ||
+           Name == "_Z14get_num_groupsj" ||
            Name == "_Z17get_global_offsetj")))
         Calls.push_back(Call);
       else if (!Call->getCalledFunction()->isIntrinsic())
@@ -1535,7 +1537,8 @@ public:
             return Wide(LocalId(D));
           if (Name == "_Z12get_group_idj")
             return Wide(Geometry(6 + D));
-          if (Name == "_Z14get_local_sizej")
+          if (Name == "_Z14get_local_sizej" ||
+              Name == "_Z23get_enqueued_local_sizej")
             return Wide(Geometry(19 + D));
           if (Name == "_Z15get_global_sizej")
             return Pair(9 + 2 * D);
@@ -1572,6 +1575,7 @@ public:
           if (D != 0) {
             bool Size = Name == "_Z15get_global_sizej" ||
                         Name == "_Z14get_local_sizej" ||
+                        Name == "_Z23get_enqueued_local_sizej" ||
                         Name == "_Z14get_num_groupsj";
             return B.getInt64(Size ? 1 : 0);
           }
@@ -1584,7 +1588,8 @@ public:
                        B.CreateMul(Geometry(2), Geometry(3))));
           if (Name == "_Z12get_group_idj")
             return Geometry(2);
-          if (Name == "_Z14get_local_sizej")
+          if (Name == "_Z14get_local_sizej" ||
+              Name == "_Z23get_enqueued_local_sizej")
             return Geometry(3);
           if (Name == "_Z15get_global_sizej")
             return Pair(4);
