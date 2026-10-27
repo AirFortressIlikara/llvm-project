@@ -833,21 +833,9 @@ public:
 
   bool runOnFunction(Function &F) override {
     // Helper functions keep their ordinary SSA arguments and calls; the
-    // kernarg/geometry contract only applies to kernel entry points. The
-    // target's call lowering cannot emit a call to a user function yet, so a
-    // kernel that calls one is refused by name instead of reaching a
-    // generic "not implemented".
+    // kernarg/geometry contract only applies to kernel entry points.
     if (F.getCallingConv() != CallingConv::SPIR_KERNEL)
       return false;
-    for (Instruction &I : instructions(F))
-      if (auto *Call = dyn_cast<CallInst>(&I)) {
-        Function *Callee = Call->getCalledFunction();
-        if (Callee && !Callee->isIntrinsic())
-          report_fatal_error(
-              Twine("native OpenCL kernel cannot call a user function yet: ") +
-                  Callee->getName(),
-              false);
-      }
     if (!OneGroup && !NativeGeometry)
       return false;
     if (OneGroup && NativeGeometry)
