@@ -1356,6 +1356,35 @@ public:
     // vector kernel even when it is only moving bytes.
     lggpuScalarizeVectorValues(F, F.getParent()->getDataLayout(),
                                KernelArgumentBase);
+
+    // The catalogue has no half arithmetic rows (only conversions and
+    // compares), so emulate f16 arithmetic through f32: extend, operate,
+    // truncate. The result is rounded once more than an f16 native op would,
+    // which OpenCL permits.
+    {
+      SmallVector<Instruction *, 8> HalfOps;
+      for (Instruction &I : instructions(F))
+        if (I.getType()->isHalfTy() &&
+            (isa<BinaryOperator>(I) ||
+             (isa<UnaryOperator>(I) &&
+              cast<UnaryOperator>(I).getOpcode() == Instruction::FNeg)))
+          HalfOps.push_back(&I);
+      for (Instruction *I : HalfOps) {
+        IRBuilder<> B(I);
+        Value *T = nullptr;
+        if (auto *BO = dyn_cast<BinaryOperator>(I)) {
+          Value *L = B.CreateFPExt(BO->getOperand(0), B.getFloatTy());
+          Value *R = B.CreateFPExt(BO->getOperand(1), B.getFloatTy());
+          T = B.CreateFPTrunc(B.CreateBinOp(BO->getOpcode(), L, R),
+                              B.getHalfTy());
+        } else {
+          Value *V = B.CreateFPExt(I->getOperand(0), B.getFloatTy());
+          T = B.CreateFPTrunc(B.CreateFNeg(V), B.getHalfTy());
+        }
+        I->replaceAllUsesWith(T);
+        I->eraseFromParent();
+      }
+    }
     SmallVector<CallInst *, 8> Calls;
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))
