@@ -829,8 +829,10 @@ public:
                                GV.getName(), false);
       if (AS == 2) {
         auto *Data = dyn_cast_or_null<ConstantDataArray>(GV.getInitializer());
-        if (!Data || !Data->getElementType()->isIntegerTy(8))
-          report_fatal_error(Twine("native OpenCL module constant is not a byte array: ") +
+        if (!Data ||
+            !(Data->getElementType()->isIntegerTy() ||
+              Data->getElementType()->isFloatingPointTy()))
+          report_fatal_error(Twine("native OpenCL module constant is not a simple array: ") +
                                  GV.getName(), false);
         ModuleConstants.push_back(&GV);
         continue;
@@ -888,11 +890,28 @@ public:
         auto *SlotTy = PointerType::get(F.getContext(), 3);
         Value *BaseAddr = B.CreateIntToPtr(
             B.getInt64(LocalBase + Offsets[GV]), SlotTy);
+        // Flatten the initialiser to little-endian bytes so integer, float
+        // and double tables share the byte-store initialisation.
+        Type *ElemTy = Data->getElementType();
+        unsigned ElemBits = ElemTy->getPrimitiveSizeInBits();
+        SmallVector<uint8_t, 64> Bytes;
+        for (uint64_t I = 0; I < N; ++I) {
+          APInt Bits = ElemTy->isIntegerTy()
+                           ? Data->getElementAsAPInt(I).zextOrTrunc(ElemBits)
+                           : Data->getElementAsAPFloat(I).bitcastToAPInt();
+          for (unsigned B = 0; B < ElemBits / 8; ++B)
+            Bytes.push_back(uint8_t(Bits.lshr(8 * B).getZExtValue()));
+        }
+        N = Bytes.size();
+        if (N > 256)
+          report_fatal_error(
+              "native OpenCL module constants larger than 256 bytes are not implemented",
+              false);
         // Unrolled byte stores: every work item writes the whole padded slot,
         // so a single-item dispatch initialises the complete constant and the
         // concurrent identical writes are benign.
         for (uint64_t I = 0; I < alignTo(N, 32); ++I) {
-          uint8_t ByteValue = I < N ? uint8_t(Data->getElementAsInteger(I)) : 0;
+          uint8_t ByteValue = I < N ? Bytes[I] : 0;
           Value *Slot = B.CreateGEP(B.getInt8Ty(), BaseAddr, B.getInt64(I));
           B.CreateStore(B.getInt8(ByteValue), Slot);
         }
