@@ -832,6 +832,10 @@ public:
 
 
   bool runOnFunction(Function &F) override {
+    // Helper functions keep their ordinary SSA arguments and calls; the
+    // kernarg/geometry contract only applies to kernel entry points.
+    if (F.getCallingConv() != CallingConv::SPIR_KERNEL)
+      return false;
     if (!OneGroup && !NativeGeometry)
       return false;
     if (OneGroup && NativeGeometry)
