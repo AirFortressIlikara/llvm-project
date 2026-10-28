@@ -1542,13 +1542,20 @@ public:
             return Wide(LocalId(D));
           if (Name == "_Z12get_group_idj")
             return Wide(Geometry(6 + D));
+          // Sizes are at least one by definition; the launcher leaves axes
+          // past the enqueued work_dim at zero, and the spec still asks for 1
+          // there.
+          auto AtLeastOne = [&](Value *V) -> Value * {
+            Value *IsZero = B.CreateICmpEQ(V, B.getInt64(0));
+            return B.CreateSelect(IsZero, B.getInt64(1), V);
+          };
           if (Name == "_Z14get_local_sizej" ||
               Name == "_Z23get_enqueued_local_sizej")
-            return Wide(Geometry(19 + D));
+            return AtLeastOne(Wide(Geometry(19 + D)));
           if (Name == "_Z15get_global_sizej")
-            return Pair(9 + 2 * D);
+            return AtLeastOne(Pair(9 + 2 * D));
           if (Name == "_Z14get_num_groupsj")
-            return Wide(Geometry(15 + D));
+            return AtLeastOne(Wide(Geometry(15 + D)));
           if (Name == "_Z17get_global_offsetj")
             return Pair(2 * D);
           return B.getInt64(0);
@@ -1595,11 +1602,14 @@ public:
             return Geometry(2);
           if (Name == "_Z14get_local_sizej" ||
               Name == "_Z23get_enqueued_local_sizej")
-            return Geometry(3);
+            return B.CreateSelect(B.CreateICmpEQ(Geometry(3), B.getInt64(0)),
+                                  B.getInt64(1), Geometry(3));
           if (Name == "_Z15get_global_sizej")
-            return Pair(4);
+            return B.CreateSelect(B.CreateICmpEQ(Pair(4), B.getInt64(0)),
+                                  B.getInt64(1), Pair(4));
           if (Name == "_Z14get_num_groupsj")
-            return Geometry(6);
+            return B.CreateSelect(B.CreateICmpEQ(Geometry(6), B.getInt64(0)),
+                                  B.getInt64(1), Geometry(6));
           if (Name == "_Z17get_global_offsetj")
             return Pair(0);
           return B.getInt64(0);
