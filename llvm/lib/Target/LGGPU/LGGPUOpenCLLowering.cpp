@@ -1628,9 +1628,9 @@ public:
       Call->replaceAllUsesWith(Result);
       Call->eraseFromParent();
     }
-    return AddedGeometry || !Calls.empty();
     for (CallInst *Call : EraseCalls)
       Call->eraseFromParent();
+    return AddedGeometry || !Calls.empty();
   }
 };
 } // namespace
