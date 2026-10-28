@@ -1566,7 +1566,13 @@ public:
           Result = ForDim(Dim);
         } else {
           Value *DimValue = Call->getArgOperand(0);
-          Result = B.getInt64(0);
+          // A dimension past the enqueued work_dim is out of range: sizes and
+          // group counts are one, identifiers and offsets are zero.
+          bool SizeQuery = Name == "_Z15get_global_sizej" ||
+                           Name == "_Z14get_local_sizej" ||
+                           Name == "_Z23get_enqueued_local_sizej" ||
+                           Name == "_Z14get_num_groupsj";
+          Result = B.getInt64(SizeQuery ? 1 : 0);
           for (int D = 2; D >= 0; --D) {
             Value *IsD = B.CreateICmpEQ(DimValue, B.getInt32(D));
             Result = B.CreateSelect(IsD, ForDim(D), Result);
@@ -1618,7 +1624,13 @@ public:
           Result = ForDim(Dim);
         } else {
           Value *DimValue = Call->getArgOperand(0);
-          Result = B.getInt64(0);
+          // A dimension past the enqueued work_dim is out of range: sizes and
+          // group counts are one, identifiers and offsets are zero.
+          bool SizeQuery = Name == "_Z15get_global_sizej" ||
+                           Name == "_Z14get_local_sizej" ||
+                           Name == "_Z23get_enqueued_local_sizej" ||
+                           Name == "_Z14get_num_groupsj";
+          Result = B.getInt64(SizeQuery ? 1 : 0);
           for (int D = 2; D >= 0; --D) {
             Value *IsD = B.CreateICmpEQ(DimValue, B.getInt32(D));
             Result = B.CreateSelect(IsD, ForDim(D), Result);
