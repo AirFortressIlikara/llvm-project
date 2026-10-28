@@ -377,13 +377,36 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
       // instead of reading the wrong width; an unused argument never reaches
       // this loop with Used set.
       Type *OrigTy = F.getArg(Arg.OrigArgIndex)->getType();
+      uint64_t Byte = Offsets[Arg.OrigArgIndex] + Arg.PartOffset;
+      SDValue Address = DAG.getConstant(Base + Byte, DL, MVT::i64);
+      // A narrow scalar (i8/i16/half) occupies the low half of a word in the
+      // argument record. Load the word and narrow, respecting the argument's
+      // zero/sign-extension attribute so the uses see the right value.
+      if (OrigTy->isIntegerTy(8) || OrigTy->isIntegerTy(16) ||
+          OrigTy->isHalfTy()) {
+        SDValue Word = DAG.getLoad(MVT::i32, DL, Chain, Address,
+            MachinePointerInfo(1), commonAlignment(Align(4), Byte));
+        Chain = Word.getValue(1);
+        unsigned Bits = OrigTy->isIntegerTy() ? OrigTy->getIntegerBitWidth() : 16;
+        EVT NarrowVT = OrigTy->isHalfTy()
+                           ? (EVT)MVT::i16
+                           : EVT::getIntegerVT(*DAG.getContext(), Bits);
+        SDValue Narrow = DAG.getNode(ISD::TRUNCATE, DL, NarrowVT, Word);
+        SDValue Value = Narrow;
+        if (OrigTy->isHalfTy()) {
+          Value = DAG.getNode(ISD::BITCAST, DL, MVT::f16, Narrow);
+        } else if (Arg.VT.getSizeInBits() > Bits) {
+          Value = Arg.Flags.isSExt() ? DAG.getSExtOrTrunc(Narrow, DL, Arg.VT)
+                                     : DAG.getZExtOrTrunc(Narrow, DL, Arg.VT);
+        }
+        InVals.push_back(Value);
+        continue;
+      }
       if (!(OrigTy->isPointerTy() || OrigTy->isIntegerTy(32) ||
             OrigTy->isIntegerTy(64) || OrigTy->isFloatTy() ||
             OrigTy->isDoubleTy()))
         report_fatal_error(Twine("native OpenCL cannot load this argument type yet: ") +
                                Twine(Arg.OrigArgIndex), false);
-      uint64_t Byte = Offsets[Arg.OrigArgIndex] + Arg.PartOffset;
-      SDValue Address = DAG.getConstant(Base + Byte, DL, MVT::i64);
       SDValue Value = DAG.getLoad(Arg.VT, DL, Chain, Address,
           MachinePointerInfo(1), commonAlignment(Align(8), Byte));
       InVals.push_back(Value);
