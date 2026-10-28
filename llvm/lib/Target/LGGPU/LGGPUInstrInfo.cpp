@@ -24,6 +24,32 @@ LGGPUInstrInfo::LGGPUInstrInfo(const LGGPUSubtarget &STI)
 // gate, not a promise that all lanes are enabled. Vector copies preserve that
 // gate and use zero modifiers. Scalar/predicate destinations use s_mov_b32;
 // its source domain is documented in authority encoding.md 4c.
+// Every current native kernel fits the 256-register file. A kernel that needs
+// a spill is refused by name here rather than through the base class's
+// generic abort, so the failure says what the backend is missing.
+void LGGPUInstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
+                                         MachineBasicBlock::iterator MI,
+                                         Register SrcReg, bool isKill,
+                                         int FrameIndex,
+                                         const TargetRegisterClass *RC,
+                                         Register VReg,
+                                         MachineInstr::MIFlag Flags) const {
+  report_fatal_error(
+      "native OpenCL kernel needs register spills, which this backend does not implement",
+      false);
+}
+
+void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
+                                          MachineBasicBlock::iterator MI,
+                                          Register DestReg, int FrameIndex,
+                                          const TargetRegisterClass *RC,
+                                          Register VReg, unsigned SubReg,
+                                          MachineInstr::MIFlag Flags) const {
+  report_fatal_error(
+      "native OpenCL kernel needs register spills, which this backend does not implement",
+      false);
+}
+
 void LGGPUInstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                  MachineBasicBlock::iterator I,
                                  const DebugLoc &DL, Register DestReg,

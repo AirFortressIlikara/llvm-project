@@ -20,6 +20,21 @@ public:
 
   const LGGPURegisterInfo &getRegisterInfo() const { return RegisterInfo; }
 
+  // Spills are not implemented: every native kernel has to fit the register
+  // file. Refuse by name (the base class would abort with a generic message).
+  void storeRegToStackSlot(MachineBasicBlock &MBB,
+                           MachineBasicBlock::iterator MI, Register SrcReg,
+                           bool isKill, int FrameIndex,
+                           const TargetRegisterClass *RC, Register VReg,
+                           MachineInstr::MIFlag Flags =
+                               MachineInstr::NoFlags) const override;
+  void loadRegFromStackSlot(MachineBasicBlock &MBB,
+                            MachineBasicBlock::iterator MI, Register DestReg,
+                            int FrameIndex, const TargetRegisterClass *RC,
+                            Register VReg, unsigned SubReg = 0,
+                            MachineInstr::MIFlag Flags =
+                                MachineInstr::NoFlags) const override;
+
   // Register-to-register copies.  Required as soon as the register allocator
   // has to move a value between register classes -- which the even-base
   // address class (VGPRPairOp) forces, and which any constrained class will.
