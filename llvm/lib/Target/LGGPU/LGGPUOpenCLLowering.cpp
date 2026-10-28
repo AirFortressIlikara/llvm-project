@@ -1395,6 +1395,7 @@ public:
       }
     }
     SmallVector<CallInst *, 8> Calls;
+    SmallVector<CallInst *, 4> EraseCalls;
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))
         report_fatal_error("native OpenCL private memory (alloca) is not implemented", false);
@@ -1419,6 +1420,10 @@ public:
            Name == "_Z14get_num_groupsj" ||
            Name == "_Z17get_global_offsetj")))
         Calls.push_back(Call);
+      else if (Call->getCalledFunction()->getIntrinsicID() == Intrinsic::prefetch)
+        // Prefetch is a hint with no architectural effect; a no-op is a valid
+        // implementation and keeps the SIMT pass from treating it as a load.
+        EraseCalls.push_back(Call);
       else if (!Call->getCalledFunction()->isIntrinsic())
         // This backend has no general call ABI. Refuse before SelectionDAG
         // tries to construct an unsupported libcall and reaches an assertion.
@@ -1614,6 +1619,8 @@ public:
       Call->eraseFromParent();
     }
     return AddedGeometry || !Calls.empty();
+    for (CallInst *Call : EraseCalls)
+      Call->eraseFromParent();
   }
 };
 } // namespace
