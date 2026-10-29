@@ -25,6 +25,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
@@ -982,6 +983,68 @@ public:
     for (Instruction &I : instructions(F))
       if (auto *AI = dyn_cast<AllocaInst>(&I))
         Allocas.push_back(AI);
+    // clang spills volatile private arguments through a scalar alloca that is
+    // stored once and loaded afterwards. Private memory is not observable
+    // from the host, so forwarding the stored value removes the alloca, the
+    // store and the loads -- which also keeps a kernel with many such
+    // arguments inside the register file.
+    if (!Allocas.empty()) {
+      DominatorTree DT(F);
+      for (AllocaInst *AI : Allocas) {
+        Type *Ty = AI->getAllocatedType();
+        if (!Ty->isSingleValueType())
+          continue;
+        StoreInst *OnlyStore = nullptr;
+        bool Fusable = true;
+        SmallVector<Instruction *, 4> Junk;
+        for (User *U : AI->users()) {
+          if (auto *SI = dyn_cast<StoreInst>(U)) {
+            if (SI->getPointerOperand() != AI || OnlyStore) {
+              Fusable = false;
+              break;
+            }
+            OnlyStore = SI;
+          } else if (isa<LoadInst>(U)) {
+          } else if (auto *II = dyn_cast<IntrinsicInst>(U)) {
+            if (II->isLifetimeStartOrEnd() || II->isDebugOrPseudoInst())
+              Junk.push_back(II);
+            else {
+              Fusable = false;
+              break;
+            }
+          } else {
+            Fusable = false;
+            break;
+          }
+        }
+        if (!Fusable || !OnlyStore)
+          continue;
+        Value *Stored = OnlyStore->getValueOperand();
+        SmallVector<LoadInst *, 8> Loads;
+        for (User *U : AI->users())
+          if (auto *LI = dyn_cast<LoadInst>(U)) {
+            if (!DT.dominates(OnlyStore, LI)) {
+              Fusable = false;
+              break;
+            }
+            Loads.push_back(LI);
+          }
+        if (!Fusable)
+          continue;
+        for (LoadInst *LI : Loads) {
+          LI->replaceAllUsesWith(Stored);
+          LI->eraseFromParent();
+        }
+        for (Instruction *J : Junk)
+          J->eraseFromParent();
+        OnlyStore->eraseFromParent();
+        AI->eraseFromParent();
+      }
+      Allocas.clear();
+      for (Instruction &I : instructions(F))
+        if (auto *AI = dyn_cast<AllocaInst>(&I))
+          Allocas.push_back(AI);
+    }
     if (!Allocas.empty()) {
       if (!NativeGeometry || PrivateBase == 0)
         report_fatal_error("native OpenCL private memory requires the native private pool",
