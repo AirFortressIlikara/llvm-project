@@ -1289,11 +1289,18 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
         // bit zero is NoRegister and padding bits must not become live regs.
         for (unsigned R = 1; R < TRI->getNumRegs(); ++R)
           Mask[R / 32] |= uint32_t(1) << (R % 32);
-        for (MCPhysReg Reg : LGGPU::VGPRRegClass.getRegisters())
-          for (MCRegAliasIterator Alias(Reg, TRI, true); Alias.isValid(); ++Alias) {
-            unsigned R = (*Alias).id();
-            Mask[R / 32] &= ~(uint32_t(1) << (R % 32));
-          }
+        // The instruction's own operand list already declares the result quad;
+        // the earlier blanket VGPR clobber made the intrinsic unusable from
+        // source, because every live value (including the kernel's pointers)
+        // was destroyed by the call. Narrow the model to the declared window
+        // and let the probe show whether the hardware destroys more.
+        if (getenv("LGGPU_MMA_WIDE_CLOBBER")) {
+          for (MCPhysReg Reg : LGGPU::VGPRRegClass.getRegisters())
+            for (MCRegAliasIterator Alias(Reg, TRI, true); Alias.isValid(); ++Alias) {
+              unsigned R = (*Alias).id();
+              Mask[R / 32] &= ~(uint32_t(1) << (R % 32));
+            }
+        }
         // Constants are normally free to materialize before a mask setter.
         // MMA observes other lanes, so each source word must instead be
         // initialized after the incoming chain (and hence after SET_EXEC_MASK).
