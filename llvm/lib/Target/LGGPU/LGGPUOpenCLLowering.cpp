@@ -173,6 +173,16 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     // rows, but shuffles/extracts/inserts have no lowering.
     // Vector arithmetic, comparisons and selects also scalarise per lane:
     // the backend has no whole-vector rows for them (only some loads/stores).
+    // A kernel that reaches for the tensor unit keeps its vector form: the MMA
+    // rows consume and produce a register quad, which the selector models
+    // directly. Scalarising the surrounding v4i32 dataflow would take the
+    // quad apart, so such a kernel is left to the ISA rows.
+    for (Instruction &I : instructions(F))
+      if (auto *C = dyn_cast<CallInst>(&I))
+        if (Function *Callee = C->getCalledFunction())
+          if (Callee->getIntrinsicID() != Intrinsic::not_intrinsic &&
+              Callee->getName().starts_with("llvm.lggpu.mma."))
+            return false;
     bool HasLaneOps = false;
     for (Instruction &I : instructions(F)) {
       Type *VecTy = nullptr;
@@ -676,8 +686,9 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         Function *Callee = C->getCalledFunction();
         Intrinsic::ID ID = Callee ? Callee->getIntrinsicID() : Intrinsic::not_intrinsic;
         if (C->arg_size() != 2 || (ID != Intrinsic::smin && ID != Intrinsic::smax &&
-                                   ID != Intrinsic::umin && ID != Intrinsic::umax))
+                                   ID != Intrinsic::umin && ID != Intrinsic::umax)) {
           rejectNarrow("vector call");
+        }
         LaneVec &A = lanesOf(C->getArgOperand(0));
         LaneVec &Bv = lanesOf(C->getArgOperand(1));
         LaneVec Result;
