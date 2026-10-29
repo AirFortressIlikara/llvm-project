@@ -383,7 +383,9 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
       // argument record. Load the word and narrow, respecting the argument's
       // zero/sign-extension attribute so the uses see the right value.
       if (OrigTy->isIntegerTy(8) || OrigTy->isIntegerTy(16) ||
-          OrigTy->isHalfTy()) {
+          OrigTy->isHalfTy() ||
+          (OrigTy->isVectorTy() &&
+           (Arg.VT == MVT::i8 || Arg.VT == MVT::i16))) {
         SDValue Word = DAG.getLoad(MVT::i32, DL, Chain, Address,
             MachinePointerInfo(1), commonAlignment(Align(4), Byte));
         Chain = Word.getValue(1);
@@ -402,9 +404,12 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
         InVals.push_back(Value);
         continue;
       }
-      if (!(OrigTy->isPointerTy() || OrigTy->isIntegerTy(32) ||
-            OrigTy->isIntegerTy(64) || OrigTy->isFloatTy() ||
-            OrigTy->isDoubleTy()))
+      // Vector arguments arrive as per-part scalar loads; the part width is
+      // what this loop sees, so a legal vector is handled by the scalar paths
+      // above and below.
+      if (!(OrigTy->isPointerTy() || OrigTy->isVectorTy() ||
+            OrigTy->isIntegerTy(32) || OrigTy->isIntegerTy(64) ||
+            OrigTy->isFloatTy() || OrigTy->isDoubleTy()))
         report_fatal_error(Twine("native OpenCL cannot load this argument type yet: ") +
                                Twine(Arg.OrigArgIndex), false);
       SDValue Value = DAG.getLoad(Arg.VT, DL, Chain, Address,
