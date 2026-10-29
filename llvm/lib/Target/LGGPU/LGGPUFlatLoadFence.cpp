@@ -35,9 +35,7 @@ namespace {
 /// a new read. Register-only MMA is the deliberate non-memory exception.
 /// This conservative compiler policy does not assert that every opcode needs
 /// the wait on every input. Unsupported rows remain rejected by the IR check.
-bool needsCompletionCheck(const MachineInstr &MI) {
-  if (MI.mayLoad())
-    return true;
+bool isMMACompletionPoint(const MachineInstr &MI) {
   switch (MI.getOpcode()) {
   case LGGPU::MMA323216_I8_I8_ACC:
   case LGGPU::MMA323216_I8_U8_ACC:
@@ -53,24 +51,70 @@ bool needsCompletionCheck(const MachineInstr &MI) {
   }
 }
 
+bool needsCompletionCheck(const MachineInstr &MI) {
+  return MI.mayLoad() || isMMACompletionPoint(MI);
+}
+
+/// A pure flat load can join a fused completion run; an MMA cannot (it clobbers
+/// a register quad and has its own boundary).
+bool isFusableLoad(const MachineInstr &MI) {
+  return MI.mayLoad() && !isMMACompletionPoint(MI);
+}
+
 class LGGPUFlatLoadFence final : public MachineFunctionPass {
 public:
   static char ID;
   LGGPUFlatLoadFence() : MachineFunctionPass(ID) {}
 
+  /// True if \p Later reads a register defined by any instruction in \p Run.
+  /// Such a load must be fenced before it runs, so a run never swallows it.
+  static bool readsRunResult(const MachineInstr &Later,
+                             ArrayRef<MachineInstr *> Run) {
+    for (const MachineOperand &MO : Later.explicit_operands()) {
+      if (!MO.isReg() || !MO.isUse())
+        continue;
+      for (const MachineInstr *Earlier : Run) {
+        bool Defined = false;
+        for (const MachineOperand &Def : Earlier->explicit_operands())
+          if (Def.isReg() && Def.isDef() && Def.getReg() == MO.getReg()) {
+            Defined = true;
+            break;
+          }
+        if (Defined)
+          return true;
+      }
+    }
+    return false;
+  }
+
   bool runOnMachineFunction(MachineFunction &MF) override {
     const TargetInstrInfo *TII = MF.getSubtarget<LGGPUSubtarget>().getInstrInfo();
     bool Changed = false;
     for (MachineBasicBlock &MBB : MF) {
-      for (auto It = MBB.begin(); It != MBB.end(); ++It) {
-        if (!needsCompletionCheck(*It))
+      for (auto It = MBB.begin(); It != MBB.end();) {
+        if (!needsCompletionCheck(*It)) {
+          ++It;
           continue;
-        // Insert after `It`, not before it: CHECK must wait for this load.
-        // The loop then advances past the load and visits the inserted CHECK;
-        // since CHECK has another opcode, it cannot insert a second fence.
-        BuildMI(MBB, std::next(It), It->getDebugLoc(), TII->get(LGGPU::CHECK))
+        }
+        // A run of independent flat loads only needs one completion point: the
+        // first use of any of their results comes after the run. A load that
+        // consumes an earlier load's result ends the run (it must wait first).
+        SmallVector<MachineInstr *, 8> Run{&*It};
+        auto Fused = std::next(It);
+        while (isFusableLoad(*It) && Fused != MBB.end() &&
+               isFusableLoad(*Fused) && !readsRunResult(*Fused, Run)) {
+          Run.push_back(&*Fused);
+          ++Fused;
+        }
+        MachineInstr *Last = Run.back();
+        // Insert after the last load of the run: CHECK must wait for all of
+        // them, and every use is later in the block.
+        BuildMI(MBB, std::next(MachineBasicBlock::iterator(Last)),
+                Last->getDebugLoc(), TII->get(LGGPU::CHECK))
             .addImm(15);
         Changed = true;
+        It = MachineBasicBlock::iterator(Last);
+        ++It;
       }
     }
     return Changed;
