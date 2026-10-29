@@ -2594,6 +2594,17 @@ static RValue EmitHipStdParUnsupportedBuiltin(CodeGenFunction *CGF,
   return RValue::get(CGF->Builder.CreateCall(UBF, Args));
 }
 
+/// LG200 MMA builtins: the arguments already have the intrinsic's v4i32
+/// operand type, so forward them unchanged and let the target select the row.
+static RValue EmitLGGPUMma(CodeGenFunction &CGF, const CallExpr *E,
+                           Intrinsic::ID Id) {
+  Function *F = CGF.CGM.getIntrinsic(Id);
+  SmallVector<Value *, 3> Args;
+  for (unsigned I = 0; I < F->getFunctionType()->getNumParams(); ++I)
+    Args.push_back(CGF.EmitScalarExpr(E->getArg(I)));
+  return RValue::get(CGF.Builder.CreateCall(F, Args));
+}
+
 RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
                                         const CallExpr *E,
                                         ReturnValueSlot ReturnValue) {
@@ -3959,6 +3970,22 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
     return RValue::get(Result);
   }
 
+  case Builtin::BI__builtin_lggpu_mma_8816_i8_i8_zero:
+    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_8816_i8_i8_zero);
+  case Builtin::BI__builtin_lggpu_mma_8816_i8_u8_zero:
+    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_8816_i8_u8_zero);
+  case Builtin::BI__builtin_lggpu_mma_8816_u8_i8_zero:
+    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_8816_u8_i8_zero);
+  case Builtin::BI__builtin_lggpu_mma_8816_u8_u8_zero:
+    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_8816_u8_u8_zero);
+  case Builtin::BI__builtin_lggpu_mma_323216_i8_i8_acc:
+    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_323216_i8_i8_acc);
+  case Builtin::BI__builtin_lggpu_mma_323216_i8_u8_acc:
+    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_323216_i8_u8_acc);
+  case Builtin::BI__builtin_lggpu_mma_323216_u8_i8_acc:
+    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_323216_u8_i8_acc);
+  case Builtin::BI__builtin_lggpu_mma_323216_u8_u8_acc:
+    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_323216_u8_u8_acc);
   case Builtin::BI__builtin_elementwise_abs: {
     Value *Result;
     QualType QT = E->getArg(0)->getType();

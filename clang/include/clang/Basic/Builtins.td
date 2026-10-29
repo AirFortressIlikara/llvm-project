@@ -1316,6 +1316,56 @@ def NondetermenisticValue : Builtin {
   let Prototype = "void(...)";
 }
 
+// LG200 clean-room tensor unit. These are internal spellings used by the
+// private OpenCL runtime; each maps directly to an llvm.lggpu.mma_* intrinsic.
+def LGGPUMma8816I8I8Zero : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_8816_i8_i8_zero"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+
+def LGGPUMma8816I8U8Zero : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_8816_i8_u8_zero"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+
+def LGGPUMma8816U8I8Zero : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_8816_u8_i8_zero"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+
+def LGGPUMma8816U8U8Zero : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_8816_u8_u8_zero"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+
+def LGGPUMma323216I8I8Acc : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_i8_i8_acc"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+
+def LGGPUMma323216I8U8Acc : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_i8_u8_acc"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+
+def LGGPUMma323216U8I8Acc : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_u8_i8_acc"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+
+def LGGPUMma323216U8U8Acc : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_u8_u8_acc"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+
 def ElementwiseAbs : Builtin {
   let Spellings = ["__builtin_elementwise_abs"];
   let Attributes = [NoThrow, Const, CustomTypeChecking, Constexpr];
