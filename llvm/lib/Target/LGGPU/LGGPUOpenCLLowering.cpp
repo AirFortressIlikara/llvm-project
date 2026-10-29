@@ -740,6 +740,17 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     DenseSet<Instruction *> Handled;
     for (Instruction *I : Erase)
       Handled.insert(I);
+    // Target intrinsics whose result is a register quad (the MMA rows) are
+    // selected directly and must survive the scalariser untouched.
+    for (Instruction &I : instructions(F)) {
+      auto *C = dyn_cast<CallInst>(&I);
+      if (!C)
+        continue;
+      Function *Callee = C->getCalledFunction();
+      if (Callee && Callee->getIntrinsicID() != Intrinsic::not_intrinsic &&
+          Callee->getName().starts_with("llvm.lggpu."))
+        Handled.insert(&I);
+    }
     SmallVector<Instruction *, 4> LateErase;
     for (Instruction &I : instructions(F)) {
       if (Handled.count(&I) || Deferred.count(&I))
