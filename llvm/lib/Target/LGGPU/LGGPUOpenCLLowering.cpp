@@ -842,6 +842,40 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     return Changed;
 }
 
+/// Byte size of the element type encoded in an async copy mangled name, e.g.
+/// ..copyPU3AS3Dv16_fPU3AS1KS_.. -> 64, ..copyPU3AS3cPU3AS1Kc.. -> 1.
+static unsigned lggpuAsyncCopyElementBytes(StringRef Name) {
+  // The first pointer is local for one direction and global for the other, so
+  // take whichever address space comes first and skip a const qualifier.
+  size_t Pos = Name.find("PU3AS");
+  if (Pos == StringRef::npos || Pos + 6 > Name.size())
+    return 0;
+  StringRef Rest = Name.substr(Pos + 6);
+  if (Rest.starts_with("K"))
+    Rest = Rest.drop_front();
+  unsigned Count = 1;
+  if (Rest.starts_with("Dv")) {
+    Rest = Rest.drop_front(2);
+    size_t Underscore = Rest.find('_');
+    if (Underscore == StringRef::npos ||
+        Rest.take_front(Underscore).getAsInteger(10, Count) || !Count)
+      return 0;
+    Rest = Rest.drop_front(Underscore + 1);
+  }
+  if (Rest.empty())
+    return 0;
+  unsigned Base = 0;
+  switch (Rest.front()) {
+  case 'c': case 'a': case 'h': Base = 1; break;
+  case 's': case 't': Base = 2; break;
+  case 'i': case 'j': case 'f': Base = 4; break;
+  case 'l': case 'm': case 'd': Base = 8; break;
+  default: return 0;
+  }
+  // OpenCL three-element vectors occupy four slots.
+  return Base * (Count == 3 ? 4u : Count);
+}
+
 class LGGPUOpenCLLowering : public FunctionPass {
 public:
   static char ID;
@@ -1480,6 +1514,7 @@ public:
       }
     }
     SmallVector<CallInst *, 8> Calls;
+    SmallVector<CallInst *, 4> AsyncCopies;
     SmallVector<CallInst *, 4> EraseCalls;
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))
@@ -1497,6 +1532,12 @@ public:
           Name == "_Z18work_group_barrierj" ||
           Name == "_Z18work_group_barrierj12memory_scope"))
         Calls.push_back(Call);
+      else if (Name.starts_with("_Z17wait_group_events"))
+        // The copy is synchronous, so waiting for it is a no-op.
+        EraseCalls.push_back(Call);
+      else if (Name.starts_with("_Z21async_work_group_copy") ||
+               Name.starts_with("_Z29async_work_group_strided_copy"))
+        AsyncCopies.push_back(Call);
       else if (Name == "_Z13get_global_idj" || Name == "_Z12get_local_idj" ||
           Name == "_Z12get_group_idj" || Name == "_Z12get_work_dimv" ||
           (NativeGeometry && (Name == "_Z15get_global_sizej" ||
@@ -1727,7 +1768,97 @@ public:
     }
     for (CallInst *Call : EraseCalls)
       Call->eraseFromParent();
-    return AddedGeometry || !Calls.empty();
+    // async_work_group_copy / async_work_group_strided_copy. The KCD submit is
+    // synchronous, so a lane-strided sequential copy implements "start the
+    // copy, hand back an event" exactly. libclc ships these as real functions
+    // and this backend has no call ABI, and inlining a copy loop into the
+    // kernel overruns the no-spill register budget (2026-10-31), so the copy
+    // is built here with one pointer pair and a 32-bit index live.
+    for (CallInst *Call : AsyncCopies) {
+      StringRef Name = Call->getCalledFunction()->getName();
+      bool Strided = Name.starts_with("_Z29async_work_group_strided_copy");
+      unsigned Bytes = lggpuAsyncCopyElementBytes(Name);
+      unsigned Expected = Strided ? 5 : 4;
+      if (!Bytes)
+        report_fatal_error(Twine("LGGPU OpenCL async copy element type is not "
+                                 "supported: ") + Name, false);
+      if (!LoadGeometry)
+        report_fatal_error("LGGPU OpenCL async copy needs loaded geometry", false);
+      // The event operand is dropped when the caller does not keep the handle
+      // (async_work_group_copy(.., 0)), so both arities are valid.
+      bool HasEvent = Call->arg_size() == Expected;
+      if (Call->arg_size() != Expected && Call->arg_size() != Expected - 1)
+        report_fatal_error(Twine("LGGPU OpenCL async copy arity is not "
+                                 "supported: ") + Name + " argc=" +
+                                 Twine(Call->arg_size()) + " want=" +
+                                 Twine(Expected), false);
+      Value *Dst = Call->getArgOperand(0);
+      Value *Src = Call->getArgOperand(1);
+      Value *N = Call->getArgOperand(2);
+      Value *Event = HasEvent ? Call->getArgOperand(Expected - 1) : nullptr;
+      if (!Dst->getType()->isPointerTy() || !Src->getType()->isPointerTy() ||
+          !N->getType()->isIntegerTy())
+        report_fatal_error(Twine("LGGPU OpenCL async copy operands are not "
+                                 "supported: ") + Name, false);
+
+      BasicBlock *Head = Call->getParent();
+      BasicBlock *Exit = Head->splitBasicBlock(Call, "async.copy.exit");
+      BasicBlock *Body = BasicBlock::Create(F.getContext(), "async.copy.body",
+                                            &F, Exit);
+      Head->getTerminator()->eraseFromParent();
+
+      IRBuilder<> B(Head);
+      auto Slot = [&](unsigned S) -> Value * {
+        Function *Read = Intrinsic::getOrInsertDeclaration(
+            F.getParent(), Intrinsic::lggpu_opencl_geometry);
+        return B.CreateCall(Read, B.getInt32(S));
+      };
+            // The loop must be uniform: this backend lowers no divergent control
+      // flow, so every lane walks the whole copy. The stores are idempotent
+      // (all lanes write the same bytes), which costs redundant traffic but
+      // keeps the control flow admissible.
+      Value *Count = B.CreateZExtOrTrunc(N, B.getInt32Ty());
+      Value *ByteStride = B.getInt32(Bytes);
+      if (Strided)
+        ByteStride = B.CreateMul(ByteStride, B.CreateZExtOrTrunc(
+            Call->getArgOperand(3), B.getInt32Ty()));
+      B.CreateBr(Body);
+
+      B.SetInsertPoint(Body);
+      PHINode *Index = B.CreatePHI(B.getInt32Ty(), 2);
+      Index->addIncoming(B.getInt32(0), Head);
+      Value *Offset = B.CreateMul(Index, ByteStride);
+      // Copy in 32-bit chunks when the element allows it: an unrolled byte copy
+      // of a float16 element is 64 load/store pairs and pushes the kernel over
+      // the no-spill register budget (2026-10-31).
+      unsigned ChunkBytes = (Bytes % 4 == 0) ? 4 : 1;
+      Type *ChunkType = B.getIntNTy(ChunkBytes * 8);
+      for (unsigned At0 = 0; At0 != Bytes; At0 += ChunkBytes) {
+        Value *At = B.CreateAdd(Offset, B.getInt32(At0));
+        Value *DstPtr = B.CreateGEP(B.getInt8Ty(), Dst, At);
+        Value *SrcPtr = B.CreateGEP(B.getInt8Ty(), Src, At);
+        B.CreateStore(B.CreateLoad(ChunkType, SrcPtr), DstPtr);
+      }
+      Value *Next = B.CreateAdd(Index, B.getInt32(1));
+      Index->addIncoming(Next, Body);
+      B.CreateCondBr(B.CreateICmpULT(Next, Count), Body, Exit);
+
+      // wait_group_events was already dropped (the copy is synchronous). Only
+      // an integer event can be replaced by a value; target("spirv.Event") has
+      // no null constant, so an unused handle is simply erased.
+      if (!Call->use_empty()) {
+        if (Call->getType()->isIntegerTy() && Event &&
+            Call->getType() == Event->getType())
+          Call->replaceAllUsesWith(Event);
+        else if (Call->getType()->isIntegerTy())
+          Call->replaceAllUsesWith(Constant::getNullValue(Call->getType()));
+        else
+          report_fatal_error(Twine("LGGPU OpenCL async copy event is used by "
+                                   "unsupported code: ") + Name, false);
+      }
+      Call->eraseFromParent();
+    }
+    return AddedGeometry || !Calls.empty() || !AsyncCopies.empty();
   }
 };
 } // namespace
