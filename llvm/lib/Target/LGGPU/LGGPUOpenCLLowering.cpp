@@ -989,9 +989,9 @@ public:
         uint64_t N = DL.getTypeAllocSize(GV->getValueType());
         if (N == 0)
           continue;
-        if (N > 256)
+        if (N > 4096)
           report_fatal_error(
-              "native OpenCL module constants larger than 256 bytes are not implemented",
+              "native OpenCL module constants larger than 4096 bytes are not implemented",
               false);
         auto *SlotTy = PointerType::get(F.getContext(), 3);
         Value *BaseAddr = B.CreateIntToPtr(
@@ -1001,17 +1001,28 @@ public:
           report_fatal_error("native OpenCL module constant has an unsupported initialiser",
                              false);
         N = Bytes.size();
-        if (N > 256)
+        // 64-bit stores instead of bytes: the initialisation is unrolled, so a
+        // byte loop costs one instruction per byte of the constant. The CTS
+        // alignment case needs constants well past the old 256-byte cap
+        // (2026-10-31).
+        if (N > 4096)
           report_fatal_error(
-              "native OpenCL module constants larger than 256 bytes are not implemented",
+              "native OpenCL module constants larger than 4096 bytes are not implemented",
               false);
-        // Unrolled byte stores: every work item writes the whole padded slot,
-        // so a single-item dispatch initialises the complete constant and the
-        // concurrent identical writes are benign.
-        for (uint64_t I = 0; I < alignTo(N, 32); ++I) {
-          uint8_t ByteValue = I < N ? Bytes[I] : 0;
+        // Every work item writes the whole padded slot, so a single-item
+        // dispatch initialises the complete constant and the concurrent
+        // identical writes are benign. Stores stay align-1: the slot is only
+        // guaranteed to be byte aligned.
+        Type *WordTy = B.getInt64Ty();
+        for (uint64_t I = 0; I < alignTo(N, 32); I += 8) {
+          uint64_t Word = 0;
+          for (unsigned Byte = 0; Byte != 8; ++Byte)
+            if (I + Byte < N)
+              Word |= uint64_t(Bytes[I + Byte]) << (8 * Byte);
           Value *Slot = B.CreateGEP(B.getInt8Ty(), BaseAddr, B.getInt64(I));
-          B.CreateStore(B.getInt8(ByteValue), Slot);
+          StoreInst *Store = B.CreateStore(
+              B.getInt64(Word), B.CreatePointerCast(Slot, WordTy->getPointerTo(3)));
+          Store->setAlignment(Align(1));
         }
         // Uses read the pool address directly.
         GV->replaceAllUsesWith(ConstantExpr::getIntToPtr(
