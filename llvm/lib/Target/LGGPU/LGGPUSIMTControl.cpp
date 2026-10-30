@@ -163,12 +163,12 @@ public:
                              false);
         if (auto *L = dyn_cast<LoadInst>(&I)) {
           if (L->isAtomic() || L->isVolatile() ||
-              DL.getTypeStoreSize(L->getType()) > 64)
+              DL.getTypeStoreSize(L->getType()) > 128)
             report_fatal_error("LGGPU SIMT load contract is not modeled",
                                false);
         } else if (auto *S = dyn_cast<StoreInst>(&I)) {
           if (S->isAtomic() || S->isVolatile() ||
-              DL.getTypeStoreSize(S->getValueOperand()->getType()) > 64)
+              DL.getTypeStoreSize(S->getValueOperand()->getType()) > 128)
             report_fatal_error("LGGPU SIMT store contract is not modeled",
                                false);
         } else if (auto *Atomic = dyn_cast<AtomicRMWInst>(&I)) {
