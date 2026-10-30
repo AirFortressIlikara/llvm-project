@@ -1818,30 +1818,51 @@ public:
       // (all lanes write the same bytes), which costs redundant traffic but
       // keeps the control flow admissible.
       Value *Count = B.CreateZExtOrTrunc(N, B.getInt32Ty());
-      Value *ByteStride = B.getInt32(Bytes);
-      if (Strided)
-        ByteStride = B.CreateMul(ByteStride, B.CreateZExtOrTrunc(
-            Call->getArgOperand(3), B.getInt32Ty()));
-      B.CreateBr(Body);
-
-      B.SetInsertPoint(Body);
-      PHINode *Index = B.CreatePHI(B.getInt32Ty(), 2);
-      Index->addIncoming(B.getInt32(0), Head);
-      Value *Offset = B.CreateMul(Index, ByteStride);
-      // Copy in 32-bit chunks when the element allows it: an unrolled byte copy
-      // of a float16 element is 64 load/store pairs and pushes the kernel over
-      // the no-spill register budget (2026-10-31).
-      unsigned ChunkBytes = (Bytes % 4 == 0) ? 4 : 1;
-      Type *ChunkType = B.getIntNTy(ChunkBytes * 8);
-      for (unsigned At0 = 0; At0 != Bytes; At0 += ChunkBytes) {
-        Value *At = B.CreateAdd(Offset, B.getInt32(At0));
-        Value *DstPtr = B.CreateGEP(B.getInt8Ty(), Dst, At);
-        Value *SrcPtr = B.CreateGEP(B.getInt8Ty(), Src, At);
+      if (Strided) {
+        // One element per step; the stride applies between elements.
+        Value *ByteStride = B.CreateMul(
+            B.getInt32(Bytes),
+            B.CreateZExtOrTrunc(Call->getArgOperand(3), B.getInt32Ty()));
+        B.CreateBr(Body);
+        B.SetInsertPoint(Body);
+        PHINode *Index = B.CreatePHI(B.getInt32Ty(), 2);
+        Index->addIncoming(B.getInt32(0), Head);
+        Value *Offset = B.CreateMul(Index, ByteStride);
+        for (unsigned At0 = 0; At0 != Bytes; At0 += 4) {
+          Value *At = B.CreateAdd(Offset, B.getInt32(At0));
+          Value *DstPtr = B.CreateGEP(B.getInt8Ty(), Dst, At);
+          Value *SrcPtr = B.CreateGEP(B.getInt8Ty(), Src, At);
+          B.CreateStore(B.CreateLoad(B.getInt32Ty(), SrcPtr), DstPtr);
+        }
+        Value *Next = B.CreateAdd(Index, B.getInt32(1));
+        Index->addIncoming(Next, Body);
+        B.CreateCondBr(B.CreateICmpULT(Next, Count), Body, Exit);
+      } else {
+        // Contiguous: walk the buffer with pointer induction variables and the
+        // widest step the element allows. Recomputing the address from a base
+        // plus a scaled index costs a multiply and two GEPs per byte and made
+        // every dispatch about nine times slower (2026-10-31).
+        unsigned Chunk = (Bytes % 4 == 0) ? 4 : 1;
+        Type *ChunkType = B.getIntNTy(Chunk * 8);
+        if (Chunk > 1)
+          Count = B.CreateUDiv(
+              B.CreateMul(Count, B.getInt32(Bytes)), B.getInt32(Chunk));
+        B.CreateBr(Body);
+        B.SetInsertPoint(Body);
+        PHINode *Index = B.CreatePHI(B.getInt32Ty(), 2);
+        PHINode *SrcPtr = B.CreatePHI(Src->getType(), 2);
+        PHINode *DstPtr = B.CreatePHI(Dst->getType(), 2);
+        Index->addIncoming(B.getInt32(0), Head);
+        SrcPtr->addIncoming(Src, Head);
+        DstPtr->addIncoming(Dst, Head);
         B.CreateStore(B.CreateLoad(ChunkType, SrcPtr), DstPtr);
+        Value *Step = B.getInt32(Chunk);
+        SrcPtr->addIncoming(B.CreateGEP(B.getInt8Ty(), SrcPtr, Step), Body);
+        DstPtr->addIncoming(B.CreateGEP(B.getInt8Ty(), DstPtr, Step), Body);
+        Value *Next = B.CreateAdd(Index, B.getInt32(1));
+        Index->addIncoming(Next, Body);
+        B.CreateCondBr(B.CreateICmpULT(Next, Count), Body, Exit);
       }
-      Value *Next = B.CreateAdd(Index, B.getInt32(1));
-      Index->addIncoming(Next, Body);
-      B.CreateCondBr(B.CreateICmpULT(Next, Count), Body, Exit);
 
       // wait_group_events was already dropped (the copy is synchronous). Only
       // an integer event can be replaced by a value; target("spirv.Event") has
@@ -1856,7 +1877,16 @@ public:
           report_fatal_error(Twine("LGGPU OpenCL async copy event is used by "
                                    "unsupported code: ") + Name, false);
       }
+      // llvm-extract pulled libclc's definition in because the call existed at
+      // extract time. Once the call is gone that definition is dead, but ilc's
+      // codegen pipeline does not run GlobalDCE, so its own get_local_size /
+      // get_local_id calls would reach ISel from a function without the kernel
+      // attributes and abort in LowerCall. Drop the body instead of deleting
+      // the function (the pass manager is iterating the module).
+      Function *Callee = Call->getCalledFunction();
       Call->eraseFromParent();
+      if (Callee && Callee->use_empty() && !Callee->isDeclaration())
+        Callee->deleteBody();
     }
     return AddedGeometry || !Calls.empty() || !AsyncCopies.empty();
   }
