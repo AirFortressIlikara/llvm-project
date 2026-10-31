@@ -95,6 +95,10 @@ private:
 
   /// 64-bit shifts: a pair-valued operation with a 32-bit shift count.
   void selectI64Shift(SDNode *N);
+
+  /// 64-bit integer to f32: split the magnitude into two 32-bit words and
+  /// rebuild it from the only conversion rows this hardware has.
+  void selectI64ToF32(SDNode *N);
 };
 
 class LGGPUDAGToDAGISelLegacy : public SelectionDAGISelLegacy {
@@ -764,6 +768,45 @@ void LGGPUDAGToDAGISel::selectI64Shift(SDNode *N) {
       CurDAG->getTargetConstant(0, DL, MVT::i32)};
   SDNode *Res = CurDAG->getMachineNode(Opcode, DL, MVT::i64, Ops);
   ReplaceNode(N, Res);
+}
+
+void LGGPUDAGToDAGISel::selectI64ToF32(SDNode *N) {
+  // The hardware converts 32-bit integers only. Both words of the pair are
+  // exact 32-bit values, so the conversion is rebuilt as hi * 2^32 + lo: the
+  // high word carries the scale, the low word the remaining bits. Below 2^32
+  // the high product is zero and the sum is the exactly rounded result; above
+  // that the two roundings can differ from one correct rounding by one ulp.
+  // A signed conversion arrives here as this unsigned form with its sign moved
+  // into the f32 sign bit by the OpenCL lowering pass, which owns the i64
+  // magnitude sequence.
+  SDLoc DL(N);
+  assert(N->getOpcode() == ISD::UINT_TO_FP &&
+         "a signed 64-bit to f32 conversion must be lowered to the unsigned one");
+  SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+  SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+  SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+  SDValue LowWord =
+      CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, N->getOperand(0));
+  SDValue HighWord =
+      CurDAG->getTargetExtractSubreg(sub1, DL, MVT::i32, N->getOperand(0));
+  SDValue LowPart = SDValue(
+      CurDAG->getMachineNode(LGGPU::V_FCVT_F32_U32, DL, MVT::f32,
+                             {Pred, LowWord, Mod2, Clmp1}), 0);
+  SDValue HighPart = SDValue(
+      CurDAG->getMachineNode(LGGPU::V_FCVT_F32_U32, DL, MVT::f32,
+                             {Pred, HighWord, Mod2, Clmp1}), 0);
+  // 2^32 is exact in f32 (0x4f800000); the move row takes the literal as i32.
+  SDValue Scale = SDValue(
+      CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                             {Pred, CurDAG->getTargetConstant(0x4f800000u, DL,
+                                                              MVT::i32)}), 0);
+  SDValue Scaled = SDValue(
+      CurDAG->getMachineNode(LGGPU::V_MUL_F32, DL, MVT::f32,
+                             {Pred, HighPart, Scale, Mod2, Clmp1}), 0);
+  SDValue Sum = SDValue(
+      CurDAG->getMachineNode(LGGPU::V_ADD_F32, DL, MVT::f32,
+                             {Pred, Scaled, LowPart, Mod2, Clmp1}), 0);
+  ReplaceNode(N, Sum.getNode());
 }
 
 // Rebuild an f64 pair with a new high half.  The sign-bit operations below
@@ -2312,16 +2355,31 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       }
     }
     if (N->getOpcode() == ISD::ZERO_EXTEND && Source.getValueType() == MVT::i1) {
-      if (N->getValueType(0) == MVT::i32) {
+      // A 0/1 boolean is one i32 select against the compare mask.  An i64
+      // result is that same word with a zero high half: the value comes from a
+      // pointer or 64-bit compare, whose mask is already a lane mask.
+      if (N->getValueType(0) == MVT::i32 || N->getValueType(0) == MVT::i64) {
         SDLoc DL(N);
         if (SDValue Mask = booleanMask(Source, DL)) {
           SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
           SDValue Zero = CurDAG->getTargetConstant(0, DL, MVT::i32);
           SDValue One(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL,
               MVT::i32, CurDAG->getTargetConstant(1, DL, MVT::i32)), 0);
-          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SELECT_B32, DL,
+          SDValue Word(CurDAG->getMachineNode(LGGPU::V_SELECT_B32, DL,
               MVT::i32, {Gate, One, CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
-                         Mask, Zero, Zero}));
+                         Mask, Zero, Zero}), 0);
+          if (N->getValueType(0) == MVT::i32) {
+            ReplaceNode(N, Word.getNode());
+            return;
+          }
+          SDValue High(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL,
+              MVT::i32, {Gate, Zero}), 0);
+          SDValue PairOps[] = {
+              CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+              Word, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+              High, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+          ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                               MVT::i64, PairOps));
           return;
         }
       }
@@ -4244,6 +4302,12 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                       N->getOpcode() == ISD::UINT_TO_FP;
     EVT DstVT = N->getValueType(0);
     EVT SrcVT = N->getOperand(0).getValueType();
+    // An i64 source has no conversion row of its own; the split sequence below
+    // rebuilds it from two i32 rows and keeps its sign in the f32 sign bit.
+    if (ToFP && SrcVT == MVT::i64 && DstVT == MVT::f32) {
+      selectI64ToF32(N);
+      return;
+    }
     // Both supported pairs use i32 integers: i32 <-> f32 and i32 <-> f64.
     // Out-of-range fptosi is poison in IR, so hardware saturation is not
     // part of this conversion contract.

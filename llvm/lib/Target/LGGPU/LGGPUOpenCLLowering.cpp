@@ -452,7 +452,9 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         for (Value *L : A) {
           unsigned Op = CI->getOpcode();
           Value *V = nullptr;
-          if (L->getType()->isIntegerTy(64) && DstLane->isFloatingPointTy())
+          if (L->getType()->isIntegerTy(64) && DstLane->isFloatingPointTy() &&
+              !(DstLane->isFloatTy() &&
+                (Op == Instruction::SIToFP || Op == Instruction::UIToFP)))
             report_fatal_error(
                 "native OpenCL 64-bit integer <-> float conversion is not implemented",
                 false);
@@ -1422,20 +1424,6 @@ public:
       CI->replaceAllUsesWith(B.CreateTrunc(Wide, B.getInt16Ty()));
       CI->eraseFromParent();
     }
-    // The selector has conversion rows only between 32-bit integers/floats;
-    // 64-bit <-> float has no sequence here, so refuse it by name instead of
-    // letting SelectionDAG abort on the node.
-    for (Instruction &I : instructions(F)) {
-      auto *CI = dyn_cast<CastInst>(&I);
-      if (!CI)
-        continue;
-      bool ToFP = isa<SIToFPInst>(CI) || isa<UIToFPInst>(CI);
-      Type *IntTy = ToFP ? CI->getOperand(0)->getType() : CI->getType();
-      Type *FpTy = ToFP ? CI->getType() : CI->getOperand(0)->getType();
-      if (IntTy->isIntegerTy(64) && FpTy->isFloatingPointTy())
-        report_fatal_error("native OpenCL 64-bit integer <-> float conversion is not implemented",
-                           false);
-    }
     // Float <-> i16 conversions: the backend models them only at register
     // width, so convert through i32 (the i16 step is a cast the model allows).
     for (Instruction &I : make_early_inc_range(instructions(F))) {
@@ -1495,6 +1483,47 @@ public:
     // vector kernel even when it is only moving bytes.
     lggpuScalarizeVectorValues(F, F.getParent()->getDataLayout(),
                                KernelArgumentBase);
+    // Vector casts are expanded into scalar ones just above, so the signed
+    // 64-bit split runs after scalarisation to see every i64 -> f32 cast.
+    // i64 -> f32 has no conversion row of its own: the selector rebuilds the
+    // unsigned form (hi * 2^32 + lo) out of the two 32-bit rows. The signed
+    // form is split here, because |x| needs an i64 negation the selector has
+    // no rule for: (x ^ (x >>a 63)) - (x >>a 63) is |x| and the sign moves
+    // into the f32 sign bit.
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      auto *CI = dyn_cast<SIToFPInst>(&I);
+      if (!CI || !CI->getOperand(0)->getType()->isIntegerTy(64) ||
+          !CI->getType()->isFloatTy())
+        continue;
+      IRBuilder<> B(CI);
+      Value *Source = CI->getOperand(0);
+      Value *Mask = B.CreateAShr(Source, 63);
+      Value *Magnitude = B.CreateSub(B.CreateXor(Source, Mask), Mask);
+      Value *MagnitudeF = B.CreateUIToFP(Magnitude, B.getFloatTy());
+      Value *SignBit = B.CreateAnd(B.CreateTrunc(Mask, B.getInt32Ty()),
+                                   B.getInt32(0x80000000u));
+      Value *Bits =
+          B.CreateOr(B.CreateBitCast(MagnitudeF, B.getInt32Ty()), SignBit);
+      CI->replaceAllUsesWith(B.CreateBitCast(Bits, B.getFloatTy()));
+      CI->eraseFromParent();
+    }
+    // The selector has conversion rows only between 32-bit integers/floats.
+    // i64 -> f32 is the one 64-bit pair it can build out of those rows, so it
+    // stays allowed; the rest are refused by name instead of letting
+    // SelectionDAG abort on a node it cannot select.
+    for (Instruction &I : instructions(F)) {
+      auto *CI = dyn_cast<CastInst>(&I);
+      if (!CI)
+        continue;
+      bool ToFP = isa<SIToFPInst>(CI) || isa<UIToFPInst>(CI);
+      Type *IntTy = ToFP ? CI->getOperand(0)->getType() : CI->getType();
+      Type *FpTy = ToFP ? CI->getType() : CI->getOperand(0)->getType();
+      if (ToFP && IntTy->isIntegerTy(64) && FpTy->isFloatTy())
+        continue;
+      if (IntTy->isIntegerTy(64) && FpTy->isFloatingPointTy())
+        report_fatal_error("native OpenCL 64-bit integer <-> float conversion is not implemented",
+                           false);
+    }
 
     // The catalogue has no half arithmetic rows (only conversions and
     // compares), so emulate f16 arithmetic through f32: extend, operate,
