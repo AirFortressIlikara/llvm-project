@@ -166,6 +166,43 @@ static bool flattenConstantBytes(Constant *C, SmallVectorImpl<uint8_t> &Bytes,
 }
 
 namespace {
+// The catalogue's conversion rows only connect 32-bit integers and floats, so
+// f32 -> i64 has no row of its own and needs none: an f32 value is exactly
+// M * 2^(E-150) with the implicit 24-bit significand M, so the integer is
+// assembled from the value's own fields with integer shifts only. That is
+// exact (no rounding) for every value whose integer part fits in 64 bits, and
+// the two clamps keep each count below the 64-bit width where a larger count is
+// poison; a shift by 63 already clears the 24-bit significand. Out-of-range and
+// non-finite inputs stay undefined exactly as OpenCL leaves them.
+static Value *lggpuF32ToI64(IRBuilder<> &B, Value *Source, bool Signed) {
+  Type *I32 = B.getInt32Ty();
+  Type *I64 = B.getInt64Ty();
+  Value *Bits = B.CreateBitCast(Source, I32);
+  Value *Exponent = B.CreateAnd(B.CreateLShr(Bits, 23), B.getInt32(0xff));
+  Value *Significand = B.CreateOr(B.CreateAnd(Bits, B.getInt32(0x7fffff)),
+                                  B.getInt32(0x800000));
+  Value *Zero = B.getInt32(0);
+  Value *Limit = B.getInt32(63);
+  Value *Shift = B.CreateSub(Exponent, B.getInt32(150));
+  Value *Negated = B.CreateSub(Zero, Shift);
+  auto clamp = [&](Value *Count) {
+    return B.CreateSelect(B.CreateICmpSGT(Count, Zero),
+                          B.CreateSelect(B.CreateICmpSLT(Count, Limit), Count,
+                                         Limit),
+                          Zero);
+  };
+  Value *Left = clamp(Shift);
+  Value *Right = clamp(Negated);
+  Value *Magnitude = B.CreateLShr(
+      B.CreateShl(B.CreateZExt(Significand, I64), B.CreateZExt(Left, I64)),
+      B.CreateZExt(Right, I64));
+  if (Signed) {
+    Value *Sign = B.CreateSExt(B.CreateICmpSLT(Bits, Zero), I64);
+    Magnitude = B.CreateSub(B.CreateXor(Magnitude, Sign), Sign);
+  }
+  return Magnitude;
+}
+
 static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
                                       uint64_t ArgBase) {
     // 32-bit-lane vectors are left alone unless the kernel actually does lane
@@ -458,6 +495,11 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
             report_fatal_error(
                 "native OpenCL 64-bit integer <-> float conversion is not implemented",
                 false);
+          if (DstLane->isIntegerTy(64) && L->getType()->isFloatTy()) {
+            V = lggpuF32ToI64(B, L, Op == Instruction::FPToSI);
+            Result.push_back(V);
+            continue;
+          }
           if (DstLane->isIntegerTy(64) && L->getType()->isFloatingPointTy())
             report_fatal_error(
                 "native OpenCL 64-bit integer <-> float conversion is not implemented",
@@ -1531,7 +1573,7 @@ public:
     // i64 -> f32 is the one 64-bit pair it can build out of those rows, so it
     // stays allowed; the rest are refused by name instead of letting
     // SelectionDAG abort on a node it cannot select.
-    for (Instruction &I : instructions(F)) {
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
       auto *CI = dyn_cast<CastInst>(&I);
       if (!CI)
         continue;
@@ -1540,6 +1582,16 @@ public:
       Type *FpTy = ToFP ? CI->getType() : CI->getOperand(0)->getType();
       if (ToFP && IntTy->isIntegerTy(64) && FpTy->isFloatTy())
         continue;
+      if (!ToFP && IntTy->isIntegerTy(64) && FpTy->isFloatTy()) {
+        // float -> i64 rebuilds the integer from the value's own fields; see
+        // lggpuF32ToI64. Both the signed and unsigned forms are exact.
+        IRBuilder<> B(CI);
+        Value *Expanded =
+            lggpuF32ToI64(B, CI->getOperand(0), isa<FPToSIInst>(CI));
+        CI->replaceAllUsesWith(Expanded);
+        CI->eraseFromParent();
+        continue;
+      }
       if (IntTy->isIntegerTy(64) && FpTy->isFloatingPointTy())
         report_fatal_error("native OpenCL 64-bit integer <-> float conversion is not implemented",
                            false);
