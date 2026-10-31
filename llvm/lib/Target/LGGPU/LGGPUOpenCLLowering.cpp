@@ -17,6 +17,7 @@
 // separate steps.
 
 #include "LGGPU.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/IRBuilder.h"
@@ -30,6 +31,7 @@
 #include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 
 using namespace llvm;
 
@@ -1657,6 +1659,98 @@ public:
     }
     SmallVector<CallInst *, 8> Calls;
     SmallVector<CallInst *, 4> AsyncCopies;
+    // The optimizer specializes libclc's async copy definitions: the constant
+    // element count and the zero event are folded into the body, which then
+    // takes only the two pointers. A specialized body is already the copy loop
+    // in plain IR, so inline it before the call scan sees it -- the call has no
+    // arity the lowering could use, and this backend has no general call ABI.
+    SmallVector<CallInst *, 4> SpecializedCopies;
+    for (Instruction &I : instructions(F)) {
+      auto *Call = dyn_cast<CallInst>(&I);
+      if (!Call || !Call->getCalledFunction())
+        continue;
+      StringRef Name = Call->getCalledFunction()->getName();
+      bool Strided = Name.starts_with("_Z29async_work_group_strided_copy");
+      if (!Strided && !Name.starts_with("_Z21async_work_group_copy"))
+        continue;
+      unsigned Expected = Strided ? 5 : 4;
+      if (Call->arg_size() >= Expected - 1 ||
+          Call->getCalledFunction()->isDeclaration())
+        continue;
+      SpecializedCopies.push_back(Call);
+    }
+    bool InlinedCopy = false;
+    SmallPtrSet<Function *, 4> SpecializedCallees;
+    for (CallInst *Call : SpecializedCopies) {
+      if (!Call->getParent())
+        continue;
+      SpecializedCallees.insert(Call->getCalledFunction());
+      InlineFunctionInfo IFI;
+      if (!InlineFunction(*Call, IFI).isSuccess())
+        report_fatal_error("LGGPU OpenCL async copy specialization could not be "
+                           "inlined", false);
+      InlinedCopy = true;
+    }
+    // The specialized definition is dead once every call site is inlined; this
+    // backend compiles every function in the module, and the leftover body
+    // would reach the call lowering it cannot implement.
+    for (Function *Callee : SpecializedCallees)
+      if (Callee->getParent() && Callee->use_empty() &&
+          !Callee->isDeclaration() &&
+          Callee->getCallingConv() != CallingConv::SPIR_KERNEL)
+        Callee->eraseFromParent();
+
+    // Event handles carry no meaning on this path: every copy is synchronous
+    // and wait_group_events is a no-op, so no event value survives. Drop them
+    // before the state machine starts threading them through selects -- an
+    // opaque target type has no row in the DAG builder and the select would
+    // reach SelectionDAGBuilder::visitSelect as an unsupported value type.
+    auto IsEventType = [](Type *T) {
+      if (auto *TET = dyn_cast<TargetExtType>(T))
+        return TET->getName() == "spirv.Event";
+      return false;
+    };
+    bool DroppedCopy = false;
+    SmallVector<CallInst *, 4> Waits;
+    for (Instruction &I : instructions(F)) {
+      auto *Call = dyn_cast<CallInst>(&I);
+      if (Call && Call->getCalledFunction() &&
+          Call->getCalledFunction()->getName().starts_with(
+              "_Z17wait_group_events"))
+        Waits.push_back(Call);
+    }
+    for (CallInst *Call : Waits) {
+      Call->eraseFromParent();
+      DroppedCopy = true;
+    }
+    for (bool Erased = true; Erased;) {
+      Erased = false;
+      SmallVector<Instruction *, 4> Events;
+      for (Instruction &I : instructions(F))
+        if (IsEventType(I.getType()) ||
+            (isa<StoreInst>(I) && IsEventType(
+                 cast<StoreInst>(I).getValueOperand()->getType())))
+          Events.push_back(&I);
+      for (Instruction *I : Events) {
+        if (!I->use_empty())
+          I->replaceAllUsesWith(PoisonValue::get(I->getType()));
+        I->eraseFromParent();
+        Erased = DroppedCopy = true;
+      }
+      // The frame slot that held the handle is dead once the store is gone.
+      SmallVector<Instruction *, 4> Slots;
+      for (Instruction &I : instructions(F))
+        if (auto *AI = dyn_cast<AllocaInst>(&I))
+          if (IsEventType(AI->getAllocatedType()))
+            Slots.push_back(AI);
+      for (Instruction *I : Slots) {
+        if (!I->use_empty())
+          continue;
+        I->eraseFromParent();
+        Erased = DroppedCopy = true;
+      }
+    }
+
     SmallVector<CallInst *, 4> EraseCalls;
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))
@@ -1961,19 +2055,27 @@ public:
       // keeps the control flow admissible.
       Value *Count = B.CreateZExtOrTrunc(N, B.getInt32Ty());
       if (Strided) {
-        // One element per step; the stride applies between elements.
+        // OpenCL 1.2 s6.12.10.2: the stride is the number of elements between
+        // consecutive elements in *global* memory; the local side is packed.
+        // Applying it to both sides silently doubles every second index, which
+        // the probe caught as "odd elements stay zero" (2026-10-31).
         Value *ByteStride = B.CreateMul(
             B.getInt32(Bytes),
             B.CreateZExtOrTrunc(Call->getArgOperand(3), B.getInt32Ty()));
+        bool StridedSource = Src->getType()->getPointerAddressSpace() == 1;
         B.CreateBr(Body);
         B.SetInsertPoint(Body);
         PHINode *Index = B.CreatePHI(B.getInt32Ty(), 2);
         Index->addIncoming(B.getInt32(0), Head);
-        Value *Offset = B.CreateMul(Index, ByteStride);
+        Value *Packed = B.CreateMul(Index, B.getInt32(Bytes));
+        Value *Strided = B.CreateMul(Index, ByteStride);
         for (unsigned At0 = 0; At0 != Bytes; At0 += 4) {
-          Value *At = B.CreateAdd(Offset, B.getInt32(At0));
-          Value *DstPtr = B.CreateGEP(B.getInt8Ty(), Dst, At);
-          Value *SrcPtr = B.CreateGEP(B.getInt8Ty(), Src, At);
+          Value *SrcAt = B.CreateAdd(StridedSource ? Strided : Packed,
+                                    B.getInt32(At0));
+          Value *DstAt = B.CreateAdd(StridedSource ? Packed : Strided,
+                                    B.getInt32(At0));
+          Value *DstPtr = B.CreateGEP(B.getInt8Ty(), Dst, DstAt);
+          Value *SrcPtr = B.CreateGEP(B.getInt8Ty(), Src, SrcAt);
           B.CreateStore(B.CreateLoad(B.getInt32Ty(), SrcPtr), DstPtr);
         }
         Value *Next = B.CreateAdd(Index, B.getInt32(1));
@@ -2030,7 +2132,8 @@ public:
       if (Callee && Callee->use_empty() && !Callee->isDeclaration())
         Callee->deleteBody();
     }
-    return AddedGeometry || !Calls.empty() || !AsyncCopies.empty();
+    return InlinedCopy || DroppedCopy || AddedGeometry || !Calls.empty() ||
+           !AsyncCopies.empty();
   }
 };
 } // namespace
