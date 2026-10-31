@@ -1751,6 +1751,78 @@ public:
       }
     }
 
+    // A narrow vector that only ever moves from a load straight into a store is
+    // a byte/word copy wearing a vector type: libclc's async copy loop becomes
+    // exactly that when the driver specializes it for a constant element count
+    // (2026-11-01, "narrow vector values are not implemented"). Split such a
+    // copy into one scalar load and store per lane so the value never becomes a
+    // vector. Any other narrow vector still fails closed below.
+    {
+      SmallVector<LoadInst *, 4> Split;
+      for (Instruction &I : instructions(F)) {
+        auto *Load = dyn_cast<LoadInst>(&I);
+        if (!Load || !Load->isSimple() || !narrowVector(Load->getType()))
+          continue;
+        Type *Ty = Load->getType();
+        FixedVectorType *Vec = dyn_cast<FixedVectorType>(Ty);
+        if (!Vec)
+          continue;
+        unsigned Lanes = Vec->getNumElements();
+        auto *Elt = dyn_cast<IntegerType>(Vec->getElementType());
+        if (!Elt)
+          continue;
+        unsigned Bits = Elt->getBitWidth();
+        if (Bits % 8 || Lanes * Bits > 64)
+          continue;
+        SmallVector<StoreInst *, 4> Stores;
+        bool AllCopies = true;
+        for (User *U : Load->users()) {
+          auto *Store = dyn_cast<StoreInst>(U);
+          if (!Store || !Store->isSimple() || Store->getValueOperand() != Load ||
+              Store->getValueOperand()->getType() != Ty) {
+            AllCopies = false;
+            break;
+          }
+          Stores.push_back(Store);
+        }
+        if (!AllCopies || Stores.empty())
+          continue;
+        Split.push_back(Load);
+      }
+      for (LoadInst *Load : Split) {
+        auto *Vec = cast<FixedVectorType>(Load->getType());
+        unsigned Lanes = Vec->getNumElements();
+        unsigned Bits = cast<IntegerType>(Vec->getElementType())->getBitWidth();
+        unsigned LaneBytes = Bits / 8;
+        // One lane-sized load per element: a wide load plus a shift would need
+        // i16/i32 shift rows in the SIMT lowering, and the i16 shift has no
+        // model there ("phase 2 does not model this i16 operation: lshr").
+        IRBuilder<> B(Load);
+        Type *LaneType = B.getIntNTy(Bits);
+        Value *Src = Load->getPointerOperand();
+        SmallVector<Value *, 8> LaneValues;
+        for (unsigned Lane = 0; Lane != Lanes; ++Lane)
+          LaneValues.push_back(B.CreateAlignedLoad(
+              LaneType, B.CreateGEP(B.getInt8Ty(), Src,
+                                    B.getInt64(Lane * LaneBytes)),
+              Align(1)));
+        SmallVector<StoreInst *, 4> Stores;
+        for (User *U : Load->users())
+          Stores.push_back(cast<StoreInst>(U));
+        for (StoreInst *Store : Stores) {
+          IRBuilder<> SB(Store);
+          Value *Dst = Store->getPointerOperand();
+          for (unsigned Lane = 0; Lane != Lanes; ++Lane)
+            SB.CreateAlignedStore(
+                LaneValues[Lane],
+                SB.CreateGEP(SB.getInt8Ty(), Dst, SB.getInt64(Lane * LaneBytes)),
+                Align(1));
+          Store->eraseFromParent();
+        }
+        Load->eraseFromParent();
+      }
+    }
+
     SmallVector<CallInst *, 4> EraseCalls;
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))
