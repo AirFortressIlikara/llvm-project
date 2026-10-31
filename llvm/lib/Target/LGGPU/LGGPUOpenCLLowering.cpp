@@ -2086,7 +2086,14 @@ public:
         // widest step the element allows. Recomputing the address from a base
         // plus a scaled index costs a multiply and two GEPs per byte and made
         // every dispatch about nine times slower (2026-10-31).
-        unsigned Chunk = (Bytes % 4 == 0) ? 4 : 1;
+        // Two-byte elements (char2/uchar2/short/ushort/half) must not fall
+        // back to one-byte steps: Count is the element count, so a one-byte
+        // chunk copies only half of every element and the tail stays zero.
+        // CTS basic/async_copy_local_to_global caught exactly that on char2,
+        // uchar2, short and ushort (2026-11-01); byte-sized elements keep the
+        // one-byte step and vec3 types are four slots wide, so they were
+        // already correct.
+        unsigned Chunk = (Bytes % 4 == 0) ? 4 : (Bytes % 2 == 0 ? 2 : 1);
         Type *ChunkType = B.getIntNTy(Chunk * 8);
         if (Chunk > 1)
           Count = B.CreateUDiv(
