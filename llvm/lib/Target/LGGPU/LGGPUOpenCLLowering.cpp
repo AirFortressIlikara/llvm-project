@@ -1163,9 +1163,20 @@ public:
       SmallVector<uint64_t, 16> Offsets;
       uint64_t Offset = 0;
       for (const Argument &Arg : F.args()) {
-        Offset = alignTo(Offset, Layout.getABITypeAlign(Arg.getType()));
+        Align Alignment = Layout.getABITypeAlign(Arg.getType());
+        uint64_t Size = Layout.getTypeAllocSize(Arg.getType()).getFixedValue();
+        if (Arg.hasByValAttr()) {
+          // A by-value struct is copied inline: its own size, not the pointer,
+          // is what the record holds. The launcher aligns such a record to its
+          // (power-of-two) size, so both sides agree without a second table.
+          Size = Layout.getTypeAllocSize(
+                     Arg.getAttribute(Attribute::ByVal).getValueAsType())
+                     .getFixedValue();
+          Alignment = Align(Size);
+        }
+        Offset = alignTo(Offset, Alignment);
         Offsets.push_back(Offset);
-        Offset += Layout.getTypeAllocSize(Arg.getType()).getFixedValue();
+        Offset += Size;
       }
       for (unsigned i = 0; i < F.arg_size(); ++i) {
         Argument *Arg = F.getArg(i);
@@ -1178,6 +1189,15 @@ public:
               Ty->isVectorTy()))
           continue; // the selector reports a used unsupported type by name
         uint64_t Byte = Offsets[i];
+        if (Arg->hasByValAttr()) {
+          // The struct's bytes are the argument: point the parameter at them
+          // and let the existing loads read the fields in place.
+          IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
+          Value *Address = ConstantInt::get(Type::getInt64Ty(F.getContext()),
+                                            KernelArgumentBase + Byte);
+          Arg->replaceAllUsesWith(B.CreateIntToPtr(Address, Ty));
+          continue;
+        }
         // The record aligns every argument to its ABI alignment; wide vector
         // loads additionally require align 16 in this backend.
         Align LoadAlign = Layout.getABITypeAlign(Ty);
