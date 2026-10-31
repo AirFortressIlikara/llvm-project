@@ -1082,6 +1082,17 @@ SDValue LGGPUDAGToDAGISel::booleanMask(SDValue V, const SDLoc &DL) {
   if (V.getOpcode() == ISD::FREEZE)
     return booleanMask(V.getOperand(0), DL);
   if (V.getOpcode() == ISD::TRUNCATE &&
+      V.getOperand(0).getValueType() == MVT::i16) {
+    // trunc i16 to i1 asks whether the half word is non-zero. An i16 select
+    // reaches here because the type legalizer promotes i1 select results to
+    // i16 (the narrowest legal integer above i1), and the branch that consumes
+    // the promoted value still needs a predicate.
+    SDValue Src = V.getOperand(0);
+    SDValue Zero16 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+    return SDValue(CurDAG->getMachineNode(LGGPU::V_CMP_LG_I16, DL, MVT::i32,
+        {Gate, Src, Zero16, Zero, Zero}), 0);
+  }
+  if (V.getOpcode() == ISD::TRUNCATE &&
       V.getOperand(0).getValueType() == MVT::i32) {
     // trunc i32 to i1 tests each lane's low bit. It is not a scalar mask
     // already: interpreting the numeric word as one would mix up lanes.
@@ -5617,7 +5628,8 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     // i16 selects share the 32-bit row: the value lives in the low half and
     // the comparison has its own half-word rows (cmpOpcodeForI16CC). The
     // SIMT branch lowering produces these for divergent i16 values.
-    if (VT != MVT::i32 && VT != MVT::f32 && VT != MVT::i64 && VT != MVT::i16)
+    if (VT != MVT::i32 && VT != MVT::f32 && VT != MVT::i64 && VT != MVT::i16 &&
+        VT != MVT::i1)
       break;
     const bool IsFP = LHS.getValueType() == MVT::f32;
     const bool IsI16 = LHS.getValueType() == MVT::i16;
@@ -5733,6 +5745,25 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     } else {
       SDValue Ops[] = {Gate, LHS, RHS, Mod2, Clmp1};
       Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, Ops), 0);
+    }
+    if (VT == MVT::i1) {
+      // A predicate-valued select has no instruction of its own: the only
+      // select row takes 32-bit register arms. Both arms and the result are
+      // lane masks here (that is what an i1 value is in this backend), so run
+      // the same row in the mask domain and move the word into PRED, exactly
+      // like the generic i1 path does for any other predicate node. DAG
+      // combine builds these while folding "and" of two predicates, which is
+      // what CTS atomic_cmpxchg's retry loop reaches.
+      SDValue T = booleanMask(TrueV, DL);
+      SDValue F = booleanMask(FalseV, DL);
+      if (!T || !F)
+        break;
+      SDValue Sel = SDValue(CurDAG->getMachineNode(
+          LGGPU::V_SELECT_B32, DL, MVT::i32, {Gate, T, F, Mask, Mod2, Clmp1}), 0);
+      ReplaceNode(N, CurDAG->getMachineNode(
+          TargetOpcode::COPY_TO_REGCLASS, DL, MVT::i1, Sel,
+          CurDAG->getTargetConstant(LGGPU::PREDRegClassID, DL, MVT::i32)));
+      return;
     }
     if (VT == MVT::i64) {
       // Pointer selects must keep both words from the same lane. Reuse one
