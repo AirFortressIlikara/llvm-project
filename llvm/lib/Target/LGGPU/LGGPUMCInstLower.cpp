@@ -86,14 +86,19 @@ void LGGPUMCInstLower::lower(const MachineInstr *MI, MCInst &OutMI) const {
               MI->getOpcode() == LGGPU::MMA323216_U8_I8_ACC_WIN ||
               MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN)) {
     // In-place form: the accumulator window and the destination are both the
-    // 32-word window at V64, exactly the shape the vendor kernels emit
-    // (p, v[acc:acc+31], v[A], v[B], v[acc:acc+31]).
+    // 32-word window at V64, in the vendor operand order
+    // (dst, A, B, C) = (v[acc:acc+31], v[A], v[B], v[acc:acc+31]).
+    // Getting this order wrong is measurable, not cosmetic: with the
+    // accumulator in the A slot the instruction computes
+    // C + 4*dot4(acc, A) instead of acc + 4*dot4(A, B), which on the probe
+    // kernel returns exactly the C window's first word and then adds
+    // 4*dot4(previous window, A) per step.
     OutMI.setOpcode(MMA);
     OutMI.addOperand(MCOperand::createReg(LGGPU::V64));
     OutMI.addOperand(lowerMachineOperand(MI, MI->getOperand(0), Ctx, TRI));
-    OutMI.addOperand(MCOperand::createReg(LGGPU::V64));
     OutMI.addOperand(lowerMachineOperand(MI, MI->getOperand(1), Ctx, TRI));
     OutMI.addOperand(lowerMachineOperand(MI, MI->getOperand(2), Ctx, TRI));
+    OutMI.addOperand(MCOperand::createReg(LGGPU::V64));
     OutMI.addOperand(MCOperand::createImm(0));
     OutMI.addOperand(MCOperand::createImm(0));
     return;
