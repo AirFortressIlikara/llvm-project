@@ -162,12 +162,17 @@ public:
           report_fatal_error("LGGPU SIMT private allocations are not modeled",
                              false);
         if (auto *L = dyn_cast<LoadInst>(&I)) {
-          if (L->isAtomic() || L->isVolatile() ||
-              DL.getTypeStoreSize(L->getType()) > 128)
+          // `volatile` is not a reason to refuse: it asks that the access not
+          // be folded away or reordered, and this backend has no pass that
+          // would do either. Refusing it rejected every CTS atomic kernel,
+          // which stages its local buffer through "volatile __local int *".
+          // Atomic loads/stores stay refused; they would need ordering that
+          // the flat rows do not provide.
+          if (L->isAtomic() || DL.getTypeStoreSize(L->getType()) > 128)
             report_fatal_error("LGGPU SIMT load contract is not modeled",
                                false);
         } else if (auto *S = dyn_cast<StoreInst>(&I)) {
-          if (S->isAtomic() || S->isVolatile() ||
+          if (S->isAtomic() ||
               DL.getTypeStoreSize(S->getValueOperand()->getType()) > 128)
             report_fatal_error("LGGPU SIMT store contract is not modeled",
                                false);

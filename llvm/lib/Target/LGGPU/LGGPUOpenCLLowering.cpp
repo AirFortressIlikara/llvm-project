@@ -38,8 +38,12 @@ bool llvm::isLGGPUNativeAtomicRMW(const AtomicRMWInst &I) {
   if (!F->hasFnAttribute("lggpu-opencl-kernarg-base") ||
       !F->hasFnAttribute("lggpu-opencl-workspace-base"))
     return false;
-  // Global (address space 1) i32 only; the flat row reads and writes one word.
-  if (I.getPointerAddressSpace() != 1 || !I.getType()->isIntegerTy(32) ||
+  // i32 only; the flat row reads and writes one word. Address space 3 is the
+  // driver's work-group local pool, which the launcher places at a real GPU
+  // address and which ordinary local loads/stores already reach with flat
+  // instructions, so the same flat atomic row applies to both.
+  unsigned AS = I.getPointerAddressSpace();
+  if ((AS != 1 && AS != 3) || !I.getType()->isIntegerTy(32) ||
       I.getAlign() < Align(4))
     return false;
   // The hardware row updates one cell and returns what was there, which is

@@ -12,18 +12,62 @@ using namespace llvm;
 #define DEBUG_TYPE "lggpu-lower-sm-atomics"
 
 namespace {
+// The flat compare-swap row answers with the old word only; the second field of
+// the IR result is defined as "the old word equalled the compare word", so it
+// can be computed from the answer instead of needing a second machine result.
+// CTS writes its atomic_cmpxchg as a retry loop that branches on exactly this
+// flag, so leaving it unhandled refused the whole kernel.
+static bool expandCmpXchgSuccessBit(Function &F) {
+  SmallVector<ExtractValueInst *, 4> Flags;
+  for (Instruction &I : instructions(F)) {
+    auto *CAS = dyn_cast<AtomicCmpXchgInst>(&I);
+    if (!CAS)
+      continue;
+    unsigned AS = CAS->getPointerAddressSpace();
+    if ((AS != 1 && AS != 3) || !CAS->getCompareOperand()->getType()->isIntegerTy(32) ||
+        CAS->getSyncScopeID() != SyncScope::System ||
+        CAS->getSuccessOrdering() != AtomicOrdering::Monotonic)
+      continue;
+    for (User *U : CAS->users())
+      if (auto *EV = dyn_cast<ExtractValueInst>(U))
+        if (EV->getIndices().size() == 1 && EV->getIndices()[0] == 1)
+          Flags.push_back(EV);
+  }
+  for (ExtractValueInst *EV : Flags) {
+    auto *CAS = cast<AtomicCmpXchgInst>(EV->getAggregateOperand());
+    Type *I1 = EV->getType();
+    IRBuilder<> B(EV);
+    B.SetCurrentDebugLocation(EV->getDebugLoc());
+    Value *Old = B.CreateExtractValue(CAS, 0, "cmpxchg.old");
+    // Materialise the flag as a zero-extended i32. The state-machine lowering
+    // turns branch conditions into selects, and a select whose arms are i1 has
+    // no row in the selector ("Cannot select: i1 = select_cc"), while the
+    // zero-extended form does.
+    Value *Success = B.CreateZExt(
+        B.CreateICmpEQ(Old, CAS->getCompareOperand(), "cmpxchg.success"),
+        B.getInt32Ty(), "cmpxchg.success32");
+    Value *Flag = Success;
+    if (I1->isIntegerTy(1))
+      Flag = B.CreateICmpNE(Success, B.getInt32(0), "cmpxchg.flag");
+    EV->replaceAllUsesWith(Flag);
+    EV->eraseFromParent();
+  }
+  return !Flags.empty();
+}
+
 class LGGPULowerSMAtomics final : public FunctionPass {
 public:
   static char ID;
   LGGPULowerSMAtomics() : FunctionPass(ID) {}
 
   bool runOnFunction(Function &F) override {
+    bool Changed = expandCmpXchgSuccessBit(F);
     // The current branch lowering exits a whole wave when any lane succeeds.
     // It cannot implement independent retries of multiple active lanes. This
     // opt-in execution contract must hold for the whole function; never infer
     // it from scalar-looking operands or from the address being uniform.
     if (!F.hasFnAttribute("lggpu-single-active-lane"))
-      return false;
+      return Changed;
     SmallVector<CallInst *, 4> Calls;
     for (Instruction &I : instructions(F))
       if (auto *Call = dyn_cast<CallInst>(&I))
@@ -62,7 +106,7 @@ public:
       Call->eraseFromParent();
     }
     // CFG and dominance change. Do not claim to preserve any old analyses.
-    return !Calls.empty();
+    return Changed || !Calls.empty();
   }
 };
 } // namespace

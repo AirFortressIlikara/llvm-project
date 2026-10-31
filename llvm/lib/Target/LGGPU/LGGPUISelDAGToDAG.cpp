@@ -4806,7 +4806,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                                    N->getOpcode() == ISD::ATOMIC_LOAD_UDEC_WRAP)))
       break;
     // IR admission bounds the legacy path to singlethread monotonic; native
-    // OpenCL additionally admits global i32 system-monotonic add/or. This
+    // OpenCL additionally admits global/local i32 system-monotonic RMW. This
     // instruction is not an acquire/release fence. All rows return the old
     // cell and update the same address.
     // Keep the pointer pair separate from the value/old result. The i64

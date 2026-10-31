@@ -816,9 +816,18 @@ public:
           fail(I, F, "phase 2 wide vector memory requires align 16: ");
 
       if (const auto *CAS = dyn_cast<AtomicCmpXchgInst>(&I)) {
+        // The flat compare-swap row is a per-cell atomic, so a system-scope
+        // monotonic cmpxchg on global or work-group local memory is exactly
+        // what it implements; the singlethread bound came from the legacy
+        // path and turned CTS atomic_cmpxchg into a build failure.
+        unsigned CASAS = CAS->getPointerAddressSpace();
+        const bool NativeCAS = CASAS == 1 || CASAS == 3;
+        const bool CASScopeOK = CAS->getSyncScopeID() == SyncScope::System
+                                    ? NativeCAS
+                                    : CAS->getSyncScopeID() == SyncScope::SingleThread;
         if ((!CAS->getCompareOperand()->getType()->isIntegerTy(32) &&
              !CAS->getCompareOperand()->getType()->isIntegerTy(64)) ||
-            CAS->isWeak() || CAS->getSyncScopeID() != SyncScope::SingleThread ||
+            CAS->isWeak() || !CASScopeOK ||
             CAS->getSuccessOrdering() != AtomicOrdering::Monotonic ||
             CAS->getFailureOrdering() != AtomicOrdering::Monotonic)
           fail(I, F, "phase 2 models only strong i32/i64 cmpxchg singlethread monotonic: ");
@@ -859,7 +868,7 @@ public:
                 Atomic->getOperation() == AtomicRMWInst::UDecWrap))) ||
             Atomic->getOrdering() != AtomicOrdering::Monotonic ||
             Atomic->getSyncScopeID() != SyncScope::SingleThread))
-          fail(I, F, "phase 2 models only modelled integer atomicrmw with singlethread monotonic ordering, or native global i32 system-monotonic add/or: ");
+          fail(I, F, "phase 2 models only modelled integer atomicrmw with singlethread monotonic ordering, or native global/local i32 system-monotonic RMW: ");
       if (touchesF64(I) && !isModelledF64Use(I))
         fail(I, F, "phase 2 does not model this f64 operation: ");
       // f16 is legal now, so an operation the catalogue has no half row for
