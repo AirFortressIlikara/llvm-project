@@ -706,6 +706,11 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_i8_u8_acc &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_i8_acc &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_u8_acc &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_acc_zero &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_i8_i8_acc_win &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_i8_u8_acc_win &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_i8_acc_win &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_u8_acc_win &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_barrier &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_barrier &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mbcnt &&
@@ -777,6 +782,18 @@ public:
                 !isa_and_nonnull<ConstantInt>(B->getSplatValue()) ||
                 Call->getArgOperand(2) != A)
               fail(I, F, "MMA323216 requires constant repeated-word A/B and C=A: ");
+          }
+          if (ID == Intrinsic::lggpu_mma_323216_i8_i8_acc_win ||
+              ID == Intrinsic::lggpu_mma_323216_i8_u8_acc_win ||
+              ID == Intrinsic::lggpu_mma_323216_u8_i8_acc_win ||
+              ID == Intrinsic::lggpu_mma_323216_u8_u8_acc_win) {
+            // Same evidence boundary as the C=A form: only constant
+            // repeated-word windows have a CPU-checked reference.
+            const auto *A = dyn_cast<Constant>(Call->getArgOperand(0));
+            const auto *B = dyn_cast<Constant>(Call->getArgOperand(1));
+            if (!A || !B || !isa_and_nonnull<ConstantInt>(A->getSplatValue()) ||
+                !isa_and_nonnull<ConstantInt>(B->getSplatValue()))
+              fail(I, F, "MMA323216 window form requires constant repeated-word A/B: ");
           }
         }
 

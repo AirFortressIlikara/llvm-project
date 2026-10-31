@@ -116,6 +116,30 @@ class MMA323216Acc : Instruction {
   let isConvergent = 1;
   let isPseudo = 1;
 }
+// In-place accumulation into the fixed 32-word window at V64: destination and
+// accumulator are the same window, so the register mask narrows to V64..V95
+// instead of killing every VGPR and the accumulated value survives between
+// instructions. A and B stay the same 4-word constant windows as the acc form.
+class MMA323216AccWin : Instruction {
+  let Namespace = "LGGPU";
+  let Size = 8;
+  let OutOperandList = (outs);
+  let InOperandList = (ins PREDOp:$pred, MMA323InputOp:$a, MMA323InputOp:$b);
+  let hasSideEffects = 1;
+  let isConvergent = 1;
+  let isPseudo = 1;
+  // The pseudo reads the whole accumulator window at V64. Naming it as a use
+  // keeps the window's initialisation alive and orders it before the tensor
+  // unit. It deliberately declares no defs: the hardware writes the window in
+  // place, and a dead implicit def would drop the window from the live set
+  // between two accumulations.
+  let Uses = [V64, V65, V66, V67, V68, V69, V70, V71, V72, V73, V74, V75, V76, V77, V78, V79, V80, V81, V82, V83, V84, V85, V86, V87, V88, V89, V90, V91, V92, V93, V94, V95];
+}
+def MMA323216_I8_I8_ACC_WIN : MMA323216AccWin;
+def MMA323216_I8_U8_ACC_WIN : MMA323216AccWin;
+def MMA323216_U8_I8_ACC_WIN : MMA323216AccWin;
+def MMA323216_U8_U8_ACC_WIN : MMA323216AccWin;
+
 def MMA323216_I8_I8_ACC : MMA323216Acc;
 def MMA323216_I8_U8_ACC : MMA323216Acc;
 def MMA323216_U8_I8_ACC : MMA323216Acc;

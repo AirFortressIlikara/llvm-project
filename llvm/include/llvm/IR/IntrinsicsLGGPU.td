@@ -452,6 +452,20 @@ let TargetPrefix = "lggpu" in {
                   [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
     }
   }
+  // In-place 323216 accumulation. The hardware's accumulator is a 32-word
+  // window and the destination is that same window, so successive calls add
+  // into it instead of reading a 4-word C. The zero form initialises the whole
+  // window; the accumulate form keeps A/B as the same constant 4-word windows
+  // the C=A form accepts and returns window word zero.
+  def int_lggpu_mma_323216_acc_zero :
+      Intrinsic<[], [], [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  foreach A = ["i8", "u8"] in {
+    foreach B = ["i8", "u8"] in {
+      def int_lggpu_mma_323216_#A#_#B#_acc_win :
+        Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_v4i32_ty],
+                  [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+    }
+  }
   def int_lggpu_barrier : Intrinsic<[], [],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   // OpenCL work-group synchronization under the explicit single-wave ABI.

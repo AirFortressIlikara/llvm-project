@@ -1307,6 +1307,119 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       }
     }
     if (ID) {
+      // In-place window forms. The hardware's accumulator is the 32-word
+      // window at V64 and the destination is that same window, so an
+      // accumulate leaves the running sum in place; the register mask narrows
+      // to exactly that window instead of killing every VGPR. A and B are the
+      // same constant repeated-word quads the C=A form accepts.
+      unsigned WinOpcode = 0;
+      switch (ID->getZExtValue()) {
+      case Intrinsic::lggpu_mma_323216_i8_i8_acc_win:
+        WinOpcode = LGGPU::MMA323216_I8_I8_ACC_WIN;
+        break;
+      case Intrinsic::lggpu_mma_323216_i8_u8_acc_win:
+        WinOpcode = LGGPU::MMA323216_I8_U8_ACC_WIN;
+        break;
+      case Intrinsic::lggpu_mma_323216_u8_i8_acc_win:
+        WinOpcode = LGGPU::MMA323216_U8_I8_ACC_WIN;
+        break;
+      case Intrinsic::lggpu_mma_323216_u8_u8_acc_win:
+        WinOpcode = LGGPU::MMA323216_U8_U8_ACC_WIN;
+        break;
+      default: break;
+      }
+      bool ZeroWindow =
+          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_zero;
+      if (WinOpcode || ZeroWindow) {
+        SDLoc DL(N);
+        MachineFunction &MF = CurDAG->getMachineFunction();
+        SDValue Chain = N->getOperand(0);
+        // Materialise every staged word after the incoming chain, so nothing
+        // observed by the tensor unit is set up before the mask transition.
+        auto StageWord = [&](uint32_t Word) {
+          SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
+                           CurDAG->getTargetConstant(Word, DL, MVT::i32), Chain};
+          SDNode *Move = CurDAG->getMachineNode(
+              LGGPU::V_MOV_IMM_B32, DL, CurDAG->getVTList(MVT::i32, MVT::Other),
+              Ops);
+          Chain = SDValue(Move, 1);
+          return SDValue(Move, 0);
+        };
+        if (ZeroWindow) {
+          SDValue Zero = StageWord(0);
+          for (unsigned I = 0; I != 32; ++I)
+            Chain = CurDAG->getCopyToReg(Chain, DL, LGGPU::V64 + I, Zero);
+          ReplaceNode(N, Chain.getNode());
+          return;
+        }
+        auto StageQuad = [&](SDValue Value) {
+          // The gate admits splats only, so one word describes the window;
+          // the vector arrives as BUILD_VECTOR, an explicit splat or a folded
+          // constant depending on what legalization did to it.
+          uint32_t Bits = 0;
+          if (auto *Words = dyn_cast<BuildVectorSDNode>(Value)) {
+            auto *Splat = Words->getConstantSplatNode();
+            if (!Splat)
+              report_fatal_error("MMA323216 window word is not constant", false);
+            Bits = Splat->getZExtValue();
+          } else if (auto *Word = dyn_cast<ConstantSDNode>(Value)) {
+            Bits = Word->getZExtValue();
+          } else {
+            report_fatal_error("MMA323216 window form requires a word quad", false);
+          }
+          SDValue Stages[4];
+          for (unsigned I = 0; I != 4; ++I)
+            Stages[I] = StageWord(Bits);
+          SDValue Pairs[2];
+          for (unsigned I = 0; I != 2; ++I) {
+            SDValue Words[] = {
+                CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+                Stages[2 * I], CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+                Stages[2 * I + 1], CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+            Pairs[I] = SDValue(CurDAG->getMachineNode(
+                TargetOpcode::REG_SEQUENCE, DL, MVT::i64, Words), 0);
+          }
+          SDValue Quad[] = {
+              CurDAG->getTargetConstant(LGGPU::VGPR128RegClassID, DL, MVT::i32),
+              Pairs[0], CurDAG->getTargetConstant(sublo64, DL, MVT::i32),
+              Pairs[1], CurDAG->getTargetConstant(subhi64, DL, MVT::i32)};
+          return SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                                MVT::v4i32, Quad), 0);
+        };
+        // Take the two word quads in operand order; anything else on the
+        // intrinsic node (the chain) is not part of the accumulator contract.
+        SmallVector<SDValue, 2> Quads;
+        for (unsigned I = 1; I != N->getNumOperands(); ++I)
+          if (N->getOperand(I).getValueType() == MVT::v4i32)
+            Quads.push_back(StageQuad(N->getOperand(I)));
+        if (Quads.size() != 2)
+          report_fatal_error("MMA323216 window form needs two word quads", false);
+        SDValue A = Quads[0], B = Quads[1];
+        // The pseudo names the whole window in Uses/Defs, so it needs no
+        // catch-all register mask: the mask would kill the very word this
+        // form reads back.
+        SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B, Chain};
+        SDNode *MMA = CurDAG->getMachineNode(
+            WinOpcode, DL, CurDAG->getVTList(MVT::Other), Ops);
+        // Window word zero is the accumulated value's first channel; the rest
+        // of the window stays implicit in V64..V95. The word is a physical
+        // register the pseudo defines, so declare it live-in the way the
+        // geometry registers are and read it on the MMA's chain.
+        if (!MF.front().isLiveIn(LGGPU::V64))
+          MF.front().addLiveIn(LGGPU::V64);
+        // Measured 2026-10-31: the tensor unit writes the window back late. A
+        // read issued directly after the instruction returns the
+        // pre-instruction contents, and inserting the barrier path's CHECK
+        // (mask 15) does not change that, so the right completion wait is still
+        // unknown and no fake drain is emitted here. Evidence:
+        // journal/lg200/compiler-issues-verification-20261030.md §51.
+        SDValue Word = CurDAG->getCopyFromReg(SDValue(MMA, 0), DL, LGGPU::V64,
+                                              MVT::i32);
+        SDValue Results[] = {Word, SDValue(MMA, 0)};
+        CurDAG->ReplaceAllUsesWith(N, Results);
+        CurDAG->RemoveDeadNode(N);
+        return;
+      }
       unsigned Opcode = 0;
       switch (ID->getZExtValue()) {
       case Intrinsic::lggpu_mma_323216_i8_i8_acc:
