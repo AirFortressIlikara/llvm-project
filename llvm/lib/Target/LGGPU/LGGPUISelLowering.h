@@ -20,9 +20,14 @@ public:
     return MVT::i32;
   }
 
-  // Operation actions below are Legal or Expand; no Custom action currently
-  // needs this hook. Legality and admission checks are separate responsibilities.
+  // Operation actions below are Legal, Expand or Custom; the Custom entries are
+  // the ones with no row of their own (module-constant addresses and the high
+  // half of an unsigned 64x64 product). Legality and admission checks are
+  // separate responsibilities.
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
+
+  // High 64 bits of an unsigned 64x64 product, built from 32x32 products.
+  SDValue LowerMulhuI64(SDValue Op, SelectionDAG &DAG) const;
 
   // Prefer the single native f32 MAC for llvm.fmuladd, whose IR contract
   // permits contraction. This does not grant contraction to strict mul/add.

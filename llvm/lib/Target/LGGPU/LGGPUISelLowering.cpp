@@ -152,6 +152,11 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // as MULHU/MULHS.  Keep both operations for their signed/unsigned rows.
   setOperationAction(ISD::MULHU, MVT::i32, Legal);
   setOperationAction(ISD::MULHS, MVT::i32, Legal);
+  // The high half of an unsigned 64x64 product has no row of its own: only the
+  // 32-bit multiply-high rows exist. LLVM's own expansion would ask for
+  // UMUL_LOHI i64 and come straight back to MULHU, so the sequence is built
+  // here from 32x32 products carried in 64-bit lanes.
+  setOperationAction(ISD::MULHU, MVT::i64, Custom);
   // `sext (trunc i32 x to i8/i16) to i32` reaches selection as a single
   // SIGN_EXTEND_INREG node with an i32 source; the narrow type names the row.
   setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i32, Legal);
@@ -495,6 +500,39 @@ SDValue LGGPUTargetLowering::LowerReturn(
   return DAG.getNode(LGGPUISD::RET_GLUE, DL, MVT::Other, RetOps);
 }
 
+// High 64 bits of an unsigned 64x64 product, computed from the four 32x32
+// products. Write u = u1*2^32 + u0 and v = v1*2^32 + v0; then
+//   t1 = u1*v0 + hi(u0*v0)        t2 = u0*v1 + lo(t1)
+//   hi = u1*v1 + hi(t2 from t1) + hi(t2)
+// Every intermediate fits in 64 bits, so the sums may wrap and still agree with
+// the true 128-bit product's high word. The multiplies stay below 2^32 per
+// operand, which keeps them exact in the existing 64-bit multiply selection.
+SDValue LGGPUTargetLowering::LowerMulhuI64(SDValue Op, SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  EVT VT = MVT::i64;
+  SDValue U = Op.getOperand(0);
+  SDValue V = Op.getOperand(1);
+  SDValue Mask = DAG.getConstant(0xffffffffULL, DL, VT);
+  SDValue Shift = DAG.getConstant(32, DL, VT);
+  auto Low = [&](SDValue X) { return DAG.getNode(ISD::AND, DL, VT, X, Mask); };
+  auto High = [&](SDValue X) { return DAG.getNode(ISD::SRL, DL, VT, X, Shift); };
+  auto Mul = [&](SDValue A, SDValue B) {
+    return DAG.getNode(ISD::MUL, DL, VT, A, B);
+  };
+  auto Add = [&](SDValue A, SDValue B) {
+    return DAG.getNode(ISD::ADD, DL, VT, A, B);
+  };
+  SDValue U0 = Low(U), U1 = High(U);
+  SDValue V0 = Low(V), V1 = High(V);
+  SDValue K = High(Mul(U0, V0));
+  SDValue T1 = Add(Mul(U1, V0), K);
+  SDValue W1 = Low(T1);
+  SDValue W2 = High(T1);
+  SDValue T2 = Add(Mul(U0, V1), W1);
+  SDValue K2 = High(T2);
+  return Add(Add(Mul(U1, V1), W2), K2);
+}
+
 SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
                                             SelectionDAG &DAG) const {
   if (Op.getOpcode() == ISD::GlobalAddress) {
@@ -530,6 +568,8 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
     report_fatal_error("native OpenCL local variable is not in the pool layout",
                        false);
   }
+  if (Op.getOpcode() == ISD::MULHU && Op.getValueType() == MVT::i64)
+    return LowerMulhuI64(Op, DAG);
   return SDValue();
 }
 
