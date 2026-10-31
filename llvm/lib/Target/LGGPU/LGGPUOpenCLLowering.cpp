@@ -35,14 +35,40 @@ using namespace llvm;
 
 bool llvm::isLGGPUNativeAtomicRMW(const AtomicRMWInst &I) {
   const Function *F = I.getFunction();
-  return F->hasFnAttribute("lggpu-opencl-kernarg-base") &&
-         F->hasFnAttribute("lggpu-opencl-workspace-base") &&
-         I.getPointerAddressSpace() == 1 && I.getType()->isIntegerTy(32) &&
-         I.getAlign() >= Align(4) && !I.isVolatile() &&
-         I.getOrdering() == AtomicOrdering::Monotonic &&
-         I.getSyncScopeID() == SyncScope::System &&
-         (I.getOperation() == AtomicRMWInst::Add ||
-          I.getOperation() == AtomicRMWInst::Or);
+  if (!F->hasFnAttribute("lggpu-opencl-kernarg-base") ||
+      !F->hasFnAttribute("lggpu-opencl-workspace-base"))
+    return false;
+  // Global (address space 1) i32 only; the flat row reads and writes one word.
+  if (I.getPointerAddressSpace() != 1 || !I.getType()->isIntegerTy(32) ||
+      I.getAlign() < Align(4))
+    return false;
+  // The hardware row updates one cell and returns what was there, which is
+  // monotonic atomicity for that cell. It is not a fence for other memory, so
+  // nothing stronger than monotonic may be admitted on the strength of it.
+  if (I.getOrdering() != AtomicOrdering::Monotonic ||
+      I.getSyncScopeID() != SyncScope::System)
+    return false;
+  // `volatile` asks that the access not be folded away; an atomic already has
+  // that property, so a volatile atomic pointer is not a reason to refuse. CTS
+  // writes every one of its atomic kernels that way ("volatile __global int *"),
+  // and refusing them is what turned the whole atomics suite into build errors.
+  switch (I.getOperation()) {
+  case AtomicRMWInst::Add:
+  case AtomicRMWInst::Sub:
+  case AtomicRMWInst::Xor:
+  case AtomicRMWInst::And:
+  case AtomicRMWInst::Or:
+  case AtomicRMWInst::Xchg:
+  case AtomicRMWInst::Min:
+  case AtomicRMWInst::Max:
+  case AtomicRMWInst::UMin:
+  case AtomicRMWInst::UMax:
+  case AtomicRMWInst::UIncWrap:
+  case AtomicRMWInst::UDecWrap:
+    return true;
+  default:
+    return false;
+  }
 }
 
 static cl::opt<bool> OneGroup("lggpu-opencl-one-group", cl::Hidden,
