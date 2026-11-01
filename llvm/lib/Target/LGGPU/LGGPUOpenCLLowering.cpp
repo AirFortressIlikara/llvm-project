@@ -2141,14 +2141,21 @@ public:
         Index->addIncoming(B.getInt32(0), Head);
         Value *Packed = B.CreateMul(Index, B.getInt32(Bytes));
         Value *Strided = B.CreateMul(Index, ByteStride);
-        for (unsigned At0 = 0; At0 != Bytes; At0 += 4) {
+        // Same width rule as the contiguous copy: four-byte words when the
+        // element is a multiple of four, two-byte words for two-byte elements
+        // (char2/uchar2/short/ushort/half) and bytes otherwise. A four-byte
+        // step over a two-byte element reads the next element and writes two
+        // bytes past the end of the last one (2026-11-01).
+        unsigned Step = (Bytes % 4 == 0) ? 4 : (Bytes % 2 == 0 ? 2 : 1);
+        Type *StepType = B.getIntNTy(Step * 8);
+        for (unsigned At0 = 0; At0 != Bytes; At0 += Step) {
           Value *SrcAt = B.CreateAdd(StridedSource ? Strided : Packed,
                                     B.getInt32(At0));
           Value *DstAt = B.CreateAdd(StridedSource ? Packed : Strided,
                                     B.getInt32(At0));
           Value *DstPtr = B.CreateGEP(B.getInt8Ty(), Dst, DstAt);
           Value *SrcPtr = B.CreateGEP(B.getInt8Ty(), Src, SrcAt);
-          B.CreateStore(B.CreateLoad(B.getInt32Ty(), SrcPtr), DstPtr);
+          B.CreateStore(B.CreateLoad(StepType, SrcPtr), DstPtr);
         }
         Value *Next = B.CreateAdd(Index, B.getInt32(1));
         Index->addIncoming(Next, Body);
