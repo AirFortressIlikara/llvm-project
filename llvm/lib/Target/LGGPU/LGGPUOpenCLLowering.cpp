@@ -656,12 +656,26 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
         if (!BO->getType()->isVectorTy() || !scalarize(BO->getType()))
           continue;
-        // Narrow *floating* lanes (half) have their own arithmetic rows, so
-        // they can be scalarised per lane; narrow integer arithmetic still
-        // has to go through the i16 model and keeps its named rejection.
+        // Narrow lanes scalarise per lane. Floating lanes have their own
+        // half rows; narrow *integer* lanes now have the widened i32 model, so
+        // add/sub/mul and the bitwise rows are fine (every lane becomes the
+        // scalar shape LGGPUNarrowIntOps promotes). Division and shifts keep
+        // their named rejection: a scalar i8/i16 divide has no row, and a
+        // narrow shift needs a source extension the selector does not model.
         if (isNarrowVector(BO->getType()) &&
-            !BO->getType()->getScalarType()->isFloatingPointTy())
-          rejectNarrow(BO->getOpcodeName());
+            !BO->getType()->getScalarType()->isFloatingPointTy()) {
+          switch (BO->getOpcode()) {
+          case Instruction::Add:
+          case Instruction::Sub:
+          case Instruction::Mul:
+          case Instruction::And:
+          case Instruction::Or:
+          case Instruction::Xor:
+            break;
+          default:
+            rejectNarrow(BO->getOpcodeName());
+          }
+        }
         LaneVec &A = lanesOf(BO->getOperand(0));
         LaneVec &C = lanesOf(BO->getOperand(1));
         LaneVec Result;
@@ -761,6 +775,27 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           rejectNarrow("vector call");
         Function *Callee = C->getCalledFunction();
         Intrinsic::ID ID = Callee ? Callee->getIntrinsicID() : Intrinsic::not_intrinsic;
+        // A fused multiply-add has one scalar row per lane and the same shape
+        // for every element, so it scalarises directly: clpeak's single
+        // precision kernel is a chain of `llvm.fmuladd.vNf32` calls, and the
+        // generic rejection below used to abort the whole program on it
+        // (2026-11-01).
+        if (ID == Intrinsic::fmuladd && C->arg_size() == 3) {
+          LaneVec &A = lanesOf(C->getArgOperand(0));
+          LaneVec &Bv = lanesOf(C->getArgOperand(1));
+          LaneVec &Cv = lanesOf(C->getArgOperand(2));
+          IRBuilder<> B(C);
+          Function *Scalar = Intrinsic::getOrInsertDeclaration(
+              C->getModule(), Intrinsic::fmuladd,
+              {C->getType()->getScalarType()});
+          LaneVec Result;
+          for (unsigned L = 0; L < A.size(); ++L)
+            Result.push_back(B.CreateCall(Scalar, {A[L], Bv[L], Cv[L]}));
+          Lanes[C] = Result;
+          Erase.push_back(C);
+          Changed = true;
+          continue;
+        }
         if (C->arg_size() != 2 || (ID != Intrinsic::smin && ID != Intrinsic::smax &&
                                    ID != Intrinsic::umin && ID != Intrinsic::umax)) {
           rejectNarrow("vector call");
