@@ -20,6 +20,7 @@ LLVMInitializeLGGPUTarget() {
   initializeLGGPUFlatLoadFencePass(*PassRegistry::getPassRegistry());
   initializeLGGPUUnmodelledCheckPass(*PassRegistry::getPassRegistry());
   initializeLGGPUNarrowIntOpsPass(*PassRegistry::getPassRegistry());
+  initializeLGGPUNativeGroupLoopPass(*PassRegistry::getPassRegistry());
   initializeLGGPULowerSMAtomicsPass(*PassRegistry::getPassRegistry());
   initializeLGGPUOpenCLLoweringPass(*PassRegistry::getPassRegistry());
   initializeLGGPUSIMTControlPass(*PassRegistry::getPassRegistry());
@@ -98,6 +99,11 @@ void LGGPUPassConfig::addIRPasses() {
   // Those two lower narrow values by introducing fresh narrow arithmetic of
   // their own, so the promotion has to run again after them.
   addPass(createLGGPUNarrowIntOpsPass());
+  // Collapse "one dispatch per work-group" into a loop inside the wave. Runs
+  // last so the loop encloses every lowering this file performs; the count
+  // still comes from the launch record, so single-group submissions are
+  // unchanged apart from one taken branch.
+  addPass(createLGGPUNativeGroupLoopPass());
 }
 
 void LGGPUPassConfig::addPreEmitPass() {
