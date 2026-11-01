@@ -97,6 +97,18 @@ public:
       Ret->eraseFromParent();
     }
 
+    // The record is written once per dispatch, so every field except the group
+    // offsets is loop invariant. The intrinsic is not speculatable, so nothing
+    // hoists these reads out of the new loop, and each one costs a flat-load
+    // completion CHECK (~1.9 us measured per load in a 32-lane wave).
+    for (CallInst *Call : Geometry) {
+      unsigned Slot = cast<ConstantInt>(Call->getArgOperand(0))->getZExtValue();
+      if (Slot == SlotGroupOffsetX || Slot == SlotGroupOffsetY ||
+          Slot == SlotGroupOffsetZ)
+        continue;
+      Call->moveBefore(Preheader->getTerminator());
+    }
+
     B.SetInsertPoint(Latch);
     Value *Next = B.CreateAdd(Group, B.getInt32(1), "groups.next");
     Group->addIncoming(Next, Latch);
@@ -113,8 +125,10 @@ public:
       if (!Slot)
         continue;
       uint64_t Index = Slot->getZExtValue();
-      if (Index != SlotGroupOffsetX && Index != SlotGroupOffsetY &&
-          Index != SlotGroupOffsetZ)
+      // Only x varies: the launcher refuses grid[1] or grid[2] other than one,
+      // and adding the loop index to y/z would hand a kernel that reads
+      // get_group_id(1) an address that was never in the launch.
+      if (Index != SlotGroupOffsetX)
         continue;
       // Insert after the read: an add placed before it would name the call
       // result before its definition.
