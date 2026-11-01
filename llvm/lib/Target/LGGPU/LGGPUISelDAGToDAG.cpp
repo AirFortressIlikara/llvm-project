@@ -2743,6 +2743,50 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   case ISD::FADD: case ISD::FSUB: case ISD::FMUL:
   case ISD::FMINNUM: case ISD::FMAXNUM: case ISD::FCOPYSIGN:
   case ISD::FLDEXP: {
+    // A 16-bit add/sub/mul/logic result is the low half of the 32-bit
+    // result, whatever the unused high half of each operand holds: the same
+    // VGPR row computes it. The DAG combiner re-narrows arithmetic after
+    // operation legalization (`trunc (add (zext i8), C)` becomes an i16 add),
+    // so this shape still reaches the selector even though the IR pass
+    // promotes narrow arithmetic and the operation actions promote it again
+    // (clpeak's char kernel, 2026-11-01). Widen both operands with copies
+    // (same register class, so they coalesce) and copy the low half back.
+    if (N->getValueType(0) == MVT::i16) {
+      unsigned Opc = binOpToOpcode(N->getOpcode());
+      switch (N->getOpcode()) {
+      case ISD::ADD: case ISD::SUB: case ISD::MUL:
+      case ISD::AND: case ISD::OR: case ISD::XOR:
+        if (Opc) {
+          SDLoc DL(N);
+          auto Widen = [&](SDValue V) {
+            return SDValue(
+                CurDAG->getMachineNode(TargetOpcode::COPY, DL, MVT::i32, V), 0);
+          };
+          SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+          SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+          SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+          SDValue Wide;
+          // ADD/SUB also define the carry register; the other rows do not.
+          if (N->getOpcode() == ISD::ADD || N->getOpcode() == ISD::SUB) {
+            SDValue Ops[] = {Pred, Widen(N->getOperand(0)),
+                             Widen(N->getOperand(1)),
+                             CurDAG->getRegister(LGGPU::ZERO, MVT::i32), Mod2,
+                             Clmp1};
+            Wide = SDValue(CurDAG->getMachineNode(Opc, DL, MVT::i32, Ops), 0);
+          } else {
+            SDValue Ops[] = {Pred, Widen(N->getOperand(0)),
+                             Widen(N->getOperand(1)), Mod2, Clmp1};
+            Wide = SDValue(CurDAG->getMachineNode(Opc, DL, MVT::i32, Ops), 0);
+          }
+          ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::COPY, DL,
+                                                MVT::i16, Wide));
+          return;
+        }
+        break;
+      default:
+        break;
+      }
+    }
     // Only the 32-bit scalar/float forms are modelled here.  Anything else
     // (f64 and other unsupported widths) has no lowering, so fall through to SelectCode and
     // fail with the ordinary "Cannot select" diagnostic rather than build a

@@ -32,6 +32,7 @@ const BlockAddress *getLGGPUIndirectBlockAddress(const Value *);
 
 void initializeLGGPUFlatLoadFencePass(PassRegistry &);
 void initializeLGGPUUnmodelledCheckPass(PassRegistry &);
+void initializeLGGPUNarrowIntOpsPass(PassRegistry &);
 void initializeLGGPULowerSMAtomicsPass(PassRegistry &);
 void initializeLGGPUOpenCLLoweringPass(PassRegistry &);
 void initializeLGGPUSIMTControlPass(PassRegistry &);
@@ -43,6 +44,7 @@ FunctionPass *createLGGPUISelDag(LGGPUTargetMachine &TM);
 FunctionPass *createLGGPUFlatLoadFencePass();
 
 FunctionPass *createLGGPUUnmodelledCheckPass();
+FunctionPass *createLGGPUNarrowIntOpsPass();
 FunctionPass *createLGGPULowerSMAtomicsPass();
 FunctionPass *createLGGPUOpenCLLoweringPass();
 FunctionPass *createLGGPUSIMTControlPass();

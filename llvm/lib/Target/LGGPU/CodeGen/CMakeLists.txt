@@ -6,6 +6,7 @@ add_llvm_component_library(LLVMLGGPUCodeGen
   ../LGGPUISelLowering.cpp
   ../LGGPUFlatLoadFence.cpp
   ../LGGPUUnmodelledCheck.cpp
+  ../LGGPUNarrowIntOps.cpp
   ../LGGPUOpenCLLowering.cpp
   ../LGGPUUniformControl.cpp
   ../LGGPUSIMTControl.cpp

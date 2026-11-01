@@ -89,6 +89,15 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // ignored.  Registering the type is what lets those rows be selected; the
   // operations the catalogue has no row for are named by the IR pass first.
   addRegisterClass(MVT::i16, &LGGPU::VGPRRegClass);
+  // The register class alone makes i16 arithmetic "legal", but the catalogue
+  // has no 16-bit ALU row: an i16 add would reach the selector and die with
+  // "Cannot select: i16 = add". Promote the arithmetic instead, so the DAG
+  // legalizer widens it to i32 and truncates back; narrowing is a storage
+  // operation here (clpeak's char kernel, 2026-11-01). Compares keep their
+  // dedicated rows and are deliberately not in this list.
+  for (unsigned Op : {ISD::ADD, ISD::SUB, ISD::MUL, ISD::AND, ISD::OR,
+                      ISD::XOR, ISD::SHL, ISD::SRL, ISD::SRA, ISD::SELECT})
+    setOperationAction(Op, MVT::i16, Promote);
   // Registering the class is not enough: without these the legalizer expands
   // f64 arithmetic into a libcall (`no libcall available for fadd`).  Only the
   // operations below have explicit selectors; the rest keep their defaults

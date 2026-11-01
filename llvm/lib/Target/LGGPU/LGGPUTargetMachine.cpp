@@ -19,6 +19,7 @@ LLVMInitializeLGGPUTarget() {
   RegisterTargetMachine<LGGPUTargetMachine> X(getTheLGGPUTarget());
   initializeLGGPUFlatLoadFencePass(*PassRegistry::getPassRegistry());
   initializeLGGPUUnmodelledCheckPass(*PassRegistry::getPassRegistry());
+  initializeLGGPUNarrowIntOpsPass(*PassRegistry::getPassRegistry());
   initializeLGGPULowerSMAtomicsPass(*PassRegistry::getPassRegistry());
   initializeLGGPUOpenCLLoweringPass(*PassRegistry::getPassRegistry());
   initializeLGGPUSIMTControlPass(*PassRegistry::getPassRegistry());
@@ -88,9 +89,15 @@ void LGGPUPassConfig::addIRPasses() {
   TargetPassConfig::addIRPasses();
   addPass(createLGGPUOpenCLLoweringPass());
   addPass(createLGGPULowerSMAtomicsPass());
+  // 8- and 16-bit integers are storage types here: widen their
+  // arithmetic before the unmodelled-operation check judges it.
+  addPass(createLGGPUNarrowIntOpsPass());
   addPass(createLGGPUUnmodelledCheckPass());
   addPass(createLGGPUSIMTControlPass());
   addPass(createLGGPUVectorScalarizePass());
+  // Those two lower narrow values by introducing fresh narrow arithmetic of
+  // their own, so the promotion has to run again after them.
+  addPass(createLGGPUNarrowIntOpsPass());
 }
 
 void LGGPUPassConfig::addPreEmitPass() {

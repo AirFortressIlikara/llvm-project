@@ -1,0 +1,142 @@
+//===-- LGGPUNarrowIntOps.cpp - promote i8/i16 arithmetic to i32 ---------===//
+//
+// The ISA has 32-bit and 64-bit integer ALU rows only; 8- and 16-bit integers
+// are storage types. IR that reaches SelectionDAG with narrow arithmetic is
+// promoted by the generic legalizer into *i16* operations, and the selector
+// has no such row, so it dies with "Cannot select: i16 = add ...". The first
+// occurrence outside our own tests was clpeak's compute_char_alt_v1, whose
+// `x = x*x + c` chain on `char` becomes an i16 add of an anyext i8 load
+// (2026-11-01).
+//
+// Widen here instead, before the unmodelled-operation check and again just
+// before instruction selection (generic IR passes may reintroduce narrow
+// operations after the first run). Every rewrite keeps the wrapping semantics
+// of the narrow type: the operation is done in i32 and truncated back, and
+// shift amounts are masked to the narrow width so `x << 20` still shifts by 4
+// (C leaves this undefined, OpenCL C defines it as modulo the width).
+//
+//===----------------------------------------------------------------------===//
+
+#include "LGGPU.h"
+#include "llvm/IR/Function.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/InitializePasses.h"
+#include "llvm/Pass.h"
+
+using namespace llvm;
+
+namespace {
+
+bool isNarrowInt(Type *Ty) {
+  return Ty->isIntegerTy(8) || Ty->isIntegerTy(16);
+}
+
+/// Rewrite one instruction, or return false when it is not a narrow
+/// arithmetic operation we know how to widen.
+bool widenInstruction(Instruction &I) {
+  Type *Ty = I.getType();
+  if (!isNarrowInt(Ty))
+    return false;
+
+  IRBuilder<> B(&I);
+  Type *I32 = B.getInt32Ty();
+  unsigned Bits = Ty->getIntegerBitWidth();
+
+  if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
+    unsigned Op = BO->getOpcode();
+    switch (Op) {
+    case Instruction::Add:
+    case Instruction::Sub:
+    case Instruction::Mul:
+    case Instruction::And:
+    case Instruction::Or:
+    case Instruction::Xor:
+      break;
+    case Instruction::Shl:
+    case Instruction::LShr:
+    case Instruction::AShr:
+      // The shift amount has to be masked to the narrow width before the wide
+      // shift, otherwise the wide shift moves bits in from the wrong place.
+      break;
+    default:
+      return false;
+    }
+
+    const bool IsShift = Op == Instruction::Shl || Op == Instruction::LShr ||
+                         Op == Instruction::AShr;
+    Value *Lhs = Op == Instruction::AShr
+                     ? B.CreateSExt(BO->getOperand(0), I32)
+                     : B.CreateZExt(BO->getOperand(0), I32);
+    Value *Rhs;
+    if (IsShift) {
+      Value *Amount = B.CreateZExt(BO->getOperand(1), I32);
+      Rhs = B.CreateAnd(Amount, B.getInt32(Bits - 1));
+    } else {
+      Rhs = B.CreateZExt(BO->getOperand(1), I32);
+    }
+    Value *Wide = B.CreateBinOp(static_cast<Instruction::BinaryOps>(Op), Lhs, Rhs);
+    Value *Narrow = B.CreateTrunc(Wide, Ty);
+    // Every use now reads the truncated wide result; the narrow operation
+    // itself must go away, or the unmodelled-operation check (and the selector)
+    // still see it.
+    I.replaceAllUsesWith(Narrow);
+    I.eraseFromParent();
+    return true;
+  }
+
+  if (auto *Sel = dyn_cast<SelectInst>(&I)) {
+    // A narrow select keeps the same condition; only the arms change.
+    Value *TrueV = B.CreateZExt(Sel->getTrueValue(), I32);
+    Value *FalseV = B.CreateZExt(Sel->getFalseValue(), I32);
+    Value *Wide = B.CreateSelect(Sel->getCondition(), TrueV, FalseV);
+    Value *Narrow = B.CreateTrunc(Wide, Ty);
+    I.replaceAllUsesWith(Narrow);
+    I.eraseFromParent();
+    return true;
+  }
+
+  return false;
+}
+
+class LGGPUNarrowIntOps final : public FunctionPass {
+public:
+  static char ID;
+
+  LGGPUNarrowIntOps() : FunctionPass(ID) {}
+
+  StringRef getPassName() const override { return "LGGPU narrow integer promotion"; }
+
+  bool runOnFunction(Function &F) override {
+    // Collect first: the rewrites append new instructions to the same blocks.
+    SmallVector<Instruction *, 32> Work;
+    for (BasicBlock &BB : F)
+      for (Instruction &I : BB)
+        Work.push_back(&I);
+
+    bool Changed = false;
+    for (Instruction *I : Work) {
+      // The rewrite erases the original operation, so a pointer that is
+      // already gone is skipped rather than dereferenced.
+      if (I->getParent() == nullptr)
+        continue;
+      Changed |= widenInstruction(*I);
+    }
+    return Changed;
+  }
+
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.setPreservesCFG();
+  }
+};
+
+} // namespace
+
+char LGGPUNarrowIntOps::ID = 0;
+
+INITIALIZE_PASS(LGGPUNarrowIntOps, "lggpu-narrow-int-ops",
+                "Promote i8/i16 arithmetic to i32 with truncation", false, false)
+
+FunctionPass *llvm::createLGGPUNarrowIntOpsPass() {
+  return new LGGPUNarrowIntOps();
+}
