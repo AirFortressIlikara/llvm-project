@@ -1936,7 +1936,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     if (ID && ID->getZExtValue() == Intrinsic::lggpu_opencl_geometry) {
       auto *Slot = dyn_cast<ConstantSDNode>(N->getOperand(1));
       MachineFunction &MF = CurDAG->getMachineFunction();
-      if (Slot && Slot->getZExtValue() >= 22)
+      if (Slot && Slot->getZExtValue() >= 23)
         report_fatal_error("LGGPU geometry slot is out of range", false);
       // v5: the record is host-written, read-only GPU memory at a fixed
       // address. Reading it as a load keeps the uniformity analysis (which
@@ -1953,8 +1953,9 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
             24, 32, 40,                    // group offsets x/y/z
             48, 52, 56, 60, 64, 68,        // global sizes x/y/z
             72, 76, 80,                    // number of groups x/y/z
-            84,                            // work_dim
-            88, 92, 96};                   // local sizes x/y/z
+            84,                            // work_dim (low byte) + chunk
+            88, 92, 96,                    // local sizes x/y/z
+            84};                           // packed work_dim/chunk word
         SDLoc DL(N);
         uint64_t TargetAddress = Address + Words[Slot->getZExtValue()];
         SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);

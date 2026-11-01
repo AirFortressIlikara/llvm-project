@@ -37,6 +37,10 @@ enum {
   SlotGroupOffsetY = 7,
   SlotGroupOffsetZ = 8,
   SlotNumGroupsX = 15,
+  // word 84 carries work_dim in its low byte and the number of work-groups
+  // this submission carries in bits 8..23; the frontend fills both per launch.
+  SlotPackedGeometry = 22,
+  SlotWorkDim = 18,
 };
 
 class LGGPUNativeGroupLoop : public FunctionPass {
@@ -74,8 +78,19 @@ public:
     BasicBlock *Exit = BasicBlock::Create(C, "groups.exit", &F, OldEntry);
 
     IRBuilder<> B(Preheader);
-    Value *Groups =
-        B.CreateCall(Geom, {B.getInt32(SlotNumGroupsX)}, "groups.count");
+    // The loop bound is the group count of THIS submission, not the API grid:
+    // rusticl splits a large grid into submissions of max_grid_size groups and
+    // the shader must stop at the end of its own chunk. The packed word keeps
+    // get_num_groups() reporting the API grid, which the CTS exercises.
+    Value *Packed =
+        B.CreateCall(Geom, {B.getInt32(SlotPackedGeometry)}, "groups.geometry");
+    Value *ChunkField = B.CreateAnd(
+        B.CreateLShr(Packed, B.getInt32(8), "groups.chunk.shift"),
+        B.getInt32(0xffff), "groups.chunk");
+    Value *ChunkEmpty =
+        B.CreateICmpEQ(ChunkField, B.getInt32(0), "groups.chunk.empty");
+    Value *Groups = B.CreateSelect(ChunkEmpty, B.getInt32(1), ChunkField,
+                                   "groups.count");
     B.CreateBr(Header);
 
     B.SetInsertPoint(Header);
@@ -138,6 +153,18 @@ public:
       // The add itself was rewritten into a self-reference; point it back at
       // the record read so the loop index is the only varying operand.
       cast<Instruction>(Offset)->setOperand(0, Call);
+    }
+
+    // The packed word above shares its storage with work_dim, so mask every
+    // work_dim read back down to the low byte the frontend writes.
+    for (CallInst *Call : Geometry) {
+      auto *Slot = dyn_cast<ConstantInt>(Call->getArgOperand(0));
+      if (!Slot || Slot->getZExtValue() != SlotWorkDim)
+        continue;
+      IRBuilder<> R(Call->getNextNode());
+      Value *Dim = R.CreateAnd(Call, R.getInt32(0xff), "groups.workdim");
+      Call->replaceAllUsesWith(Dim);
+      cast<Instruction>(Dim)->setOperand(0, Call);
     }
 
     F.addFnAttr("lggpu-opencl-group-loop");
