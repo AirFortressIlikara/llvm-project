@@ -20,6 +20,7 @@
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/InitializePasses.h"
+#include "llvm/Support/CommandLine.h"
 
 #define GET_INSTRINFO_ENUM
 #include "LGGPUGenInstrInfo.inc"
@@ -29,6 +30,29 @@ using namespace llvm;
 #define DEBUG_TYPE "lggpu-flat-load-fence"
 
 namespace {
+
+/// Move the completion fence from "right after the load" to "right before the
+/// first instruction that can observe the load's result".  Off by default: the
+/// immediate placement is the conservative policy this backend shipped with,
+/// and a late fence is only sound while nothing reorders the block.  The
+/// compile command uses -pre-RA-sched=source, which keeps source order.
+///
+/// Why it matters: a group of 32 work-items that loads five values pays five
+/// full completion waits, and on this target each wait drains every completion
+/// class (mask 15).  BabelStream Copy measures ~50 us per work-group with
+/// chunked dispatch, which is the same order as a handful of those waits --
+/// see journal/lg200/lacm-vs-native-20261101.md section 47.
+static llvm::cl::opt<bool> FlatFenceLate(
+    "lggpu-flat-fence-late",
+    llvm::cl::desc("Fence LGGPU flat loads only before their first consumer"),
+    llvm::cl::Hidden, llvm::cl::init(false));
+
+/// An instruction a delayed fence must stay in front of: anything that can
+/// observe memory, transfer control, or end the block.
+bool isLateFenceBoundary(const MachineInstr &MI) {
+  return MI.isBarrier() || MI.isCall() || MI.isTerminator() || MI.mayStore() ||
+         MI.getOpcode() == LGGPU::CHECK;
+}
 
 /// Wait for every declared memory read, including read/modify/write atomics.
 /// TableGen already owns mayLoad; duplicating its opcode list risks forgetting
@@ -107,10 +131,18 @@ public:
           ++Fused;
         }
         MachineInstr *Last = Run.back();
-        // Insert after the last load of the run: CHECK must wait for all of
-        // them, and every use is later in the block.
-        BuildMI(MBB, std::next(MachineBasicBlock::iterator(Last)),
-                Last->getDebugLoc(), TII->get(LGGPU::CHECK))
+        // Where does the first observer of this run live?  Only the late mode
+        // asks: the default keeps the fence immediately after the loads.
+        MachineBasicBlock::iterator InsertAt = std::next(MachineBasicBlock::iterator(Last));
+        if (FlatFenceLate) {
+          for (auto Scan = InsertAt; Scan != MBB.end(); ++Scan) {
+            if (readsRunResult(*Scan, Run) || isLateFenceBoundary(*Scan)) {
+              InsertAt = Scan;
+              break;
+            }
+          }
+        }
+        BuildMI(MBB, InsertAt, Last->getDebugLoc(), TII->get(LGGPU::CHECK))
             .addImm(15);
         Changed = true;
         It = MachineBasicBlock::iterator(Last);
