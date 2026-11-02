@@ -78,7 +78,7 @@ static llvm::cl::opt<unsigned> FlatFenceMask(
 static llvm::cl::opt<bool> LateStoreFence(
     "lggpu-late-store-fence",
     llvm::cl::desc("Move a flat store's completion check to the block end"),
-    llvm::cl::Hidden, llvm::cl::init(true));
+    llvm::cl::Hidden, llvm::cl::init(false));
 
 /// The classes an existing CHECK waits for (operand 0 is the immediate mask).
 static unsigned checkMask(const MachineInstr &MI) {
