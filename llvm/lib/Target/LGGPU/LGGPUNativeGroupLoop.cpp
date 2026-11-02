@@ -122,7 +122,8 @@ static llvm::cl::opt<unsigned> GroupUnroll(
 // "load, check, store, load, check, store" costs one drain per group. With the
 // loads adjacent, the late-fence scan reaches over the pure address arithmetic
 // and drains once for the whole batch.
-static bool BatchLoadsBeforeStores(BasicBlock &Block, AAResults &AA) {
+static bool BatchLoadsBeforeStores(BasicBlock &Block, AAResults &AA,
+                                  bool AssumeDisjoint) {
   SmallVector<LoadInst *, 8> Loads;
   SmallVector<StoreInst *, 8> Stores;
   for (Instruction &I : Block) {
@@ -142,7 +143,7 @@ static bool BatchLoadsBeforeStores(BasicBlock &Block, AAResults &AA) {
       if (!S->comesBefore(L))
         continue; // this load is already ahead of the store
       MemoryLocation LoadLoc = MemoryLocation::get(L);
-      if (!AA.isNoAlias(StoreLoc, LoadLoc))
+      if (!AssumeDisjoint && !AA.isNoAlias(StoreLoc, LoadLoc))
         return false;
     }
   }
@@ -164,7 +165,7 @@ static bool BatchLoadsBeforeStores(BasicBlock &Block, AAResults &AA) {
 static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader,
                             Instruction *GroupOffset, BasicBlock *Header,
                             BasicBlock *Latch, PHINode *Group, PHINode *Step,
-                            Value *Groups, AAResults &AA) {
+                            Value *Groups, Value *BatchAllowed, AAResults &AA) {
   const unsigned K = GroupUnroll;
   if (K < 2)
     return;
@@ -191,6 +192,14 @@ static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader
   IRBuilder<> H(Header->getTerminator());
   Value *PlusK = H.CreateAdd(Group, H.getInt32(K), "groups.next.k");
   Value *Fits = H.CreateICmpULE(PlusK, Groups, "groups.fits");
+  // The batched path moves every store behind every load, which is only sound
+  // when no later load can observe an earlier store. Alias analysis cannot see
+  // that from two generic pointers; the driver proves it per dispatch and
+  // publishes the answer in bit 24 of the packed geometry word. Take the fast
+  // path only when it says so.
+  if (!BatchAllowed)
+    return; // nothing proved this dispatch disjoint: keep the plain loop
+  Fits = H.CreateAnd(Fits, BatchAllowed, "groups.batch.fits");
 
   IRBuilder<> B(Fast);
   DenseMap<Value *, Value *> VMap;
@@ -216,7 +225,7 @@ static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader
   }
   B.CreateBr(Latch);
   Step->addIncoming(H.getInt32(K), Fast);
-  BatchLoadsBeforeStores(*Fast, AA);
+  BatchLoadsBeforeStores(*Fast, AA, true);
 
   // Header now chooses the fast path, and the body is the scalar tail.
   Header->getTerminator()->eraseFromParent();
@@ -398,9 +407,18 @@ public:
     // (it already fuses independent loads within a block), which is where the
     // latency hiding comes from. The tail keeps the plain loop, so the unrolled
     // path only runs when a whole K-group body fits.
-    if (GroupOffset)
+    if (GroupOffset) {
+      IRBuilder<> F2(Preheader->getTerminator());
+      // i1, so it can be and-ed with the "a whole K-group body fits" compare.
+      Value *BatchBit = F2.CreateAnd(
+          F2.CreateLShr(Packed, F2.getInt32(24), "groups.batch.shift"),
+          F2.getInt32(1), "groups.batch.bit");
+      Value *BatchAllowed = F2.CreateICmpNE(BatchBit, F2.getInt32(0),
+                                           "groups.batch.allowed");
       UnrollGroupBody(F, *OldEntry, *Preheader, GroupOffset, Header, Latch,
-                      Group, Step, Groups, getAnalysis<AAResultsWrapperPass>().getAAResults());
+                      Group, Step, Groups, BatchAllowed,
+                      getAnalysis<AAResultsWrapperPass>().getAAResults());
+    }
     HoistLoopInvariants(*OldEntry, Preheader);
 
     F.addFnAttr("lggpu-opencl-group-loop");
