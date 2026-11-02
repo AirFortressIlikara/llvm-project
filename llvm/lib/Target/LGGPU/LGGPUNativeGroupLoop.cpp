@@ -186,8 +186,10 @@ public:
 
     for (CallInst *Call : Geometry) {
       unsigned Slot = cast<ConstantInt>(Call->getArgOperand(0))->getZExtValue();
-      if (Slot == SlotGroupOffsetX || Slot == SlotGroupOffsetY ||
-          Slot == SlotGroupOffsetZ)
+      // The x offset is the base this dispatch starts from, constant for the
+      // whole chunk; only its consumers change (see the rewrite below). y and z
+      // stay because the launcher refuses grids that would need them.
+      if (Slot == SlotGroupOffsetY || Slot == SlotGroupOffsetZ)
         continue;
       Call->moveBefore(Preheader->getTerminator());
     }
@@ -200,8 +202,6 @@ public:
     // instructions (journal section 77). Hoist pure instructions out of the
     // body until nothing moves: the lane number, its remainder and quotient
     // then cost one expansion per dispatch instead of one per work-group.
-    HoistLoopInvariants(*OldEntry, Preheader);
-
     B.SetInsertPoint(Latch);
     Value *Next = B.CreateAdd(Group, B.getInt32(1), "groups.next");
     Group->addIncoming(Next, Latch);
@@ -223,9 +223,9 @@ public:
       // get_group_id(1) an address that was never in the launch.
       if (Index != SlotGroupOffsetX)
         continue;
-      // Insert after the read: an add placed before it would name the call
-      // result before its definition.
-      IRBuilder<> R(Call->getNextNode());
+      // The read now lives in the preheader while the index is a loop value, so
+      // the add belongs at the top of the body: it dominates every use there.
+      IRBuilder<> R(&*OldEntry->getFirstInsertionPt());
       Value *Offset = R.CreateAdd(Call, Group, "groups.offset");
       Call->replaceAllUsesWith(Offset);
       // The add itself was rewritten into a self-reference; point it back at
@@ -244,6 +244,13 @@ public:
       Call->replaceAllUsesWith(Dim);
       cast<Instruction>(Dim)->setOperand(0, Call);
     }
+
+    // Do this last: the rewrites above are what makes the group index reach
+    // the address computation, so anything hoisted before them would look
+    // invariant while it is not. Whatever is still pure after the rewrites --
+    // the lane number and the remainder/quotient the lowering derives from it
+    // -- then moves to the preheader once per dispatch instead of per group.
+    HoistLoopInvariants(*OldEntry, Preheader);
 
     F.addFnAttr("lggpu-opencl-group-loop");
     return true;
