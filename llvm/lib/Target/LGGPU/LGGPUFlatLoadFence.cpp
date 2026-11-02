@@ -47,6 +47,21 @@ static llvm::cl::opt<bool> FlatFenceLate(
     llvm::cl::desc("Fence LGGPU flat loads only before their first consumer"),
     llvm::cl::Hidden, llvm::cl::init(false));
 
+/// Which completion classes the load fence waits for (INST_LO[3:0]): bit0=k,
+/// bit1=vm, bit2=vs, bit3=sm.  Vendor compute streams use the whole subset
+/// range instead of pinning 0xf -- in one corpus the counts are 0x1 196k,
+/// 0xa 93k, 0xf 54k, 0x4 47k, 0xc 20k -- so 15 is a choice, not a constant
+/// (unofficial-loongarch-intrinsics-guide/docs/gpu/compute-corpus.md, and
+/// journal/lg200/lacm-vs-native-20261101.md section 51).  A flat vector load
+/// only needs the vector-memory class, so 2 is the interesting experiment;
+/// 15 stays the default until a device run shows another mask is both correct
+/// and faster.  The function-entry guard keeps its own hard-coded 15: that one
+/// is byte-identical to the vendor prologue.
+static llvm::cl::opt<unsigned> FlatFenceMask(
+    "lggpu-flat-fence-mask",
+    llvm::cl::desc("INST_LO[3:0] completion classes a flat-load fence waits on"),
+    llvm::cl::init(15));
+
 /// An instruction a delayed fence must stay in front of: anything that can
 /// observe memory, transfer control, or end the block.
 bool isLateFenceBoundary(const MachineInstr &MI) {
@@ -176,7 +191,7 @@ public:
           }
         }
         BuildMI(MBB, InsertAt, Last->getDebugLoc(), TII->get(LGGPU::CHECK))
-            .addImm(15);
+            .addImm(FlatFenceMask & 0xf ? FlatFenceMask & 0xf : 15);
         Changed = true;
         It = MachineBasicBlock::iterator(Last);
         ++It;
