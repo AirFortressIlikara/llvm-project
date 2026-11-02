@@ -143,6 +143,11 @@ static llvm::cl::opt<unsigned> GroupUnroll(
 // index cannot absorb it), one whose id feeds anything but an address, and any
 // op in the value tree with no elementwise vector form. Those keep V = 1 and
 // behave exactly as before.
+static llvm::cl::opt<bool> StoreRows(
+    "lggpu-wide-store-rows",
+    llvm::cl::desc("Store a widened value through 128-bit rows"),
+    llvm::cl::Hidden, llvm::cl::init(false));
+
 static llvm::cl::opt<unsigned> WideItems(
     "lggpu-wide-items",
     llvm::cl::desc("Work-items one lane handles per iteration (1 = scalar)"),
@@ -296,6 +301,43 @@ static bool widenable(Value *V, const WidePlan &Plan, unsigned Depth,
       return false;
   return true;
 }
+
+static constexpr unsigned WideRowBytes = 16;
+
+static bool canSplitRows(Type *VecTy, unsigned V) {
+  auto *VT = dyn_cast<FixedVectorType>(VecTy);
+  if (!VT || V % 4 != 0 || V < 8)
+    return false;
+  Type *E = VT->getElementType();
+  return E->isFloatTy() || E->isIntegerTy(32);
+}
+
+// Store the wide value as 128-bit rows.  A store of an illegal 32-byte vector
+// is split into eight b32 rows by ISel, each with its own 64-bit address; the
+// quad type is a legal value here (VGPR128), so building the rows explicitly
+// turns eight stores and eight addresses into two of each.  The lane
+// extract/insert pair folds into the scalar registers the value already lives
+// in (journal section 86.16).
+static void storeRowValues(IRBuilder<> &B, Value *Val, Value *VecAddr,
+                           unsigned V, Align A, unsigned AS) {
+  Type *I32 = B.getInt32Ty();
+  Type *RowI = FixedVectorType::get(I32, 4);
+  for (unsigned R = 0; R < V / 4; ++R) {
+    Value *Row = PoisonValue::get(RowI);
+    for (unsigned K = 0; K < 4; ++K) {
+      Value *E = B.CreateExtractElement(Val, R * 4 + K);
+      if (E->getType() != I32)
+        E = B.CreateBitCast(E, I32);
+      Row = B.CreateInsertElement(Row, E, K);
+    }
+    Value *Bytes =
+        B.CreateBitCast(VecAddr, PointerType::get(B.getInt8Ty(), AS));
+    Value *P = B.CreateGEP(B.getInt8Ty(), Bytes,
+                           B.getInt32(R * WideRowBytes), "wide.srow");
+    B.CreateAlignedStore(Row, B.CreateBitCast(P, RowI->getPointerTo(AS)), A);
+  }
+}
+
 
 // The vector form of \p V: loads become vector loads, arithmetic becomes the
 // same opcode over vector operands, everything uniform is splatted.
@@ -473,7 +515,10 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
   for (StoreInst *S : Plan.Stores) {
     Value *Val = widen(S->getValueOperand(), Plan, B, VecTy, AS, Map);
     Value *Ptr = vectorAddress(B, Plan, S->getPointerOperand(), VecTy, AS);
-    B.CreateAlignedStore(Val, Ptr, Plan.VecAlign);
+    if (StoreRows && canSplitRows(VecTy, V))
+      storeRowValues(B, Val, Ptr, V, Plan.VecAlign, AS);
+    else
+      B.CreateAlignedStore(Val, Ptr, Plan.VecAlign);
   }
   for (StoreInst *S : Plan.Stores)
     S->eraseFromParent();
