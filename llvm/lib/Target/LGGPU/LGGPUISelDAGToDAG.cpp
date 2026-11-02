@@ -572,6 +572,15 @@ static ISD::CondCode invertFPCondCode(ISD::CondCode CC) {
 // shapes have to be recognised; the select must really be a boolean
 // materialisation (true / false constants), otherwise the condition is not a
 // plain comparison and we leave it unselected (loud failure, no wrong code).
+/// True when \p Chain already ends in a completion check, i.e. every memory
+/// class is drained. A control transfer needs that drain; emitting a second
+/// check right after one re-drains an empty pipe, and on this target a check
+/// costs about 170 cycles, which is a third of a group-loop iteration
+/// (journal/lg200/lacm-vs-native-20261101.md section 81).
+static bool chainEndsInCompletionCheck(SDValue Chain) {
+  return Chain->isMachineOpcode() && Chain->getMachineOpcode() == LGGPU::CHECK;
+}
+
 static bool matchBranchCond(SDValue Cond, SDValue &LHS, SDValue &RHS,
                             ISD::CondCode &CC) {
   if (Cond.getOpcode() == ISD::SELECT_CC) {
@@ -5245,9 +5254,13 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     if (LHS.getValueType() == MVT::i32 && isFirstLaneValue(LHS) &&
         Zero && Zero->isZero() && (CC == ISD::SETEQ || CC == ISD::SETNE)) {
       SDLoc DL(N);
-      SDValue CheckOps[] = {CurDAG->getTargetConstant(15, DL, MVT::i32), Chain};
-      SDNode *Check = CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps);
-      SDValue Ops[] = {LHS, Dest, SDValue(Check, 0)};
+      SDValue BranchChain = Chain;
+      if (!chainEndsInCompletionCheck(Chain)) {
+         SDValue CheckOps[] = {CurDAG->getTargetConstant(15, DL, MVT::i32), Chain};
+         BranchChain = SDValue(
+             CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps), 0);
+      }
+      SDValue Ops[] = {LHS, Dest, BranchChain};
       ReplaceNode(N, CurDAG->getMachineNode(
           CC == ISD::SETNE ? LGGPU::CB : LGGPU::CZB, DL, MVT::Other, Ops));
       return;
@@ -5354,12 +5367,15 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     // A scheduler may place CHECK on either side of that compare without
     // changing this dependency; require the branch to wait in both shapes.
     SDValue ChkMask = CurDAG->getTargetConstant(15, DL, MVT::i32);
-    SDValue ChkOps[] = {ChkMask, Chain};
-    SDNode *Chk =
-        CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps);
+    SDValue BranchChain = Chain;
+    if (!chainEndsInCompletionCheck(Chain)) {
+       SDValue ChkOps[] = {ChkMask, Chain};
+       BranchChain = SDValue(
+           CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps), 0);
+    }
     // czb: branch to Dest when the (inverted) mask is zero.  Declared
     // operands first, chain LAST (see the load/store cases).
-    SDValue BrOps[] = {SDValue(And, 0), Dest, SDValue(Chk, 0)};
+    SDValue BrOps[] = {SDValue(And, 0), Dest, BranchChain};
     SDNode *Br = CurDAG->getMachineNode(LGGPU::CZB, DL, MVT::Other, BrOps);
     ReplaceNode(N, Br);
     return;
@@ -5516,9 +5532,13 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     SDNode *And =
         CurDAG->getMachineNode(LGGPU::S_AND_B32, DL, MVT::i32, AndOps);
     SDValue ChkMask = CurDAG->getTargetConstant(15, DL, MVT::i32);
-    SDValue ChkOps[] = {ChkMask, Chain};
-    SDNode *Chk = CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps);
-    SDValue BrOps[] = {SDValue(And, 0), Dest, SDValue(Chk, 0)};
+    SDValue BranchChain = Chain;
+    if (!chainEndsInCompletionCheck(Chain)) {
+       SDValue ChkOps[] = {ChkMask, Chain};
+       BranchChain = SDValue(
+           CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps), 0);
+    }
+    SDValue BrOps[] = {SDValue(And, 0), Dest, BranchChain};
     ReplaceNode(N, CurDAG->getMachineNode(LGGPU::CZB, DL, MVT::Other, BrOps));
     return;
   }
