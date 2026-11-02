@@ -105,45 +105,52 @@ public:
   static char ID;
   LGGPUFlatLoadFence() : MachineFunctionPass(ID) {}
 
-  /// True if \p Later defines a register any instruction in \p Run defines.
+  /// True when \p Later defines a register that overlaps any run result.
   /// Skipping such an instruction over a pending load would make the two
   /// writes race for the same register, so it ends the run as well.
+  ///
+  /// The comparison must be register overlap, not register identity: a 64-bit
+  /// flat load defines the pair `v8_v9` while its consumer names `v8`, and
+  /// exact identity misses that dependency.  This backend learned it the hard
+  /// way -- the delayed-fence scan silently walked a `v_add_u32 ... v8 ...`
+  /// past the `load_v_flat_b64 -> v8_v9` that defined it until
+  /// `tools/check_fence_order.py` flagged the emitted assembly
+  /// (journal/lg200/lacm-vs-native-20261101.md section 54).
   static bool overwritesRunResult(const MachineInstr &Later,
-                                  ArrayRef<MachineInstr *> Run) {
+                                  ArrayRef<MachineInstr *> Run,
+                                  const TargetRegisterInfo *TRI) {
     for (const MachineOperand &MO : Later.explicit_operands()) {
-      if (!MO.isReg() || !MO.isDef())
+      if (!MO.isReg() || !MO.isDef() || !MO.getReg().isValid())
         continue;
       for (const MachineInstr *Earlier : Run)
         for (const MachineOperand &Def : Earlier->explicit_operands())
-          if (Def.isReg() && Def.isDef() && Def.getReg() == MO.getReg())
+          if (Def.isReg() && Def.isDef() && Def.getReg().isValid() &&
+              TRI->regsOverlap(Def.getReg(), MO.getReg()))
             return true;
     }
     return false;
   }
 
-  /// True if \p Later reads a register defined by any instruction in \p Run.
+  /// True if \p Later reads a register overlapping any run result.
   /// Such a load must be fenced before it runs, so a run never swallows it.
   static bool readsRunResult(const MachineInstr &Later,
-                             ArrayRef<MachineInstr *> Run) {
+                             ArrayRef<MachineInstr *> Run,
+                             const TargetRegisterInfo *TRI) {
     for (const MachineOperand &MO : Later.explicit_operands()) {
-      if (!MO.isReg() || !MO.isUse())
+      if (!MO.isReg() || !MO.isUse() || !MO.getReg().isValid())
         continue;
-      for (const MachineInstr *Earlier : Run) {
-        bool Defined = false;
+      for (const MachineInstr *Earlier : Run)
         for (const MachineOperand &Def : Earlier->explicit_operands())
-          if (Def.isReg() && Def.isDef() && Def.getReg() == MO.getReg()) {
-            Defined = true;
-            break;
-          }
-        if (Defined)
-          return true;
-      }
+          if (Def.isReg() && Def.isDef() && Def.getReg().isValid() &&
+              TRI->regsOverlap(Def.getReg(), MO.getReg()))
+            return true;
     }
     return false;
   }
 
   bool runOnMachineFunction(MachineFunction &MF) override {
     const TargetInstrInfo *TII = MF.getSubtarget<LGGPUSubtarget>().getInstrInfo();
+    const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
     bool Changed = false;
     for (MachineBasicBlock &MBB : MF) {
       for (auto It = MBB.begin(); It != MBB.end();) {
@@ -157,7 +164,7 @@ public:
         SmallVector<MachineInstr *, 8> Run{&*It};
         auto Fused = std::next(It);
         while (isFusableLoad(*It) && Fused != MBB.end() &&
-               isFusableLoad(*Fused) && !readsRunResult(*Fused, Run)) {
+               isFusableLoad(*Fused) && !readsRunResult(*Fused, Run, TRI)) {
           Run.push_back(&*Fused);
           ++Fused;
         }
@@ -169,7 +176,7 @@ public:
         if (FlatFenceLate) {
           auto Scan = std::next(MachineBasicBlock::iterator(Run.back()));
           while (Scan != MBB.end()) {
-            if (readsRunResult(*Scan, Run) || overwritesRunResult(*Scan, Run) ||
+            if (readsRunResult(*Scan, Run, TRI) || overwritesRunResult(*Scan, Run, TRI) ||
                 isLateFenceBoundary(*Scan))
               break;
             if (isFusableLoad(*Scan))
@@ -183,7 +190,7 @@ public:
         MachineBasicBlock::iterator InsertAt = std::next(MachineBasicBlock::iterator(Last));
         if (FlatFenceLate) {
           for (auto Scan = InsertAt; Scan != MBB.end(); ++Scan) {
-            if (readsRunResult(*Scan, Run) || overwritesRunResult(*Scan, Run) ||
+            if (readsRunResult(*Scan, Run, TRI) || overwritesRunResult(*Scan, Run, TRI) ||
                 isLateFenceBoundary(*Scan)) {
               InsertAt = Scan;
               break;
