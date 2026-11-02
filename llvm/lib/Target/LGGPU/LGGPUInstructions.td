@@ -205,6 +205,19 @@ def READ_ENV_REG : Instruction {
   let isConvergent = 1;
 }
 
+// User SGPR read: one instruction, `v_mov_b32 vdst, sN`. The dispatch packet
+// writes those scalars before the shader starts, so this is the only way to
+// see a value the launch itself supplied (kernarg pointer, dispatch ids).
+def READ_SGPR : Instruction {
+  let Namespace = "LGGPU";
+  let OutOperandList = (outs VGPROp:$vdst);
+  let InOperandList = (ins i32imm:$idx);
+  let isPseudo = 1;
+  let Size = 8; // v_mov_b32 vdst, sN
+  let mayLoad = 0; let mayStore = 0; let hasSideEffects = 1;
+  let isConvergent = 1;
+}
+
 // The legacy row encodes RD8, but its tested SCC form has no ordinary
 // scalar-register output. Keep this flag def explicit instead of inventing
 // an unused SGPR result or treating its flag as an untracked side effect.

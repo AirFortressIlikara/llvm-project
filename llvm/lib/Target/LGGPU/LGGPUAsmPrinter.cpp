@@ -45,6 +45,23 @@ void LGGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
         .addReg(LGGPU::S0).addImm(0).addImm(0));
     return;
   }
+  if (MI->getOpcode() == LGGPU::READ_SGPR) {
+    // One instruction: the dispatch packet wrote this scalar before the shader
+    // started, so reading it is a plain register move, not a memory access.
+    static const MCRegister kUserSGPR[32] = {
+        LGGPU::S0,  LGGPU::S1,  LGGPU::S2,  LGGPU::S3,  LGGPU::S4,  LGGPU::S5,
+        LGGPU::S6,  LGGPU::S7,  LGGPU::S8,  LGGPU::S9,  LGGPU::S10, LGGPU::S11,
+        LGGPU::S12, LGGPU::S13, LGGPU::S14, LGGPU::S15, LGGPU::S16, LGGPU::S17,
+        LGGPU::S18, LGGPU::S19, LGGPU::S20, LGGPU::S21, LGGPU::S22, LGGPU::S23,
+        LGGPU::S24, LGGPU::S25, LGGPU::S26, LGGPU::S27, LGGPU::S28, LGGPU::S29,
+        LGGPU::S30, LGGPU::S31};
+    unsigned Idx = MI->getOperand(1).getImm();
+    assert(Idx < 32 && "index range checked during selection");
+    EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::V_MOV_B32)
+        .addReg(MI->getOperand(0).getReg()).addReg(LGGPU::P0)
+        .addReg(kUserSGPR[Idx]).addImm(0).addImm(0));
+    return;
+  }
   if (MI->getOpcode() == LGGPU::LEGACY_NE_SCC) {
     // RD8=0x80 names SCC. A normal RD8 must not be advertised as a value:
     // KCD counterexamples show that the ordinary scalar word is not written.

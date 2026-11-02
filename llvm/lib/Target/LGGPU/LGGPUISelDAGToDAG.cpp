@@ -1284,6 +1284,22 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
           CurDAG->getVTList(MVT::i32, MVT::Other), Ops));
       return;
     }
+    if (ID && ID->getZExtValue() == Intrinsic::lggpu_getsgpr) {
+      SDLoc DL(N);
+      // Same shape as the environment read: operand 0 is the id, operand 1 the
+      // chain, operand 2 the literal SGPR number.
+      auto *Sel = dyn_cast<ConstantSDNode>(N->getOperand(2));
+      if (!Sel)
+        report_fatal_error("LGGPU user SGPR read requires a literal index");
+      if (Sel->getZExtValue() > 31)
+        report_fatal_error("LGGPU user SGPR read covers s0-s31 only");
+      SDValue Ops[] = {CurDAG->getTargetConstant(uint32_t(Sel->getZExtValue()), DL,
+                                                 MVT::i32),
+                       N->getOperand(0)};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::READ_SGPR, DL,
+          CurDAG->getVTList(MVT::i32, MVT::Other), Ops));
+      return;
+    }
     if (ID) {
       unsigned Opcode = 0;
       switch (ID->getZExtValue()) {

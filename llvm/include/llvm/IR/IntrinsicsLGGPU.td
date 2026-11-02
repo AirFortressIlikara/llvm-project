@@ -56,6 +56,14 @@ let TargetPrefix = "lggpu" in {
   def int_lggpu_getreg : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn,
        ImmArg<ArgIndex<0>>]>;
+  // User SGPR read. The dispatch packet fills the first scalar registers
+  // before the shader starts (s6-s7 carry the kernarg pointer in the vendor's
+  // own object, see journal 72), so a per-launch value can live there instead
+  // of in the hidden geometry block. The index is an immediate physical SGPR
+  // number; like getreg the read is a side effect and cannot be duplicated.
+  def int_lggpu_getsgpr : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn,
+       ImmArg<ArgIndex<0>>]>;
   // Raw formatted load, one component, format taken from the resource
   // descriptor at the descriptor base with offset zero.  The public format
   // decode is UNRESOLVED; with the verified raw descriptor the word passes
