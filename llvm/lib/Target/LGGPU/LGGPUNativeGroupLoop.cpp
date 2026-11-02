@@ -339,6 +339,28 @@ static void storeRowValues(IRBuilder<> &B, Value *Val, Value *VecAddr,
 }
 
 
+// A store whose value is exactly one of the plan's loads needs no wide value
+// at all: the rows can go straight from the load to the store, which keeps the
+// quad type on both sides and turns sixteen addresses into four for a copy
+// kernel (journal section 86.16).
+static void copyRows(IRBuilder<> &B, Value *LoadAddr, Value *StoreAddr,
+                     unsigned V, Align A, unsigned AS) {
+  Type *RowI = FixedVectorType::get(B.getInt32Ty(), 4);
+  for (unsigned R = 0; R < V / 4; ++R) {
+    Value *LBytes =
+        B.CreateBitCast(LoadAddr, PointerType::get(B.getInt8Ty(), AS));
+    Value *SBase =
+        B.CreateBitCast(StoreAddr, PointerType::get(B.getInt8Ty(), AS));
+    Value *LP = B.CreateGEP(B.getInt8Ty(), LBytes,
+                            B.getInt32(R * WideRowBytes), "wide.cpld");
+    Value *Row = B.CreateAlignedLoad(
+        RowI, B.CreateBitCast(LP, RowI->getPointerTo(AS)), A, "wide.cpval");
+    Value *SP = B.CreateGEP(B.getInt8Ty(), SBase,
+                            B.getInt32(R * WideRowBytes), "wide.cpst");
+    B.CreateAlignedStore(Row, B.CreateBitCast(SP, RowI->getPointerTo(AS)), A);
+  }
+}
+
 // The vector form of \p V: loads become vector loads, arithmetic becomes the
 // same opcode over vector operands, everything uniform is splatted.
 static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
@@ -512,9 +534,19 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
     FirstMem = Plan.Stores[0];
   IRBuilder<> B(FirstMem);
   DenseMap<Value *, Value *> Map;
+  SmallPtrSet<LoadInst *, 8> CopiedRows;
   for (StoreInst *S : Plan.Stores) {
-    Value *Val = widen(S->getValueOperand(), Plan, B, VecTy, AS, Map);
     Value *Ptr = vectorAddress(B, Plan, S->getPointerOperand(), VecTy, AS);
+    auto *Src = dyn_cast<LoadInst>(S->getValueOperand());
+    if (StoreRows && Src && is_contained(Plan.Loads, Src) &&
+        canSplitRows(VecTy, V)) {
+      Value *LoadAddr =
+          vectorAddress(B, Plan, Src->getPointerOperand(), VecTy, AS);
+      copyRows(B, LoadAddr, Ptr, V, Plan.VecAlign, AS);
+      CopiedRows.insert(Src);
+      continue;
+    }
+    Value *Val = widen(S->getValueOperand(), Plan, B, VecTy, AS, Map);
     if (StoreRows && canSplitRows(VecTy, V))
       storeRowValues(B, Val, Ptr, V, Plan.VecAlign, AS);
     else
