@@ -315,9 +315,23 @@ static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
     SmallVector<Value *, 3> Ops;
     for (Value *Arg : Call->args())
       Ops.push_back(widen(Arg, Plan, B, VecTy, AS, Map));
-    Function *Vec = Intrinsic::getOrInsertDeclaration(
-        Call->getModule(), Intrinsic::fmuladd, {VecTy});
-    Result = B.CreateCall(Vec, Ops);
+    // A fused multiply-add has to stay fused: ISel expands an illegal vector
+    // FMA to a multiply plus an add, and the scalar form is what selects this
+    // target's fused v_mac_f32.  Emit one scalar call per element and rebuild
+    // the vector; the extracts and inserts fold into the loads and stores that
+    // produced and consume them (journal section 86.3).
+    Function *Scalar = Intrinsic::getOrInsertDeclaration(
+        Call->getModule(), Intrinsic::fmuladd, {Plan.Elem});
+    const unsigned V = elementsOf(VecTy);
+    Value *Acc = PoisonValue::get(VecTy);
+    for (unsigned E = 0; E < V; ++E) {
+      SmallVector<Value *, 3> Elems;
+      for (Value *Op : Ops)
+        Elems.push_back(B.CreateExtractElement(Op, E));
+      Value *Fused = B.CreateCall(Scalar, Elems);
+      Acc = B.CreateInsertElement(Acc, Fused, E);
+    }
+    Result = Acc;
   } else {
     auto *O = cast<Operator>(V);
     SmallVector<Value *, 2> Ops;
