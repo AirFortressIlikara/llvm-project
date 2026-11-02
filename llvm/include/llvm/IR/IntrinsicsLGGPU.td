@@ -437,16 +437,13 @@ let TargetPrefix = "lggpu" in {
   // is loop invariant and the work-group loop can hoist it (journal section 60).
   def int_lggpu_opencl_kernarg : Intrinsic<[llvm_i64_ty], [llvm_i32_ty],
       [IntrNoMem, IntrWillReturn, ImmArg<ArgIndex<0>>]>;
-  // The wave lane number. It is constant for the whole dispatch, so it must be
-  // hoistable: the work-group loop (LGGPUNativeGroupLoop) rebuilds the global
-  // index every iteration out of this value, and when the call was marked
-  // side-effecting LICM could not hoist it, so the lane -> (lane % wg,
-  // lane / wg) expansion (about forty instructions, since the ISA has no
-  // integer divide) was re-emitted for every group in the loop. Dropping
-  // IntrHasSideEffects and adding IntrSpeculatable lets that whole chain move
-  // to the preheader; Convergent stays because the value is per-wave state.
+  // The wave lane number. It keeps the chained form the selector implements
+  // (V_THREADID_U32 takes the DAG chain so a mask change stays ordered before
+  // the read); the work-group loop hoists the call itself, see
+  // LGGPUNativeGroupLoop, because the value is per-wave state and every group
+  // in the loop would otherwise rebuild the lane and its remainder by hand.
   def int_lggpu_thread_id : Intrinsic<[llvm_i32_ty], [],
-      [IntrNoMem, IntrSpeculatable, IntrConvergent, IntrWillReturn]>;
+      [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   // Explicit native P0 state change. Callers must restore the entry mask
   // before returning or consuming an interface configured for that mask.
   // The literal form makes the exact transition visible in emitted code.

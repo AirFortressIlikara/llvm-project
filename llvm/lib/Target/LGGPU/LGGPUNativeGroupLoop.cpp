@@ -43,6 +43,59 @@ enum {
   SlotWorkDim = 18,
 };
 
+
+// Move pure instructions of the loop body into the preheader. Only the block
+// that used to be the entry is considered: it dominates the whole region, so
+// its instructions execute once per dispatch either way, and moving them up
+// cannot introduce a value that is undefined on some path.
+static void HoistLoopInvariants(BasicBlock &Body, BasicBlock *Preheader) {
+  bool Changed = true;
+  while (Changed) {
+    Changed = false;
+    for (Instruction &I : make_early_inc_range(Body)) {
+      if (isa<PHINode>(I) || I.isTerminator() || isa<AllocaInst>(I))
+        continue;
+      // A call that may write memory (a store builtin, a fence) has to stay
+      // where it is; so does anything that reads memory the loop just wrote.
+      // The lane number is per-wave state: it is constant for every group in
+      // this loop, so reading it once before the loop is both cheaper (the
+      // lane -> lane % wg / wg expansion costs about forty instructions, the
+      // ISA has no integer divide) and more faithful than re-reading it inside
+      // a possibly narrowed mask. Every other side-effecting instruction stays.
+      if (auto *Call = dyn_cast<CallInst>(&I))
+        if (Function *Callee = Call->getCalledFunction())
+          if (Callee->getIntrinsicID() == Intrinsic::lggpu_thread_id) {
+            I.moveBefore(Preheader->getTerminator());
+            Changed = true;
+            continue;
+          }
+      if (I.mayHaveSideEffects() || I.mayReadFromMemory())
+        continue;
+      // The group-offset reads are the one thing in this block that does vary
+      // with the loop counter; they are rewritten below, and their consumer
+      // names the loop index, so they must stay in the body.
+      if (auto *Call = dyn_cast<CallInst>(&I))
+        if (Function *Callee = Call->getCalledFunction())
+          if (Callee->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry)
+            continue;
+      bool Invariant = true;
+      for (Value *Operand : I.operands()) {
+        auto *OperandInst = dyn_cast<Instruction>(Operand);
+        if (!OperandInst)
+          continue; // argument or constant
+        if (OperandInst->getParent() != Preheader) {
+          Invariant = false;
+          break;
+        }
+      }
+      if (!Invariant)
+        continue;
+      I.moveBefore(Preheader->getTerminator());
+      Changed = true;
+    }
+  }
+}
+
 class LGGPUNativeGroupLoop : public FunctionPass {
 public:
   static char ID;
@@ -138,6 +191,16 @@ public:
         continue;
       Call->moveBefore(Preheader->getTerminator());
     }
+
+    // Everything the record reads feed is invariant too, and the body block is
+    // the old entry block, so the whole index computation would be re-executed
+    // for every work-group. That computation is not cheap: `local_id` is
+    // `thread_id % local_size` and the ISA has no integer divide, so the
+    // lowering expands it into a trial-subtraction chain of about forty
+    // instructions (journal section 77). Hoist pure instructions out of the
+    // body until nothing moves: the lane number, its remainder and quotient
+    // then cost one expansion per dispatch instead of one per work-group.
+    HoistLoopInvariants(*OldEntry, Preheader);
 
     B.SetInsertPoint(Latch);
     Value *Next = B.CreateAdd(Group, B.getInt32(1), "groups.next");
