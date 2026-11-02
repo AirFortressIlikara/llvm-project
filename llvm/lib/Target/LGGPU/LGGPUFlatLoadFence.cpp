@@ -90,6 +90,22 @@ public:
   static char ID;
   LGGPUFlatLoadFence() : MachineFunctionPass(ID) {}
 
+  /// True if \p Later defines a register any instruction in \p Run defines.
+  /// Skipping such an instruction over a pending load would make the two
+  /// writes race for the same register, so it ends the run as well.
+  static bool overwritesRunResult(const MachineInstr &Later,
+                                  ArrayRef<MachineInstr *> Run) {
+    for (const MachineOperand &MO : Later.explicit_operands()) {
+      if (!MO.isReg() || !MO.isDef())
+        continue;
+      for (const MachineInstr *Earlier : Run)
+        for (const MachineOperand &Def : Earlier->explicit_operands())
+          if (Def.isReg() && Def.isDef() && Def.getReg() == MO.getReg())
+            return true;
+    }
+    return false;
+  }
+
   /// True if \p Later reads a register defined by any instruction in \p Run.
   /// Such a load must be fenced before it runs, so a run never swallows it.
   static bool readsRunResult(const MachineInstr &Later,
@@ -130,13 +146,30 @@ public:
           Run.push_back(&*Fused);
           ++Fused;
         }
+        // Late mode also *reaches* further: an instruction that neither reads
+        // nor overwrites this run's results does not force the wait, so the
+        // fence can cover every independent load up to the first real observer.
+        // That is what turns "one fence per load" into "one fence per consumer
+        // point" on kernels with several independent loads.
+        if (FlatFenceLate) {
+          auto Scan = std::next(MachineBasicBlock::iterator(Run.back()));
+          while (Scan != MBB.end()) {
+            if (readsRunResult(*Scan, Run) || overwritesRunResult(*Scan, Run) ||
+                isLateFenceBoundary(*Scan))
+              break;
+            if (isFusableLoad(*Scan))
+              Run.push_back(&*Scan);
+            ++Scan;
+          }
+        }
         MachineInstr *Last = Run.back();
         // Where does the first observer of this run live?  Only the late mode
         // asks: the default keeps the fence immediately after the loads.
         MachineBasicBlock::iterator InsertAt = std::next(MachineBasicBlock::iterator(Last));
         if (FlatFenceLate) {
           for (auto Scan = InsertAt; Scan != MBB.end(); ++Scan) {
-            if (readsRunResult(*Scan, Run) || isLateFenceBoundary(*Scan)) {
+            if (readsRunResult(*Scan, Run) || overwritesRunResult(*Scan, Run) ||
+                isLateFenceBoundary(*Scan)) {
               InsertAt = Scan;
               break;
             }
