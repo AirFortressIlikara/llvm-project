@@ -39,7 +39,23 @@ using namespace llvm;
 #define DEBUG_TYPE "lggpu-isel"
 #define PASS_NAME "LGGPU DAG->DAG Pattern Instruction Selection"
 
-namespace {
+/// Which completion classes a control-transfer CHECK waits for
+/// (INST_LO[3:0]): bit0=k, bit1=vm, bit2=vs, bit3=sm.  Every branch in this
+/// backend drains all four classes before the wave transfers control, because
+/// the scheduler here does not model per-class outstanding operations.  That
+/// is one drain per group-loop iteration on top of the load fence, so the
+/// classes it actually needs are worth measuring: 15 stays the default, and
+/// the compile command passes -lggpu-completion-mask from the environment so a
+/// sweep needs a rebuild of nothing (journal section 86).
+static llvm::cl::opt<unsigned> CompletionMask(
+    "lggpu-completion-mask",
+    llvm::cl::desc("Completion classes a control-transfer CHECK waits for"),
+    llvm::cl::Hidden, llvm::cl::init(15));
+
+static unsigned completionMask() {
+  const unsigned Mask = CompletionMask & 0xf;
+  return Mask ? Mask : 15;
+}
 
 static bool isBufferDescriptorID(unsigned ID) {
   return ID == Intrinsic::lggpu_buffer_descriptor ||
@@ -5256,7 +5272,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       SDLoc DL(N);
       SDValue BranchChain = Chain;
       if (!chainEndsInCompletionCheck(Chain)) {
-         SDValue CheckOps[] = {CurDAG->getTargetConstant(15, DL, MVT::i32), Chain};
+         SDValue CheckOps[] = {CurDAG->getTargetConstant(completionMask(), DL, MVT::i32), Chain};
          BranchChain = SDValue(
              CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps), 0);
       }
@@ -5366,7 +5382,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     // The chain orders the wait before CZB, not before the chain-free compare.
     // A scheduler may place CHECK on either side of that compare without
     // changing this dependency; require the branch to wait in both shapes.
-    SDValue ChkMask = CurDAG->getTargetConstant(15, DL, MVT::i32);
+    SDValue ChkMask = CurDAG->getTargetConstant(completionMask(), DL, MVT::i32);
     SDValue BranchChain = Chain;
     if (!chainEndsInCompletionCheck(Chain)) {
        SDValue ChkOps[] = {ChkMask, Chain};
@@ -5531,7 +5547,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     SDValue AndOps[] = {Pred, Mask};
     SDNode *And =
         CurDAG->getMachineNode(LGGPU::S_AND_B32, DL, MVT::i32, AndOps);
-    SDValue ChkMask = CurDAG->getTargetConstant(15, DL, MVT::i32);
+    SDValue ChkMask = CurDAG->getTargetConstant(completionMask(), DL, MVT::i32);
     SDValue BranchChain = Chain;
     if (!chainEndsInCompletionCheck(Chain)) {
        SDValue ChkOps[] = {ChkMask, Chain};
