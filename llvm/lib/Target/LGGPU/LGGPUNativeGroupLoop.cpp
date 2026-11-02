@@ -146,7 +146,7 @@ static llvm::cl::opt<unsigned> GroupUnroll(
 static llvm::cl::opt<bool> StoreRows(
     "lggpu-wide-store-rows",
     llvm::cl::desc("Store a widened value through 128-bit rows"),
-    llvm::cl::Hidden, llvm::cl::init(false));
+    llvm::cl::Hidden, llvm::cl::init(true));
 
 static llvm::cl::opt<unsigned> WideItems(
     "lggpu-wide-items",
