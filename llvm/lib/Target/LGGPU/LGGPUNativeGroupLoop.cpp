@@ -114,6 +114,370 @@ static llvm::cl::opt<unsigned> GroupUnroll(
     llvm::cl::desc("Work-groups inlined per iteration of the native group loop"),
     llvm::cl::init(0));
 
+// One wave, one 128-byte request: that is the ceiling this target hits on a
+// streaming kernel, and it is not a fence problem -- `tools/opencl_vec_probe.c`
+// measures the same copy at 509 MB/s with one float per work-item and 1279 MB/s
+// with a float4 (journal section 84). Four times the bytes per wave buys 2.5x,
+// so the way up is to make each lane move a small vector of adjacent items.
+//
+// With V items per lane the id mapping becomes `id = (group * 32 + lane) * V +
+// k`, k in [0, V). Lane 0 owns ids 0..V-1, lane 1 owns V..2V-1, so a wave still
+// reads one contiguous 32*V*4-byte span: the access stays coalesced and the
+// group count just drops by V.
+//
+// This recognises the shape that makes the rewrite exact -- every memory access
+// in the kernel indexes with one value, that value comes from the geometry
+// record, and nothing else uses it:
+//
+//   %i  = get_global_id(0)                 -> geometry arithmetic
+//   %p  = getelementptr float, ptr %base, i64 %i
+//   ... load %p / store ..., %p
+//
+// Then `%i` is a vector index: `getelementptr <V x float>, ptr %base, i64 %i`
+// addresses the V items this lane owns, and the computation between the loads
+// and the store is widened with it (uniform operands are splatted). Widening
+// only the memory would leave a scalar tree behind and the backend would
+// scalarise the access again.
+//
+// Refused, deliberately: a kernel that reads the global offset (the vector
+// index cannot absorb it), one whose id feeds anything but an address, and any
+// op in the value tree with no elementwise vector form. Those keep V = 1 and
+// behave exactly as before.
+static llvm::cl::opt<unsigned> WideItems(
+    "lggpu-wide-items",
+    llvm::cl::desc("Work-items one lane handles per iteration (1 = scalar)"),
+    llvm::cl::init(1));
+
+struct WidePlan {
+  SmallVector<LoadInst *, 4> Loads;
+  SmallVector<StoreInst *, 4> Stores;
+  Value *Index = nullptr;
+  Value *Offset = nullptr;   // global_work_offset, uniform
+  Type *Elem = nullptr;
+  llvm::Align VecAlign{1};
+};
+
+// The address of the V items this lane owns.
+//
+// `Index` is the work-item id the kernel computed, so it already contains the
+// global_work_offset; the vector index does not. Subtract the offset (a uniform
+// value from the record) to get the vector index, and shift the base by the
+// same offset in scalar elements -- then lane l, item k lands on
+// `offset + l*V + k`, which is exactly the id the scalar kernel would use.
+static Value *vectorAddress(IRBuilder<> &B, const WidePlan &Plan, Value *Ptr,
+                            Type *VecTy, unsigned AS) {
+  auto *GEP = cast<GEPOperator>(Ptr);
+  Value *Base = GEP->getPointerOperand();
+  Value *Idx = Plan.Index;
+  if (Plan.Offset) {
+    Value *Shifted = B.CreateGEP(Plan.Elem, Base, Plan.Offset, "wide.base");
+    Base = Shifted;
+    // The record word is i32 while the id the kernel computed can be i64.
+    Value *Off = Plan.Offset;
+    if (Off->getType() != Idx->getType())
+      Off = B.CreateZExt(Off, Idx->getType(), "wide.offset");
+    Idx = B.CreateSub(Idx, Off, "wide.index");
+  }
+  Value *BaseVec = B.CreateBitCast(Base, VecTy->getPointerTo(AS));
+  return B.CreateGEP(VecTy, BaseVec, Idx, "wide.addr");
+}
+
+// Is \p V computed from the geometry record? The work-item index is
+// `group * local_size + local_id + offset`, so its tree contains a geometry
+// intrinsic call.
+static bool isGeometryDerived(Value *V, unsigned Depth = 0) {
+  if (Depth > 16)
+    return false;
+  if (auto *Call = dyn_cast<CallInst>(V))
+    if (Function *Callee = Call->getCalledFunction())
+      return Callee->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry;
+  auto *O = dyn_cast<Operator>(V);
+  if (!O)
+    return false;
+  for (Value *Op : O->operands())
+    if (isGeometryDerived(Op, Depth + 1))
+      return true;
+  return false;
+}
+
+// The vector width of a splat is only known from the vector type; keeps the
+// call sites readable.
+static unsigned elementsOf(Type *VecTy) {
+  return cast<FixedVectorType>(VecTy)->getNumElements();
+}
+
+// The same value in every lane of the vector: a literal, a kernel argument, a
+// load whose address does not depend on the work-item index, or the kernarg
+// intrinsic. Anything else has to be rebuilt as a vector op.
+static bool isUniform(Value *V) {
+  if (isa<Constant>(V) || isa<Argument>(V))
+    return true;
+  if (auto *L = dyn_cast<LoadInst>(V))
+    return !isGeometryDerived(L);
+  if (auto *Call = dyn_cast<CallInst>(V))
+    if (Function *Callee = Call->getCalledFunction())
+      return Callee->getIntrinsicID() == Intrinsic::lggpu_opencl_kernarg;
+  // Arithmetic over uniforms stays uniform, and folding it as a scalar keeps
+  // wide types out of the vector registers: `trunc i64 %arg to i32` becomes one
+  // scalar trunc and a splat of the i32, instead of a <4 x i64> splat the
+  // backend has no register class for.
+  if (auto *C = dyn_cast<CastInst>(V))
+    return isUniform(C->getOperand(0));
+  if (auto *BO = dyn_cast<BinaryOperator>(V))
+    return isUniform(BO->getOperand(0)) && isUniform(BO->getOperand(1));
+  return false;
+}
+
+// Can every user of \p V be rebuilt elementwise? Memoised over the value tree,
+// because one load can feed several nodes.
+static bool widenable(Value *V, const WidePlan &Plan, unsigned Depth,
+                      SmallPtrSetImpl<Value *> &Seen) {
+  static const bool Debug = getenv("LGGPU_WIDE_DEBUG") != nullptr;
+  auto no = [&](const char *Why) {
+    if (Debug) {
+      errs() << "lggpu-wide:   not widenable (" << Why << "): ";
+      V->printAsOperand(errs(), false);
+      errs() << "\n";
+    }
+    return false;
+  };
+  if (Depth > 24)
+    return no("depth");
+  if (!Seen.insert(V).second)
+    return true;
+  if (isUniform(V))
+    return true;   // splatted
+  if (auto *L = dyn_cast<LoadInst>(V))
+    return llvm::is_contained(Plan.Loads, L) ? true : no("load outside the plan");
+  // `a[i] = b[i] + s * c[i]` comes out of clang as llvm.fmuladd, which is
+  // elementwise and has a vector form.
+  if (auto *Call = dyn_cast<CallInst>(V)) {
+    Function *Callee = Call->getCalledFunction();
+    if (!Callee || Callee->getIntrinsicID() != Intrinsic::fmuladd)
+      return no("call is not elementwise");
+    for (Value *Arg : Call->args())
+      if (!widenable(Arg, Plan, Depth + 1, Seen))
+        return false;
+    return true;
+  }
+  auto *O = dyn_cast<Operator>(V);
+  if (!O)
+    return no("not an operator");
+  switch (O->getOpcode()) {
+  case Instruction::FAdd:
+  case Instruction::FSub:
+  case Instruction::FMul:
+  case Instruction::FDiv:
+  case Instruction::Add:
+  case Instruction::Sub:
+  case Instruction::Mul:
+  case Instruction::Shl:
+  case Instruction::LShr:
+  case Instruction::AShr:
+  case Instruction::And:
+  case Instruction::Or:
+  case Instruction::Xor:
+  case Instruction::SIToFP:
+  case Instruction::UIToFP:
+  case Instruction::FPToSI:
+  case Instruction::FPToUI:
+  case Instruction::SExt:
+  case Instruction::ZExt:
+  case Instruction::Trunc:
+  case Instruction::FPExt:
+  case Instruction::FPTrunc:
+  case Instruction::BitCast:
+    break;
+  default:
+    return no("opcode has no vector form");
+  }
+  for (Value *Op : O->operands())
+    if (!widenable(Op, Plan, Depth + 1, Seen))
+      return false;
+  return true;
+}
+
+// The vector form of \p V: loads become vector loads, arithmetic becomes the
+// same opcode over vector operands, everything uniform is splatted.
+static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
+                    Type *VecTy, unsigned AS, DenseMap<Value *, Value *> &Map) {
+  if (Value *Done = Map.lookup(V))
+    return Done;
+  Value *Result = nullptr;
+  if (auto *L = dyn_cast<LoadInst>(V)) {
+    Result = B.CreateAlignedLoad(VecTy,
+                                 vectorAddress(B, Plan, L->getPointerOperand(),
+                                               VecTy, AS),
+                                 Plan.VecAlign, L->getName());
+  } else if (isUniform(V)) {
+    Result = B.CreateVectorSplat(elementsOf(VecTy), V);
+  } else if (auto *Call = dyn_cast<CallInst>(V)) {
+    SmallVector<Value *, 3> Ops;
+    for (Value *Arg : Call->args())
+      Ops.push_back(widen(Arg, Plan, B, VecTy, AS, Map));
+    Function *Vec = Intrinsic::getOrInsertDeclaration(
+        Call->getModule(), Intrinsic::fmuladd, {VecTy});
+    Result = B.CreateCall(Vec, Ops);
+  } else {
+    auto *O = cast<Operator>(V);
+    SmallVector<Value *, 2> Ops;
+    for (Value *Op : O->operands())
+      Ops.push_back(widen(Op, Plan, B, VecTy, AS, Map));
+    if (auto *BO = dyn_cast<BinaryOperator>(O)) {
+      Result = B.CreateBinOp(BO->getOpcode(), Ops[0], Ops[1]);
+    } else {
+      // A cast keeps its own element type: `trunc i64 to i32` widens to
+      // <V x i64> -> <V x i32>, not to the vector type of the stored value.
+      Type *DestTy = V->getType()->isVectorTy()
+                        ? VecTy
+                        : FixedVectorType::get(V->getType(),
+                                               elementsOf(VecTy));
+      Result = B.CreateCast(cast<CastInst>(O)->getOpcode(), Ops[0], DestTy);
+    }
+  }
+  Map[V] = Result;
+  return Result;
+}
+
+// Rewrite the kernel so one lane handles V adjacent work-items. Returns true
+// when the shape matched and the change was made.
+static bool WidenItemAccesses(Function &F, unsigned V) {
+  static const bool Debug = getenv("LGGPU_WIDE_DEBUG") != nullptr;
+  auto bail = [&](const char *Why) {
+    if (Debug)
+      errs() << "lggpu-wide: " << F.getName() << " V=" << V << ": " << Why
+             << "\n";
+    return false;
+  };
+  if (V < 2 || V > 8 || !isPowerOf2_32(V))
+    return false;
+
+  WidePlan Plan;
+  for (Instruction &I : instructions(F)) {
+    Value *Ptr = nullptr;
+    if (auto *L = dyn_cast<LoadInst>(&I))
+      Ptr = L->getPointerOperand();
+    else if (auto *S = dyn_cast<StoreInst>(&I))
+      Ptr = S->getPointerOperand();
+    else
+      continue;
+    auto *GEP = dyn_cast<GEPOperator>(Ptr);
+    if (!GEP || GEP->getNumIndices() != 1)
+      return bail("memory op is not indexed by a single-value GEP");
+    Value *Idx = GEP->getOperand(1);
+    if (Plan.Index && Idx != Plan.Index)
+      return bail("memory ops index with different values");
+    Plan.Index = Idx;
+    if (auto *L = dyn_cast<LoadInst>(&I)) {
+      if (!L->getType()->isFloatingPointTy() && !L->getType()->isIntegerTy())
+        return bail("load type is not scalar");
+      if (Plan.Elem && Plan.Elem != L->getType())
+        return bail("mixed load element types");
+      Plan.Elem = L->getType();
+      Plan.Loads.push_back(L);
+    } else {
+      auto *S = cast<StoreInst>(&I);
+      if (Plan.Elem && S->getValueOperand()->getType() != Plan.Elem)
+        return bail("mixed store element types");
+      Plan.Elem = S->getValueOperand()->getType();
+      Plan.Stores.push_back(S);
+    }
+  }
+  const unsigned ElemBits = Plan.Elem ? Plan.Elem->getPrimitiveSizeInBits() : 0;
+  if (!Plan.Index || Plan.Loads.empty() || Plan.Stores.empty())
+    return bail("no loads or no stores");
+  if (ElemBits != 32 && ElemBits != 64)
+    return bail("element is not 32 or 64 bits");
+  if (!isGeometryDerived(Plan.Index))
+    return bail("index is not geometry derived");
+  // global_work_offset is uniform: the vector index subtracts it and the base
+  // absorbs it, so a kernel launched with an offset stays exact.
+  for (Instruction &I : instructions(F))
+    if (auto *Call = dyn_cast<CallInst>(&I))
+      if (Function *Callee = Call->getCalledFunction())
+        if (Callee->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry) {
+          auto *Slot = dyn_cast<ConstantInt>(Call->getArgOperand(0));
+          if (!Slot)
+            return bail("geometry slot is not a constant");
+          if (Slot->getZExtValue() == 0)   // global offset x
+            Plan.Offset = Call;
+        }
+
+  // The id may only be used as an address. Anything else is per-work-item
+  // computation the rewrite cannot reproduce.
+  SmallPtrSet<Value *, 8> Addressed;
+  for (Instruction &I : instructions(F)) {
+    Value *Ptr = nullptr;
+    if (auto *L = dyn_cast<LoadInst>(&I))
+      Ptr = L->getPointerOperand();
+    else if (auto *S = dyn_cast<StoreInst>(&I))
+      Ptr = S->getPointerOperand();
+    else
+      continue;
+    Addressed.insert(Ptr);
+  }
+  for (User *U : Plan.Index->users())
+    if (!Addressed.count(U))
+      return bail("the work-item index has a use that is not an address");
+
+  // Every store value must be widenable and no load may escape.
+  SmallPtrSet<Value *, 32> Seen;
+  for (StoreInst *S : Plan.Stores)
+    if (!widenable(S->getValueOperand(), Plan, 0, Seen))
+      return bail("the stored value has no elementwise vector form");
+  for (LoadInst *L : Plan.Loads)
+    for (User *U : L->users()) {
+      // A load can feed a store directly (c[i] = a[i]); that user is one of
+      // the stores the rewrite rebuilds, not a tree node.
+      if (auto *S = dyn_cast<StoreInst>(U)) {
+        if (!is_contained(Plan.Stores, S))
+          return bail("a loaded value is stored by a store outside the plan");
+        continue;
+      }
+      if (!widenable(U, Plan, 0, Seen))
+        return bail("a loaded value has a user with no vector form");
+    }
+
+  // The driver places every buffer at a page boundary, so a vector access on a
+  // buffer start is aligned to the vector width. A kernel argument that is not
+  // a buffer start does not reach here: the shape check above requires the
+  // address to be `gep(base, id)` with `base` uniform.
+  Plan.VecAlign = llvm::Align(V * ElemBits / 8);
+  const unsigned AS = cast<GEPOperator>(Plan.Loads[0]->getPointerOperand())
+                          ->getPointerAddressSpace();
+  Type *VecTy = FixedVectorType::get(Plan.Elem, V);
+  Instruction *FirstMem = Plan.Loads[0];
+  if (Plan.Stores[0]->comesBefore(FirstMem))
+    FirstMem = Plan.Stores[0];
+  IRBuilder<> B(FirstMem);
+  DenseMap<Value *, Value *> Map;
+  for (StoreInst *S : Plan.Stores) {
+    Value *Val = widen(S->getValueOperand(), Plan, B, VecTy, AS, Map);
+    Value *Ptr = vectorAddress(B, Plan, S->getPointerOperand(), VecTy, AS);
+    B.CreateAlignedStore(Val, Ptr, Plan.VecAlign);
+  }
+  for (StoreInst *S : Plan.Stores)
+    S->eraseFromParent();
+  for (LoadInst *L : Plan.Loads)
+    if (L->use_empty())
+      L->eraseFromParent();
+  // The scalar tree between them is dead now; drop what only fed it so the
+  // group body stays small.
+  bool Again = true;
+  while (Again) {
+    Again = false;
+    for (Instruction &I : instructions(F)) {
+      if (I.use_empty() && !I.isTerminator() && !isa<CallInst>(I) &&
+          !I.mayHaveSideEffects()) {
+        I.eraseFromParent();
+        Again = true;
+        break;
+      }
+    }
+  }
+  return true;
+}
+
 // Move every store in the block behind every load, when alias analysis says no
 // store can be seen by a later load.
 //
@@ -267,17 +631,43 @@ public:
     Function *Geom = Intrinsic::getOrInsertDeclaration(
         F.getParent(), Intrinsic::lggpu_opencl_geometry);
 
+    // One lane may cover several adjacent work-items; see WideItemAccesses.
+    const bool Widened = WidenItemAccesses(F, WideItems);
+    // The record keeps the launch as the application issued it: global size,
+    // group count and offsets are all in the application's units. Every divide
+    // by the item width happens here, in IR, so the geometry builtins a kernel
+    // reads stay faithful and the launcher never has to know the width.
+    const unsigned WideShift =
+        WideItems > 1 ? llvm::Log2_32(WideItems) : 0;
+
     BasicBlock *OldEntry = &F.getEntryBlock();
     BasicBlock *Preheader = BasicBlock::Create(C, "groups.entry", &F, OldEntry);
     BasicBlock *Header = BasicBlock::Create(C, "groups.head", &F, OldEntry);
     BasicBlock *Latch = BasicBlock::Create(C, "groups.latch", &F, OldEntry);
     BasicBlock *Exit = BasicBlock::Create(C, "groups.exit", &F, OldEntry);
 
+    /* A kernel the vector rewrite cannot take - a reduction into an atomic, a
+     * kernel with no loads at all - still has to honour the launcher's item
+     * contract: with `-lggpu-wide-items=N` the driver divides the group count by
+     * N, so the shader must cover N times as many items per group. Instead of
+     * widening the accesses, run the whole group loop N times and stride the
+     * group offset by the submitted group count: iteration j handles the ids that
+     * used to belong to group (g + j * groups_in_this_piece). Every item is covered
+     * exactly once and the body is untouched, which is correct for any kernel.
+     * Slow, but only for the kernels the vector shape cannot describe. */
+    const bool Strided = !Widened && WideItems > 1;
+    BasicBlock *ItemHead = nullptr, *ItemLatch = nullptr;
+    if (Strided) {
+      ItemHead = BasicBlock::Create(C, "items.head", &F, OldEntry);
+      ItemLatch = BasicBlock::Create(C, "items.latch", &F, OldEntry);
+    }
+
     IRBuilder<> B(Preheader);
     // The loop bound is the group count of THIS submission, not the API grid:
     // rusticl splits a large grid into submissions of max_grid_size groups and
     // the shader must stop at the end of its own chunk. The packed word keeps
     // get_num_groups() reporting the API grid, which the CTS exercises.
+    Value *Stride = nullptr;
     Value *Packed =
         B.CreateCall(Geom, {B.getInt32(SlotPackedGeometry)}, "groups.geometry");
     Value *ChunkField = B.CreateAnd(
@@ -287,11 +677,16 @@ public:
         B.CreateICmpEQ(ChunkField, B.getInt32(0), "groups.chunk.empty");
     Value *Groups = B.CreateSelect(ChunkEmpty, B.getInt32(1), ChunkField,
                                    "groups.count");
-    B.CreateBr(Header);
+    if (WideItems > 1)
+      Groups = B.CreateLShr(B.CreateAdd(Groups, B.getInt32(WideItems - 1)),
+                            B.getInt32(WideShift), "groups.wide");
+    B.CreateBr(Strided ? ItemHead : Header);
 
     B.SetInsertPoint(Header);
     PHINode *Group = B.CreatePHI(I32, 2, "groups.index");
-    Group->addIncoming(B.getInt32(0), Preheader);
+    // With the item loop the group loop starts from the item header, not from
+    // the preheader, or the PHI's predecessors would not match.
+    Group->addIncoming(B.getInt32(0), Strided ? ItemHead : Preheader);
     B.CreateBr(OldEntry);
 
     // Every return leaves the body and moves on to the next work-group.
@@ -351,10 +746,29 @@ public:
     Step->addIncoming(B.getInt32(1), OldEntry);
     Value *Next = B.CreateAdd(Group, Step, "groups.next");
     Group->addIncoming(Next, Latch);
-    B.CreateCondBr(B.CreateICmpULT(Next, Groups), Header, Exit);
+    B.CreateCondBr(B.CreateICmpULT(Next, Groups), Header,
+                   Strided ? ItemLatch : Exit);
 
     B.SetInsertPoint(Exit);
     B.CreateRetVoid();
+
+    if (Strided) {
+      /* j * num_groups is uniform, so it is computed once per item iteration in
+       * the item header, outside the group loop's body. */
+      IRBuilder<> J(ItemHead);
+      PHINode *Item = J.CreatePHI(I32, 2, "items.index");
+      Item->addIncoming(J.getInt32(0), Preheader);
+      // The stride is the number of groups THIS submission walks (the divided
+      // chunk), not the launch-wide count: the launcher splits a large grid
+      // into pieces and each piece must tile its own range exactly.
+      Stride = J.CreateMul(Item, Groups, "items.stride");
+      J.CreateBr(Header);
+      IRBuilder<> L(ItemLatch);
+      Value *NextItem = L.CreateAdd(Item, L.getInt32(1), "items.next");
+      Item->addIncoming(NextItem, ItemLatch);
+      L.CreateCondBr(L.CreateICmpULT(NextItem, L.getInt32(WideItems)), ItemHead,
+                     Exit);
+    }
 
     // A work-group offset becomes `record + index`; the existing lowering has
     // already turned it into `group_id * local_size + local_id`, so group g
@@ -378,6 +792,29 @@ public:
       // The add itself was rewritten into a self-reference; point it back at
       // the record read so the loop index is the only varying operand.
       cast<Instruction>(Offset)->setOperand(0, Call);
+      // The loop index counts groups of (32 * V) items here, so the record's
+      // offset - still in application groups - shrinks by the same factor.
+      // Built after the rewrite above, or it would be caught by it.
+      // Only the vectorised shape works in wide groups, where group g holds
+      // 32 * V items and the index is the wide group number. The strided
+      // fallback keeps the application's group units - its whole point is that
+      // every pass looks exactly like a normal work-group to the kernel - and
+      // strides from the undivided offset instead.
+      if (Widened && WideItems > 1) {
+        Value *Base =
+            R.CreateLShr(Call, R.getInt32(WideShift), "groups.wide.base");
+        cast<Instruction>(Offset)->setOperand(0, Base);
+      }
+    }
+
+    // The item loop strides each pass over the grid by the launch-wide group
+    // count: `record + group + j * num_groups`. Folded here, after the rewrite
+    // above, so the group offset stays the single varying add the loop built.
+    if (Strided && GroupOffset) {
+      IRBuilder<> R(GroupOffset->getNextNode());
+      Value *Sum = R.CreateAdd(GroupOffset, Stride, "items.offset");
+      GroupOffset->replaceAllUsesWith(Sum);
+      cast<Instruction>(Sum)->setOperand(0, GroupOffset);
     }
 
     // The packed word above shares its storage with work_dim, so mask every
@@ -407,6 +844,10 @@ public:
     // (it already fuses independent loads within a block), which is where the
     // latency hiding comes from. The tail keeps the plain loop, so the unrolled
     // path only runs when a whole K-group body fits.
+    // The item loop below owns the latch, so the unrolled fast path (which
+    // rewires the latch) only applies to the plain vectorised shape.
+    if (Strided)
+      GroupOffset = nullptr;
     if (GroupOffset) {
       IRBuilder<> F2(Preheader->getTerminator());
       // i1, so it can be and-ed with the "a whole K-group body fits" compare.
