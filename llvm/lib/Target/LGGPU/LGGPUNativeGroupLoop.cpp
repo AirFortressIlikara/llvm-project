@@ -349,7 +349,12 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
              << "\n";
     return false;
   };
-  if (V < 2 || V > 8 || !isPowerOf2_32(V))
+  // 32 items per lane is the ceiling the splice below can express; the useful
+  // range is 2..16, because each step halves the number of group-loop
+  // iterations and the loop time is per iteration, not per byte (journal
+  // section 86.8: Copy and Add take the same 1.85 us per iteration at V=8 with
+  // 2 KB and 3 KB of traffic respectively).
+  if (V < 2 || V > 32 || !isPowerOf2_32(V))
     return false;
 
   WidePlan Plan;
