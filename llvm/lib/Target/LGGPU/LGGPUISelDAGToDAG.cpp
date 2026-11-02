@@ -26,6 +26,7 @@
 #include "llvm/CodeGen/TargetOpcodes.h"  // TargetOpcode::REG_SEQUENCE
 #include "llvm/IR/IntrinsicsLGGPU.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
+#include "llvm/Support/CommandLine.h"
 #include <utility> // std::swap for reverse-subtraction machine sources
 
 #define GET_INSTRINFO_ENUM
@@ -38,6 +39,8 @@ using namespace llvm;
 
 #define DEBUG_TYPE "lggpu-isel"
 #define PASS_NAME "LGGPU DAG->DAG Pattern Instruction Selection"
+
+namespace {
 
 /// Which completion classes a control-transfer CHECK waits for
 /// (INST_LO[3:0]): bit0=k, bit1=vm, bit2=vs, bit3=sm.  Every branch in this
