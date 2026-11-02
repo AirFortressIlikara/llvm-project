@@ -1956,12 +1956,39 @@ public:
         //  19..21  local sizes x/y/z
         // Every read is uniform for the group, so the uniformity analysis can
         // treat the intrinsic as such; only the thread ID is lane-dependent.
+        // Slots 9..21 describe the launch itself (global sizes, number of
+        // groups, work_dim, local size) and cannot change while the kernel
+        // runs, so one read at function entry serves every use.  LGGPUNativeGroupLoop
+        // already moves these reads into the loop preheader; caching them here
+        // additionally collapses repeated queries (`get_local_size` twice, say)
+        // into one intrinsic call, so the preheader holds one load per slot
+        // instead of one per query.  The group offsets (slots 6..8) are
+        // deliberately not cached: the work-group loop rewrites those per
+        // iteration (journal/lg200/lacm-vs-native-20261101.md section 58).
+        DenseMap<unsigned, Value *> GeometryCache;
         auto Geometry = [&](unsigned Slot) -> Value * {
           if (Slot > 21)
             report_fatal_error("LGGPU v5 geometry slot is out of range", false);
+          const bool Invariant = Slot >= 9;
+          if (Invariant) {
+            auto It = GeometryCache.find(Slot);
+            if (It != GeometryCache.end())
+              return It->second;
+          }
           Function *Read = Intrinsic::getOrInsertDeclaration(
               F.getParent(), Intrinsic::lggpu_opencl_geometry);
-          return B.CreateCall(Read, B.getInt32(Slot));
+          Value *V = nullptr;
+          if (Invariant) {
+            // Insert at the entry block so the value dominates the whole
+            // function, including the loop the work-group pass will add later.
+            BasicBlock &EntryB = F.getEntryBlock();
+            IRBuilder<> EntryBld(&*EntryB.getFirstInsertionPt());
+            V = EntryBld.CreateCall(Read, EntryBld.getInt32(Slot));
+            GeometryCache[Slot] = V;
+          } else {
+            V = B.CreateCall(Read, B.getInt32(Slot));
+          }
+          return V;
         };
         auto Wide = [&](Value *V) -> Value * {
           return B.CreateZExt(V, B.getInt64Ty());
