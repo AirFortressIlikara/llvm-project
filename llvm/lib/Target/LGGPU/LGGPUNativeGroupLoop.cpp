@@ -25,6 +25,7 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
+#include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Support/CommandLine.h"
 
 using namespace llvm;
@@ -113,6 +114,44 @@ static llvm::cl::opt<unsigned> GroupUnroll(
     llvm::cl::desc("Work-groups inlined per iteration of the native group loop"),
     llvm::cl::init(0));
 
+// Move every store in the block behind every load, when alias analysis says no
+// store can be seen by a later load.
+//
+// This is what makes the inlined groups pay: LGGPUFlatLoadFence fuses a run of
+// flat loads into one completion CHECK, but a store ends the run, so the shape
+// "load, check, store, load, check, store" costs one drain per group. With the
+// loads adjacent, the late-fence scan reaches over the pure address arithmetic
+// and drains once for the whole batch.
+static bool BatchLoadsBeforeStores(BasicBlock &Block, AAResults &AA) {
+  SmallVector<LoadInst *, 8> Loads;
+  SmallVector<StoreInst *, 8> Stores;
+  for (Instruction &I : Block) {
+    if (auto *L = dyn_cast<LoadInst>(&I))
+      Loads.push_back(L);
+    else if (auto *S = dyn_cast<StoreInst>(&I))
+      Stores.push_back(S);
+  }
+  if (Loads.size() < 2 || Stores.empty())
+    return false;
+  // Already batched?
+  if (Loads.back()->comesBefore(Stores.front()))
+    return true;
+  for (StoreInst *S : Stores) {
+    MemoryLocation StoreLoc = MemoryLocation::get(S);
+    for (LoadInst *L : Loads) {
+      if (!S->comesBefore(L))
+        continue; // this load is already ahead of the store
+      MemoryLocation LoadLoc = MemoryLocation::get(L);
+      if (!AA.isNoAlias(StoreLoc, LoadLoc))
+        return false;
+    }
+  }
+  Instruction *Terminator = Block.getTerminator();
+  for (StoreInst *S : Stores)
+    S->moveBefore(Terminator);
+  return true;
+}
+
 // Rewrite the loop so a whole K-group body runs in one block.
 //
 //   head:  if (index + K <= count) -> fast else -> body
@@ -125,7 +164,7 @@ static llvm::cl::opt<unsigned> GroupUnroll(
 static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader,
                             Instruction *GroupOffset, BasicBlock *Header,
                             BasicBlock *Latch, PHINode *Group, PHINode *Step,
-                            Value *Groups) {
+                            Value *Groups, AAResults &AA) {
   const unsigned K = GroupUnroll;
   if (K < 2)
     return;
@@ -177,6 +216,7 @@ static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader
   }
   B.CreateBr(Latch);
   Step->addIncoming(H.getInt32(K), Fast);
+  BatchLoadsBeforeStores(*Fast, AA);
 
   // Header now chooses the fast path, and the body is the scalar tail.
   Header->getTerminator()->eraseFromParent();
@@ -185,10 +225,14 @@ static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader
   (void)Preheader;
 }
 
+
 class LGGPUNativeGroupLoop : public FunctionPass {
 public:
   static char ID;
   LGGPUNativeGroupLoop() : FunctionPass(ID) {}
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.addRequired<AAResultsWrapperPass>();
+  }
 
   bool runOnFunction(Function &F) override {
     // Only the native OpenCL entry has a geometry record to step through.
@@ -356,7 +400,7 @@ public:
     // path only runs when a whole K-group body fits.
     if (GroupOffset)
       UnrollGroupBody(F, *OldEntry, *Preheader, GroupOffset, Header, Latch,
-                      Group, Step, Groups);
+                      Group, Step, Groups, getAnalysis<AAResultsWrapperPass>().getAAResults());
     HoistLoopInvariants(*OldEntry, Preheader);
 
     F.addFnAttr("lggpu-opencl-group-loop");
