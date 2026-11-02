@@ -67,6 +67,24 @@ static llvm::cl::opt<unsigned> FlatFenceMask(
     llvm::cl::desc("INST_LO[3:0] completion classes a flat-load fence waits on"),
     llvm::cl::init(15));
 
+/// A completion CHECK that exists only to order a flat store does not have to
+/// drain right after the store.  Nothing between the store and the end of its
+/// block reads that memory unless an instruction with a memory operand comes
+/// between them, so the drain can move to the block's terminator -- where the
+/// backend already has a control-transfer CHECK -- and merge into it.  This is
+/// what turns "one drain per store" into "one drain per block": the wide copy
+/// loop measured in journal section 86 issues three vector stores and paid four
+/// full drains per iteration for them.
+static llvm::cl::opt<bool> LateStoreFence(
+    "lggpu-late-store-fence",
+    llvm::cl::desc("Move a flat store's completion check to the block end"),
+    llvm::cl::Hidden, llvm::cl::init(true));
+
+/// The classes an existing CHECK waits for (operand 0 is the immediate mask).
+static unsigned checkMask(const MachineInstr &MI) {
+  return MI.getNumOperands() ? (unsigned)MI.getOperand(0).getImm() & 0xf : 15;
+}
+
 /// An instruction a delayed fence must stay in front of: anything that can
 /// observe memory, transfer control, or end the block.
 bool isLateFenceBoundary(const MachineInstr &MI) {
@@ -305,6 +323,54 @@ public:
         It = MachineBasicBlock::iterator(Last);
         ++It;
       }
+    }
+    if (LateStoreFence) {
+      // Second pass: a CHECK that directly follows a store only orders that
+      // store, so move it to the first instruction that can observe memory
+      // (or the block end) and merge it into the CHECK that is already there.
+      // Repeating until stable lets one merged check absorb a whole store run.
+      for (bool Again = true; Again;) {
+        Again = false;
+        for (MachineBasicBlock &MBB : MF) {
+          for (MachineBasicBlock::iterator It = MBB.begin(); It != MBB.end();
+               ++It) {
+            if (It->getOpcode() != LGGPU::CHECK)
+              continue;
+            auto Prev = std::prev(It);
+            if (Prev == MBB.end() || !Prev->mayStore())
+              continue;
+            // Where does this drain have to happen?  The first observer is a
+            // load (it may read what the store wrote), a barrier, a call, a
+            // check that is already there, or the terminator.
+            auto Drain = MBB.end();
+            for (auto Scan = std::next(It); Scan != MBB.end(); ++Scan) {
+              if (Scan->isTerminator() || Scan->mayLoad() || Scan->isBarrier() ||
+                  Scan->isCall() || Scan->getOpcode() == LGGPU::CHECK) {
+                Drain = Scan;
+                break;
+              }
+            }
+            if (Drain == MBB.end())
+              continue;
+            const unsigned Mask = checkMask(*It);
+            if (Drain->getOpcode() == LGGPU::CHECK) {
+              // Merge into the check that is already at the drain point.
+              MachineInstr *Merged = &*Drain;
+              Merged->getOperand(0).setImm(checkMask(*Merged) | Mask);
+              MBB.erase(It);
+            } else {
+              // Move to just before the observer; no memory instruction can
+              // have come between the store and here.
+              MachineInstr *Moved = &*It;
+              MBB.splice(Drain, &MBB, It);
+              (void)Moved;
+            }
+            Again = true;
+            break;
+          }
+        }
+      }
+      Changed = true;
     }
     return Changed;
   }
