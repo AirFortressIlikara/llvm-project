@@ -1996,6 +1996,47 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       ReplaceNode(N, Value.getNode());
       return;
     }
+    if (ID && ID->getZExtValue() == Intrinsic::lggpu_opencl_kernarg) {
+      auto *Offset = dyn_cast<ConstantSDNode>(N->getOperand(1));
+      MachineFunction &MF = CurDAG->getMachineFunction();
+      const Function &F = MF.getFunction();
+      Attribute Base = F.getFnAttribute("lggpu-opencl-kernarg-base");
+      if (!Offset || !Base.isValid() || Base.getValueAsString().empty())
+        report_fatal_error("LGGPU kernarg read requires the native OpenCL ABI",
+                           false);
+      uint64_t Address = 0;
+      if (Base.getValueAsString().getAsInteger(10, Address))
+        report_fatal_error("invalid native OpenCL argument-buffer address", false);
+      // The record is host-written and read-only while the kernel runs, so the
+      // read is invariant and the work-group loop may hoist it.  A 64-bit load
+      // covers a pointer argument exactly; scalar arguments truncate the result
+      // in IR, which costs nothing because the extra half is never used.
+      SDLoc DL(N);
+      uint64_t TargetAddress = Address + Offset->getZExtValue();
+      SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+      auto Move = [&](uint32_t Word) {
+        SDValue Ops[] = {Pred, CurDAG->getTargetConstant(Word, DL, MVT::i32)};
+        return SDValue(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL,
+                                              MVT::i32, Ops), 0);
+      };
+      SDValue PairOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          Move(uint32_t(TargetAddress)),
+          CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          Move(uint32_t(TargetAddress >> 32)),
+          CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      SDValue Addr = SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE,
+          DL, MVT::i64, PairOps), 0);
+      SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
+      SDValue Ops[] = {Pred, Addr, Scalar,
+          CurDAG->getTargetConstant(1, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getEntryNode()};
+      MachineSDNode *Res = CurDAG->getMachineNode(LGGPU::LOAD_V_FLAT_B64, DL,
+          CurDAG->getVTList(MVT::i64, MVT::Other), Ops);
+      ReplaceNode(N, Res);
+      return;
+    }
     if (ID && (ID->getZExtValue() == Intrinsic::lggpu_subb_imm_i32 ||
                ID->getZExtValue() == Intrinsic::lggpu_subbrev_imm_i32)) {
       SDValue Data = N->getOperand(1), Borrow = N->getOperand(3);

@@ -424,6 +424,11 @@ let TargetPrefix = "lggpu" in {
   // This is a software ABI, not a read of an undocumented hardware register.
   def int_lggpu_opencl_geometry : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
       [IntrNoMem, IntrWillReturn, ImmArg<ArgIndex<0>>]>;
+  // One 64-bit word of the kernel argument record.  Same contract as the
+  // geometry record: host-written, read-only while the kernel runs, so a read
+  // is loop invariant and the work-group loop can hoist it (journal section 60).
+  def int_lggpu_opencl_kernarg : Intrinsic<[llvm_i64_ty], [llvm_i32_ty],
+      [IntrNoMem, IntrWillReturn, ImmArg<ArgIndex<0>>]>;
   def int_lggpu_thread_id : Intrinsic<[llvm_i32_ty], [],
       [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   // Explicit native P0 state change. Callers must restore the entry mask

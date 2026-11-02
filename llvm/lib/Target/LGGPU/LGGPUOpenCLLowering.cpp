@@ -85,6 +85,12 @@ static cl::opt<bool> NativeGeometry("lggpu-opencl-native", cl::Hidden,
 
 // The launcher owns this GPU buffer. An explicit address keeps the compiler
 // independent of Mesa's allocation policy and leaves ordinary llc ABI intact.
+static cl::opt<bool> KernargIntrinsic(
+    "lggpu-opencl-kernarg-intrinsic",
+    cl::desc("Read kernel arguments once at entry through an intrinsic so the "
+             "work-group loop hoists them"),
+    cl::init(false));
+
 static cl::opt<uint64_t> KernelArgumentBase("lggpu-opencl-kernarg-base", cl::Hidden,
     cl::desc("Native OpenCL argument-buffer GPU address"), cl::init(0));
 
@@ -1267,6 +1273,70 @@ public:
     // used argument, and a full 1024-byte parameter list needs more than the
     // 128 VGPRs the hardware has. The offsets are the same naturally aligned
     // record layout the selector builds.
+    // -lggpu-opencl-kernarg-intrinsic: read each argument once, through
+    // llvm.lggpu.opencl.kernarg, at the top of the entry block.  The read is a
+    // fixed-address load of a record nothing in the kernel writes, so it is
+    // loop invariant and LGGPUNativeGroupLoop moves it into the work-group
+    // loop preheader -- one load per dispatch instead of one per work-group
+    // (journal section 60).  The lazy per-use load below stays the default
+    // because a 1024-byte parameter list cannot keep every argument live from
+    // entry to exit in 128 VGPRs, so the eager form is bounded to small lists.
+    if (KernelArgumentBase && KernargIntrinsic) {
+      const DataLayout &Layout = F.getParent()->getDataLayout();
+      SmallVector<uint64_t, 16> Offsets;
+      uint64_t Offset = 0;
+      for (const Argument &Arg : F.args()) {
+        Align Alignment = Layout.getABITypeAlign(Arg.getType());
+        uint64_t Size = Layout.getTypeAllocSize(Arg.getType()).getFixedValue();
+        if (Arg.hasByValAttr()) {
+          Size = Layout.getTypeAllocSize(
+                     Arg.getAttribute(Attribute::ByVal).getValueAsType())
+                     .getFixedValue();
+          Alignment = Align(Size);
+        }
+        Offset = alignTo(Offset, Alignment);
+        Offsets.push_back(Offset);
+        Offset += Size;
+      }
+      unsigned Used = 0;
+      bool Simple = true;
+      for (const Argument &Arg : F.args()) {
+        if (Arg.use_empty())
+          continue;
+        ++Used;
+        Type *Ty = Arg.getType();
+        if (Ty->isVectorTy() || Arg.hasByValAttr())
+          Simple = false;
+      }
+      if (Simple && Used <= 8) {
+        Function *Read = Intrinsic::getOrInsertDeclaration(
+            F.getParent(), Intrinsic::lggpu_opencl_kernarg);
+        IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
+        for (unsigned i = 0; i < F.arg_size(); ++i) {
+          Argument *Arg = F.getArg(i);
+          if (Arg->use_empty())
+            continue;
+          Type *Ty = Arg->getType();
+          Value *Word = B.CreateCall(Read, B.getInt32(uint32_t(Offsets[i])));
+          Value *Value = nullptr;
+          if (Ty->isPointerTy())
+            Value = B.CreateIntToPtr(Word, Ty);
+          else if (Ty->isIntegerTy(64))
+            Value = Word;
+          else if (Ty->isIntegerTy(32) || Ty->isIntegerTy(16) ||
+                   Ty->isIntegerTy(8))
+            Value = B.CreateTrunc(Word, Ty);
+          else if (Ty->isFloatTy())
+            Value = B.CreateBitCast(B.CreateTrunc(Word, B.getInt32Ty()), Ty);
+          else if (Ty->isDoubleTy())
+            Value = B.CreateBitCast(Word, Ty);
+          if (!Value)
+            report_fatal_error("LGGPU kernarg intrinsic: unsupported argument",
+                               false);
+          Arg->replaceAllUsesWith(Value);
+        }
+      }
+    }
     if (KernelArgumentBase) {
       const DataLayout &Layout = F.getParent()->getDataLayout();
       SmallVector<uint64_t, 16> Offsets;

@@ -116,6 +116,21 @@ public:
     // offsets is loop invariant. The intrinsic is not speculatable, so nothing
     // hoists these reads out of the new loop, and each one costs a flat-load
     // completion CHECK (~1.9 us measured per load in a 32-lane wave).
+    // Kernel argument reads go the same way: the record is host-written and
+    // read-only for the whole dispatch, so one read in the preheader serves
+    // every work-group (journal section 60).
+    SmallVector<CallInst *, 8> Kernargs;
+    for (Instruction &I : instructions(F)) {
+      auto *Call = dyn_cast<CallInst>(&I);
+      if (!Call)
+        continue;
+      Function *Callee = Call->getCalledFunction();
+      if (Callee && Callee->getIntrinsicID() == Intrinsic::lggpu_opencl_kernarg)
+        Kernargs.push_back(Call);
+    }
+    for (CallInst *Call : Kernargs)
+      Call->moveBefore(Preheader->getTerminator());
+
     for (CallInst *Call : Geometry) {
       unsigned Slot = cast<ConstantInt>(Call->getArgOperand(0))->getZExtValue();
       if (Slot == SlotGroupOffsetX || Slot == SlotGroupOffsetY ||
