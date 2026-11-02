@@ -339,29 +339,6 @@ static void storeRowValues(IRBuilder<> &B, Value *Val, Value *VecAddr,
 }
 
 
-// A store whose value is exactly one of the plan's loads needs no wide value:
-// eight-byte rows go straight from the load to the store, which halves the
-// number of addresses a copy kernel computes.  The row is a plain i64 rather
-// than a two-lane vector because a two-lane i32 vector has no selectable row
-// (the 128-bit row wedges the device, journal section 86.16).
-static void copyRows64(IRBuilder<> &B, Value *LoadAddr, Value *StoreAddr,
-                       unsigned V, Align A, unsigned AS) {
-  Type *I64 = B.getInt64Ty();
-  const unsigned Rows = V / 2;
-  for (unsigned R = 0; R < Rows; ++R) {
-    Value *LBytes =
-        B.CreateBitCast(LoadAddr, PointerType::get(B.getInt8Ty(), AS));
-    Value *SBase =
-        B.CreateBitCast(StoreAddr, PointerType::get(B.getInt8Ty(), AS));
-    Value *LP = B.CreateGEP(B.getInt8Ty(), LBytes, B.getInt32(R * 8), "wide.cpld");
-    Value *Row =
-        B.CreateAlignedLoad(I64, B.CreateBitCast(LP, I64->getPointerTo(AS)), A,
-                            "wide.cpval");
-    Value *SP = B.CreateGEP(B.getInt8Ty(), SBase, B.getInt32(R * 8), "wide.cpst");
-    B.CreateAlignedStore(Row, B.CreateBitCast(SP, I64->getPointerTo(AS)), A);
-  }
-}
-
 // The vector form of \p V: loads become vector loads, arithmetic becomes the
 // same opcode over vector operands, everything uniform is splatted.
 static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
@@ -535,19 +512,9 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
     FirstMem = Plan.Stores[0];
   IRBuilder<> B(FirstMem);
   DenseMap<Value *, Value *> Map;
-  SmallPtrSet<LoadInst *, 8> Copied;
   for (StoreInst *S : Plan.Stores) {
-    Value *Ptr = vectorAddress(B, Plan, S->getPointerOperand(), VecTy, AS);
-    auto *Src = dyn_cast<LoadInst>(S->getValueOperand());
-    if (StoreRows && Src && is_contained(Plan.Loads, Src) &&
-        canSplitRows(VecTy, V) && VecTy->getScalarType()->isFloatTy()) {
-      Value *LoadAddr =
-          vectorAddress(B, Plan, Src->getPointerOperand(), VecTy, AS);
-      copyRows64(B, LoadAddr, Ptr, V, llvm::Align(8), AS);
-      Copied.insert(Src);
-      continue;
-    }
     Value *Val = widen(S->getValueOperand(), Plan, B, VecTy, AS, Map);
+    Value *Ptr = vectorAddress(B, Plan, S->getPointerOperand(), VecTy, AS);
     if (StoreRows && canSplitRows(VecTy, V))
       storeRowValues(B, Val, Ptr, V, Plan.VecAlign, AS);
     else
