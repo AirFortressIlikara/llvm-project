@@ -31,6 +31,7 @@ bool isLGGPUNativeAtomicRMW(const AtomicRMWInst &);
 const BlockAddress *getLGGPUIndirectBlockAddress(const Value *);
 
 void initializeLGGPUFlatLoadFencePass(PassRegistry &);
+void initializeLGGPULoopLoadHoistPass(PassRegistry &);
 void initializeLGGPUUnmodelledCheckPass(PassRegistry &);
 void initializeLGGPUNarrowIntOpsPass(PassRegistry &);
 void initializeLGGPUNativeGroupLoopPass(PassRegistry &);
@@ -43,6 +44,7 @@ void initializeLGGPUUniformControlPass(PassRegistry &);
 FunctionPass *createLGGPUISelDag(LGGPUTargetMachine &TM);
 
 FunctionPass *createLGGPUFlatLoadFencePass();
+FunctionPass *createLGGPULoopLoadHoistPass();
 
 FunctionPass *createLGGPUUnmodelledCheckPass();
 FunctionPass *createLGGPUNarrowIntOpsPass();

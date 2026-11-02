@@ -18,6 +18,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void
 LLVMInitializeLGGPUTarget() {
   RegisterTargetMachine<LGGPUTargetMachine> X(getTheLGGPUTarget());
   initializeLGGPUFlatLoadFencePass(*PassRegistry::getPassRegistry());
+  initializeLGGPULoopLoadHoistPass(*PassRegistry::getPassRegistry());
   initializeLGGPUUnmodelledCheckPass(*PassRegistry::getPassRegistry());
   initializeLGGPUNarrowIntOpsPass(*PassRegistry::getPassRegistry());
   initializeLGGPUNativeGroupLoopPass(*PassRegistry::getPassRegistry());
@@ -108,7 +109,9 @@ void LGGPUPassConfig::addIRPasses() {
 
 void LGGPUPassConfig::addPreEmitPass() {
   TargetPassConfig::addPreEmitPass();
-  // Flat-load completion is the only target-specific late machine pass.
-  // Branches keep the straightforward per-block lowering from ISel.
+  // Hoisting runs *after* the fence pass on purpose: the load and the CHECK
+  // that fences it then exist as a pair, so both can move to the loop
+  // preheader together (journal section 58).
   addPass(createLGGPUFlatLoadFencePass());
+  addPass(createLGGPULoopLoadHoistPass());
 }
