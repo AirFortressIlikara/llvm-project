@@ -675,6 +675,7 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b64 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_getreg &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_getsgpr &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_fmtdesc_c1 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_buffer_descriptor16 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b96 &&
