@@ -80,7 +80,51 @@ static llvm::cl::opt<bool> LateStoreFence(
     llvm::cl::desc("Move a flat store's completion check to the block end"),
     llvm::cl::Hidden, llvm::cl::init(false));
 
+/// True when every memory operand of \p MI addresses a kernel argument, i.e.
+/// a buffer the runtime bound for this launch.  A store there has no reader
+/// inside the wave that needs the drain: it only has to reach memory before the
+/// wave exits, which the dispatch completion already requires.  The ISel store
+/// case cannot tell those apart from the private pool (both are flat stores in
+/// a native kernel), so it fences every one of them, and a V-item loop pays
+/// that drain once per vector store (journal section 86).
+static bool storesOnlyKernelBuffers(const MachineInstr &MI) {
+  bool Any = false;
+  for (const MachineMemOperand *MO : MI.memoperands()) {
+    // Address space 1 is a buffer the runtime bound for this launch.  The
+    // private pool and software local storage are flat (address space 0) by the
+    // time they reach ISel, which is why the store case fences every flat store
+    // in a native kernel; the address space is the one property that survives
+    // to this point (the memoperand's IR value is a register address here).
+    if (MO->getAddrSpace() != 1)
+      return false;
+    Any = true;
+  }
+  return Any;
+}
+
+/// True when some later instruction in the same block may read memory: the
+/// store's completion then still has to be ordered before it.
+static bool blockReadsAfter(const MachineInstr &MI) {
+  const MachineBasicBlock *MBB = MI.getParent();
+  for (auto It = std::next(MI.getIterator()); It != MBB->end(); ++It)
+    if (It->mayLoad())
+      return true;
+  return false;
+}
+
 /// The classes an existing CHECK waits for (operand 0 is the immediate mask).
+/// Drop the per-store completion drain when the store only writes a kernel
+/// argument buffer and nothing later in the block reads memory: nothing in the
+/// wave can observe that store before it exits, so the drain buys nothing.
+/// This is the narrow version of -lggpu-late-store-fence (which moved every
+/// store check to the block end and broke CTS vstore_local): stores to the
+/// private pool or to software-local storage keep their check exactly as
+/// before, and so does any store followed by a load in the same block.
+static llvm::cl::opt<bool> DropBufferStoreFence(
+    "lggpu-drop-buffer-store-fence",
+    llvm::cl::desc("Skip the completion drain after stores to kernel buffers"),
+    llvm::cl::Hidden, llvm::cl::init(true));
+
 static unsigned checkMask(const MachineInstr &MI) {
   return MI.getNumOperands() ? (unsigned)MI.getOperand(0).getImm() & 0xf : 15;
 }
@@ -264,6 +308,16 @@ public:
   }
 
   bool runOnMachineFunction(MachineFunction &MF) override {
+    LLVM_DEBUG({
+      dbgs() << "fence-pass: " << MF.getName() << " blocks=" << MF.size() << "\n";
+      for (MachineBasicBlock &B : MF)
+        for (MachineInstr &I : B)
+          if (I.getOpcode() == LGGPU::CHECK)
+            dbgs() << "  check in " << B.getNumber() << " prev="
+                   << (I.getParent()->begin() == I ? -1 : (int)std::prev(I.getIterator())->getOpcode())
+                   << " store=" << (I.getParent()->begin() != I && std::prev(I.getIterator())->mayStore())
+                   << "\n";
+    });
     const TargetInstrInfo *TII = MF.getSubtarget<LGGPUSubtarget>().getInstrInfo();
     const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
     const unsigned FunctionMask = classifyFunctionMask(MF);
@@ -324,21 +378,47 @@ public:
         ++It;
       }
     }
+    if (DropBufferStoreFence) {
+      SmallVector<MachineInstr *, 8> Drop;
+      for (MachineBasicBlock &MBB : MF)
+        for (MachineInstr &MI : MBB)
+          if (MI.getOpcode() == LGGPU::CHECK && MI.getParent()->begin() != MI &&
+              std::prev(MI.getIterator())->mayStore()) {
+            const MachineInstr &Store = *std::prev(MI.getIterator());
+            LLVM_DEBUG(dbgs() << "store-check: buffers="
+                              << storesOnlyKernelBuffers(Store) << " readsAfter="
+                              << blockReadsAfter(Store) << " " << Store);
+            if (storesOnlyKernelBuffers(Store) && !blockReadsAfter(Store))
+              Drop.push_back(&MI);
+          }
+      for (MachineInstr *MI : Drop) {
+        MI->getParent()->erase(MI);
+        Changed = true;
+      }
+    }
     if (LateStoreFence) {
       // Second pass: a CHECK that directly follows a store only orders that
       // store, so move it to the first instruction that can observe memory
       // (or the block end) and merge it into the CHECK that is already there.
-      // Repeating until stable lets one merged check absorb a whole store run.
-      for (bool Again = true; Again;) {
-        Again = false;
-        for (MachineBasicBlock &MBB : MF) {
-          for (MachineBasicBlock::iterator It = MBB.begin(); It != MBB.end();
-               ++It) {
-            if (It->getOpcode() != LGGPU::CHECK)
-              continue;
-            auto Prev = std::prev(It);
-            if (Prev == MBB.end() || !Prev->mayStore())
-              continue;
+      // One snapshot per block and at most one action per check: a moved check
+      // must never be picked up again, or a block that ends in a store would
+      // livelock the compiler (measured: llc never returned on the copy kernel
+      // and CTS vstore_local timed out waiting for it).
+      for (MachineBasicBlock &MBB : MF) {
+        SmallVector<MachineInstr *, 8> Checks;
+        for (MachineInstr &MI : MBB)
+          if (MI.getOpcode() == LGGPU::CHECK)
+            Checks.push_back(&MI);
+        for (MachineInstr *Check : Checks) {
+          if (Check->getParent() != &MBB)
+            continue;
+          auto It = Check->getIterator();
+          if (It == MBB.begin())
+            continue;
+          auto Prev = std::prev(It);
+          if (!Prev->mayStore())
+            continue;
+          {
             // Where does this drain have to happen?  The first observer is a
             // load (it may read what the store wrote), a barrier, a call, a
             // check that is already there, or the terminator.
@@ -350,7 +430,7 @@ public:
                 break;
               }
             }
-            if (Drain == MBB.end())
+            if (Drain == MBB.end() || std::next(It) == Drain)
               continue;
             const unsigned Mask = checkMask(*It);
             if (Drain->getOpcode() == LGGPU::CHECK) {
@@ -361,12 +441,8 @@ public:
             } else {
               // Move to just before the observer; no memory instruction can
               // have come between the store and here.
-              MachineInstr *Moved = &*It;
               MBB.splice(Drain, &MBB, It);
-              (void)Moved;
             }
-            Again = true;
-            break;
           }
         }
       }
