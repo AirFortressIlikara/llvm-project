@@ -78,7 +78,7 @@ static llvm::cl::opt<unsigned> FlatFenceMask(
 static llvm::cl::opt<bool> LateStoreFence(
     "lggpu-late-store-fence",
     llvm::cl::desc("Move a flat store's completion check to the block end"),
-    llvm::cl::Hidden, llvm::cl::init(false));
+    llvm::cl::Hidden, llvm::cl::init(true));
 
 /// True when every memory operand of \p MI addresses a kernel argument, i.e.
 /// a buffer the runtime bound for this launch.  A store there has no reader
