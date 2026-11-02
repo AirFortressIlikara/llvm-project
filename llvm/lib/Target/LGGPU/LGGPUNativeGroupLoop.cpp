@@ -25,6 +25,7 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
+#include "llvm/Support/CommandLine.h"
 
 using namespace llvm;
 
@@ -96,6 +97,94 @@ static void HoistLoopInvariants(BasicBlock &Body, BasicBlock *Preheader) {
   }
 }
 
+
+// How many work-groups one iteration of the fast path covers. Four is sized by
+// the completion CHECK: each one drains the wave's memory pipeline, so a body
+// with four independent loads amortises that drain over four groups while the
+// unrolled block stays small enough to keep in the instruction cache.
+// Off by default: inlining four groups does produce one block with four loads,
+// but the fence pass still emits one CHECK per load, because the store of each
+// group sits between two loads and a store ends a load run. Making that pay off
+// needs the loads batched ahead of the stores, which requires proving the
+// buffers do not alias (journal section 78). Keep the code so the measurement
+// can be repeated with -lggpu-native-group-unroll=4 once that exists.
+static llvm::cl::opt<unsigned> GroupUnroll(
+    "lggpu-native-group-unroll",
+    llvm::cl::desc("Work-groups inlined per iteration of the native group loop"),
+    llvm::cl::init(0));
+
+// Rewrite the loop so a whole K-group body runs in one block.
+//
+//   head:  if (index + K <= count) -> fast else -> body
+//   fast:  <K inlined bodies>; -> latch (step K)
+//   body:  <original body>;    -> latch (step 1)
+//
+// Only a single-block body is inlined: with a branch inside it the copies would
+// land in different blocks and the fence fusion this is for would not happen
+// anyway.
+static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader,
+                            Instruction *GroupOffset, BasicBlock *Header,
+                            BasicBlock *Latch, PHINode *Group, PHINode *Step,
+                            Value *Groups) {
+  const unsigned K = GroupUnroll;
+  if (K < 2)
+    return;
+  Instruction *BodyEnd = Body.getTerminator();
+  if (!BodyEnd || BodyEnd->getNumSuccessors() != 1 ||
+      BodyEnd->getSuccessor(0) != Latch)
+    return; // the body branches somewhere else; leave the shape alone
+  for (BasicBlock *Pred : predecessors(Latch))
+    if (Pred != &Body)
+      return; // several paths into the latch: leave the shape alone
+  // A huge body would turn into K huge bodies; the win is latency, not width.
+  unsigned Size = 0;
+  for (Instruction &I : Body)
+    if (!I.isTerminator())
+      ++Size;
+  if (Size > 40)
+    return;
+
+  LLVMContext &C = F.getContext();
+  Type *I32 = Type::getInt32Ty(C);
+  BasicBlock *Fast = BasicBlock::Create(C, "groups.fast", Latch->getParent(),
+                                        Latch);
+
+  IRBuilder<> H(Header->getTerminator());
+  Value *PlusK = H.CreateAdd(Group, H.getInt32(K), "groups.next.k");
+  Value *Fits = H.CreateICmpULE(PlusK, Groups, "groups.fits");
+
+  IRBuilder<> B(Fast);
+  DenseMap<Value *, Value *> VMap;
+  for (unsigned J = 0; J < K; ++J) {
+    Value *Index = J ? B.CreateAdd(Group, B.getInt32(J), "groups.index.fast") : Group;
+    for (Instruction &I : Body) {
+      if (I.isTerminator())
+        continue;
+      if (&I == GroupOffset) {
+        Value *Copy = B.CreateAdd(I.getOperand(0), Index, "groups.offset.fast");
+        VMap[&I] = Copy;
+        continue;
+      }
+      Instruction *Copy = I.clone();
+      for (Use &Op : Copy->operands()) {
+        auto It = VMap.find(Op.get());
+        if (It != VMap.end())
+          Op.set(It->second);
+      }
+      B.Insert(Copy);
+      VMap[&I] = Copy;
+    }
+  }
+  B.CreateBr(Latch);
+  Step->addIncoming(H.getInt32(K), Fast);
+
+  // Header now chooses the fast path, and the body is the scalar tail.
+  Header->getTerminator()->eraseFromParent();
+  IRBuilder<> H2(Header);
+  H2.CreateCondBr(Fits, Fast, &Body);
+  (void)Preheader;
+}
+
 class LGGPUNativeGroupLoop : public FunctionPass {
 public:
   static char ID;
@@ -108,6 +197,7 @@ public:
     if (F.hasFnAttribute("lggpu-opencl-group-loop"))
       return false;
 
+    Instruction *GroupOffset = nullptr;
     SmallVector<CallInst *, 8> Geometry;
     for (Instruction &I : instructions(F))
       if (auto *Call = dyn_cast<CallInst>(&I))
@@ -203,7 +293,10 @@ public:
     // body until nothing moves: the lane number, its remainder and quotient
     // then cost one expansion per dispatch instead of one per work-group.
     B.SetInsertPoint(Latch);
-    Value *Next = B.CreateAdd(Group, B.getInt32(1), "groups.next");
+    // One is the plain loop; the unrolled fast path (below) makes it K.
+    PHINode *Step = B.CreatePHI(I32, 2, "groups.step");
+    Step->addIncoming(B.getInt32(1), OldEntry);
+    Value *Next = B.CreateAdd(Group, Step, "groups.next");
     Group->addIncoming(Next, Latch);
     B.CreateCondBr(B.CreateICmpULT(Next, Groups), Header, Exit);
 
@@ -227,6 +320,7 @@ public:
       // the add belongs at the top of the body: it dominates every use there.
       IRBuilder<> R(&*OldEntry->getFirstInsertionPt());
       Value *Offset = R.CreateAdd(Call, Group, "groups.offset");
+      GroupOffset = cast<Instruction>(Offset);
       Call->replaceAllUsesWith(Offset);
       // The add itself was rewritten into a self-reference; point it back at
       // the record read so the loop index is the only varying operand.
@@ -250,6 +344,19 @@ public:
     // invariant while it is not. Whatever is still pure after the rewrites --
     // the lane number and the remainder/quotient the lowering derives from it
     // -- then moves to the preheader once per dispatch instead of per group.
+    HoistLoopInvariants(*OldEntry, Preheader);
+
+    // One work-group per iteration leaves the wave waiting: a flat load costs
+    // its full latency because nothing else is in flight, and the completion
+    // CHECK that follows can only drain what has been issued. Inline several
+    // groups into one basic block so the machine scheduler can issue their
+    // loads back to back; LGGPUFlatLoadFence then fuses them into one CHECK
+    // (it already fuses independent loads within a block), which is where the
+    // latency hiding comes from. The tail keeps the plain loop, so the unrolled
+    // path only runs when a whole K-group body fits.
+    if (GroupOffset)
+      UnrollGroupBody(F, *OldEntry, *Preheader, GroupOffset, Header, Latch,
+                      Group, Step, Groups);
     HoistLoopInvariants(*OldEntry, Preheader);
 
     F.addFnAttr("lggpu-opencl-group-loop");
