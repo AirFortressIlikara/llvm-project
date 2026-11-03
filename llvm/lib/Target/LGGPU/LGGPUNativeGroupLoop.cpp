@@ -143,6 +143,16 @@ static llvm::cl::opt<unsigned> GroupUnroll(
 // index cannot absorb it), one whose id feeds anything but an address, and any
 // op in the value tree with no elementwise vector form. Those keep V = 1 and
 // behave exactly as before.
+static llvm::cl::opt<bool> LoadPairs(
+    "lggpu-wide-load-pairs",
+    llvm::cl::desc("Load a widened float value as 64-bit pairs"),
+    llvm::cl::Hidden, llvm::cl::init(true));
+
+static llvm::cl::opt<bool> CopyRows(
+    "lggpu-wide-copy-rows",
+    llvm::cl::desc("Copy a widened load through 128-bit rows"),
+    llvm::cl::Hidden, llvm::cl::init(false));
+
 static llvm::cl::opt<bool> StoreRows(
     "lggpu-wide-store-rows",
     llvm::cl::desc("Store a widened value through 128-bit rows"),
@@ -339,18 +349,74 @@ static void storeRowValues(IRBuilder<> &B, Value *Val, Value *VecAddr,
 }
 
 
+// A store whose value is exactly one of the plan's loads needs no wide value
+// at all: the rows can go straight from the load to the store, which keeps the
+// quad type on both sides and turns sixteen addresses into four for a copy
+// kernel (journal section 86.16).
+static void copyRows(IRBuilder<> &B, Value *LoadAddr, Value *StoreAddr,
+                     unsigned V, Align A, unsigned AS) {
+  Type *RowI = FixedVectorType::get(B.getInt32Ty(), 4);
+  for (unsigned R = 0; R < V / 4; ++R) {
+    Value *LBytes =
+        B.CreateBitCast(LoadAddr, PointerType::get(B.getInt8Ty(), AS));
+    Value *SBase =
+        B.CreateBitCast(StoreAddr, PointerType::get(B.getInt8Ty(), AS));
+    Value *LP = B.CreateGEP(B.getInt8Ty(), LBytes,
+                            B.getInt32(R * WideRowBytes), "wide.cpld");
+    Value *Row = B.CreateAlignedLoad(
+        RowI, B.CreateBitCast(LP, RowI->getPointerTo(AS)), A, "wide.cpval");
+    Value *SP = B.CreateGEP(B.getInt8Ty(), SBase,
+                            B.getInt32(R * WideRowBytes), "wide.cpst");
+    B.CreateAlignedStore(Row, B.CreateBitCast(SP, RowI->getPointerTo(AS)), A);
+  }
+}
+
 // The vector form of \p V: loads become vector loads, arithmetic becomes the
 // same opcode over vector operands, everything uniform is splatted.
+// Load \p V items of a 32-bit element as V/2 pairs.  A wide load of an illegal
+// float vector is split into one b32 load per element, each with its own 64-bit
+// address; an i64 load is a real b64 row, and its two halves are read as
+// subregisters for free, so half the loads and half the addresses disappear.
+// The arithmetic still happens on scalars (journal section 86.20).
+static Value *loadPairs(IRBuilder<> &B, const WidePlan &Plan, LoadInst *L,
+                        Type *VecTy, unsigned AS) {
+  Type *I64 = B.getInt64Ty();
+  Type *Elem = Plan.Elem;
+  const unsigned V = elementsOf(VecTy);
+  Value *VecAddr = vectorAddress(B, Plan, L->getPointerOperand(), VecTy, AS);
+  Value *Bytes = B.CreateBitCast(VecAddr, PointerType::get(B.getInt8Ty(), AS));
+  Value *Acc = PoisonValue::get(VecTy);
+  for (unsigned K = 0; K < V / 2; ++K) {
+    Value *P = B.CreateGEP(B.getInt8Ty(), Bytes, B.getInt32(K * 8), "wide.pair");
+    Value *Pair = B.CreateAlignedLoad(
+        I64, B.CreateBitCast(P, I64->getPointerTo(AS)), Align(8), "wide.pval");
+    Value *Lo = B.CreateTrunc(Pair, B.getInt32Ty());
+    Value *Hi = B.CreateTrunc(B.CreateLShr(Pair, 32), B.getInt32Ty());
+    if (!Elem->isIntegerTy(32)) {
+      Lo = B.CreateBitCast(Lo, Elem);
+      Hi = B.CreateBitCast(Hi, Elem);
+    }
+    Acc = B.CreateInsertElement(Acc, Lo, 2 * K);
+    Acc = B.CreateInsertElement(Acc, Hi, 2 * K + 1);
+  }
+  return Acc;
+}
+
 static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
                     Type *VecTy, unsigned AS, DenseMap<Value *, Value *> &Map) {
   if (Value *Done = Map.lookup(V))
     return Done;
   Value *Result = nullptr;
   if (auto *L = dyn_cast<LoadInst>(V)) {
-    Result = B.CreateAlignedLoad(VecTy,
-                                 vectorAddress(B, Plan, L->getPointerOperand(),
-                                               VecTy, AS),
-                                 Plan.VecAlign, L->getName());
+    if (LoadPairs && Plan.Elem->getPrimitiveSizeInBits() == 32 &&
+        elementsOf(VecTy) % 2 == 0 &&
+        V->getType()->isFloatingPointTy())
+      Result = loadPairs(B, Plan, L, VecTy, AS);
+    else
+      Result = B.CreateAlignedLoad(VecTy,
+                                   vectorAddress(B, Plan, L->getPointerOperand(),
+                                                 VecTy, AS),
+                                   Plan.VecAlign, L->getName());
   } else if (isUniform(V)) {
     Result = B.CreateVectorSplat(elementsOf(VecTy), V);
   } else if (auto *Call = dyn_cast<CallInst>(V)) {
@@ -512,9 +578,19 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
     FirstMem = Plan.Stores[0];
   IRBuilder<> B(FirstMem);
   DenseMap<Value *, Value *> Map;
+  SmallPtrSet<LoadInst *, 8> CopiedRows;
   for (StoreInst *S : Plan.Stores) {
-    Value *Val = widen(S->getValueOperand(), Plan, B, VecTy, AS, Map);
     Value *Ptr = vectorAddress(B, Plan, S->getPointerOperand(), VecTy, AS);
+    auto *Src = dyn_cast<LoadInst>(S->getValueOperand());
+    if (CopyRows && StoreRows && Src && is_contained(Plan.Loads, Src) &&
+        canSplitRows(VecTy, V)) {
+      Value *LoadAddr =
+          vectorAddress(B, Plan, Src->getPointerOperand(), VecTy, AS);
+      copyRows(B, LoadAddr, Ptr, V, Plan.VecAlign, AS);
+      CopiedRows.insert(Src);
+      continue;
+    }
+    Value *Val = widen(S->getValueOperand(), Plan, B, VecTy, AS, Map);
     if (StoreRows && canSplitRows(VecTy, V))
       storeRowValues(B, Val, Ptr, V, Plan.VecAlign, AS);
     else
