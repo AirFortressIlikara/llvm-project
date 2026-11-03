@@ -278,6 +278,38 @@ static bool isUniform(Value *V) {
 
 // Can every user of \p V be rebuilt elementwise? Memoised over the value tree,
 // because one load can feed several nodes.
+// Every value the item index is built from.  A geometry read inside this set is
+// reproduced by the rewrite; one outside it is not.
+static void indexTree(Value *V, SmallPtrSetImpl<Value *> &Set,
+                      unsigned Depth = 0) {
+  if (Depth > 32 || !Set.insert(V).second)
+    return;
+  if (auto *I = dyn_cast<Instruction>(V))
+    for (Value *Op : I->operands())
+      indexTree(Op, Set, Depth + 1);
+}
+
+// True when V reads the geometry record through a call the rewrite does not
+// reproduce.  Such a read varies per work-item, and widening splats it to the
+// lane's value: `out[i] = get_global_linear_id()` stored the same id V times
+// (CTS basic global_linear_id, get_linear_ids).  Only the index chain is safe.
+static bool readsGeometryOutsideIndex(Value *V,
+                                      const SmallPtrSetImpl<Value *> &Tree,
+                                      unsigned Depth = 0) {
+  if (Depth > 32)
+    return true;
+  if (auto *Call = dyn_cast<CallInst>(V)) {
+    Function *Callee = Call->getCalledFunction();
+    if (Callee && Callee->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry)
+      return !Tree.count(V);
+  }
+  if (auto *I = dyn_cast<Instruction>(V))
+    for (Value *Op : I->operands())
+      if (readsGeometryOutsideIndex(Op, Tree, Depth + 1))
+        return true;
+  return false;
+}
+
 static bool widenable(Value *V, const WidePlan &Plan, unsigned Depth,
                       SmallPtrSetImpl<Value *> &Seen) {
   static const bool Debug = getenv("LGGPU_WIDE_DEBUG") != nullptr;
@@ -609,6 +641,16 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
       if (!widenable(U, Plan, 0, Seen))
         return bail("a loaded value has a user with no vector form");
     }
+
+  // A stored value that reads the geometry record itself cannot be widened:
+  // the rewrite reproduces the item index, not an arbitrary id computation.
+  {
+    SmallPtrSet<Value *, 32> Tree;
+    indexTree(Plan.Index, Tree);
+    for (StoreInst *S : Plan.Stores)
+      if (readsGeometryOutsideIndex(S->getValueOperand(), Tree))
+        return bail("a stored value reads the geometry record");
+  }
 
   // The driver places every buffer at a page boundary, so a vector access on a
   // buffer start is aligned to the vector width. A kernel argument that is not
