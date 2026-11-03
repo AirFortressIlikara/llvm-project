@@ -171,6 +171,10 @@ static llvm::cl::opt<unsigned> WideItems(
 // 16 against 1660-1788 at 8, copy 1429-1463 at 8 against 182-1397 at 16
 // (journal section 86.21).
 static unsigned effectiveWidth(Function &F, unsigned Requested) {
+  // 1 is the explicit off switch: it must stay off, or there is no way to
+  // compile a kernel the wide shape does not fit.
+  if (Requested == 1)
+    return 1;
   if (Requested > 1)
     return Requested;
   // Count only the accesses whose address carries the work-item index: the
