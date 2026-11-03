@@ -441,9 +441,11 @@ static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
     return Done;
   Value *Result = nullptr;
   if (auto *L = dyn_cast<LoadInst>(V)) {
+    // Two 32-bit elements are one legal 64-bit load whatever they hold; the
+    // halves come back as free subregisters, so integers pair at the same cost
+    // as floats (journal section 86.20).
     if (LoadPairs && Plan.Elem->getPrimitiveSizeInBits() == 32 &&
-        elementsOf(VecTy) % 2 == 0 &&
-        V->getType()->isFloatingPointTy())
+        elementsOf(VecTy) % 2 == 0)
       Result = loadPairs(B, Plan, L, VecTy, AS);
     else
       Result = B.CreateAlignedLoad(VecTy,
@@ -548,6 +550,16 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
     return bail("no loads or no stores");
   if (ElemBits != 32 && ElemBits != 64)
     return bail("element is not 32 or 64 bits");
+  // A vector element (char4, short2, ...) has a primitive size of 32 or 64
+  // bits too, and widening it multiplies the vector: <8 x v4i8> is a 256-bit
+  // access that this target cannot select.  Only scalars widen.
+  if (!Plan.Elem->isIntegerTy() && !Plan.Elem->isFloatingPointTy())
+    return bail("element is a vector");
+  // A row is built out of one or more 128-bit accesses; a 64-bit element at
+  // V=8 would need a 512-bit load, which neither the pair path nor the row
+  // split produces.  Keep those kernels scalar.
+  if (ElemBits == 64 && V * ElemBits > 128)
+    return bail("64-bit rows exceed one vector access");
   if (!isGeometryDerived(Plan.Index))
     return bail("index is not geometry derived");
   // global_work_offset is uniform: the vector index subtracts it and the base
