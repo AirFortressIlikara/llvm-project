@@ -170,15 +170,13 @@ static llvm::cl::opt<unsigned> WideItems(
 // rows on the store side, so it stays narrow - measured: Triad 2096-2177 MB/s at
 // 16 against 1660-1788 at 8, copy 1429-1463 at 8 against 182-1397 at 16
 // (journal section 86.21).
-static unsigned effectiveWidth(Function &F, unsigned Requested) {
-  if (Requested > 1)
-    return Requested;
-  // A kernel that asks the record for anything but the x work-item index -
-  // a global size, a work offset, a linear id - has its own idea of where the
-  // items are, and the wide group only keeps the index faithful.  CTS basic
-  // catches exactly those kernels (global_work_offsets, global_linear_id,
-  // get_linear_ids, arraycopy, astype, hiloeo) when the width is raised for
-  // them, so they stay narrow (journal section 86.22).
+// True when the kernel asks the geometry record for the x work-item index and
+// nothing else.  A kernel that reads a global size, a work offset or a linear id
+// has its own idea of where the items are; the wide group keeps the index
+// faithful and nothing else, so CTS basic fails those kernels when they are
+// widened (global_work_offsets, global_linear_id, get_linear_ids, arraycopy,
+// astype, hiloeo - journal section 86.22).
+static bool onlyItemIndex(Function &F) {
   for (Instruction &I : instructions(F)) {
     auto *Call = dyn_cast<CallInst>(&I);
     if (!Call)
@@ -188,8 +186,16 @@ static unsigned effectiveWidth(Function &F, unsigned Requested) {
       continue;
     auto *Slot = dyn_cast<ConstantInt>(Call->getArgOperand(0));
     if (!Slot || Slot->getZExtValue() != 0)
-      return 8;
+      return false;
   }
+  return true;
+}
+
+static unsigned effectiveWidth(Function &F, unsigned Requested) {
+  if (Requested > 1)
+    return Requested;
+  if (!onlyItemIndex(F))
+    return 8;
   // Count only the accesses whose address carries the work-item index: the
   // geometry record is read through a constant address and would otherwise
   // push a plain copy over the threshold.
@@ -216,6 +222,7 @@ struct WidePlan {
   Value *Offset = nullptr;   // global_work_offset, uniform
   Type *Elem = nullptr;
   llvm::Align VecAlign{1};
+  bool Pairs = false;        // element accesses may be fused into 64-bit rows
 };
 
 // The address of the V items this lane owns.
@@ -454,7 +461,7 @@ static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
     return Done;
   Value *Result = nullptr;
   if (auto *L = dyn_cast<LoadInst>(V)) {
-    if (LoadPairs && Plan.Elem->getPrimitiveSizeInBits() == 32 &&
+    if (LoadPairs && Plan.Pairs && Plan.Elem->getPrimitiveSizeInBits() == 32 &&
         elementsOf(VecTy) % 2 == 0 &&
         V->getType()->isFloatingPointTy())
       Result = loadPairs(B, Plan, L, VecTy, AS);
@@ -616,6 +623,7 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
   // a buffer start does not reach here: the shape check above requires the
   // address to be `gep(base, id)` with `base` uniform.
   Plan.VecAlign = llvm::Align(V * ElemBits / 8);
+  Plan.Pairs = onlyItemIndex(F);
   const unsigned AS = cast<GEPOperator>(Plan.Loads[0]->getPointerOperand())
                           ->getPointerAddressSpace();
   Type *VecTy = FixedVectorType::get(Plan.Elem, V);
