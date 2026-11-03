@@ -160,8 +160,25 @@ static llvm::cl::opt<bool> StoreRows(
 
 static llvm::cl::opt<unsigned> WideItems(
     "lggpu-wide-items",
-    llvm::cl::desc("Work-items one lane handles per iteration (1 = scalar)"),
-    llvm::cl::init(1));
+    llvm::cl::desc("Work-items one lane handles per iteration "
+                   "(0 = choose per kernel, 1 = scalar)"),
+    llvm::cl::init(0));
+
+// Auto width: a kernel that reads two arrays and writes one moves twelve bytes
+// per item, and doubling the items per lane halves the number of group
+// iterations that pay the drain.  A copy moves eight and is already down to two
+// rows on the store side, so it stays narrow - measured: Triad 2096-2177 MB/s at
+// 16 against 1660-1788 at 8, copy 1429-1463 at 8 against 182-1397 at 16
+// (journal section 86.21).
+static unsigned effectiveWidth(Function &F, unsigned Requested) {
+  if (Requested > 1)
+    return Requested;
+  unsigned MemOps = 0;
+  for (Instruction &I : instructions(F))
+    if (isa<LoadInst>(I) || isa<StoreInst>(I))
+      ++MemOps;
+  return MemOps >= 3 ? 16 : 8;
+}
 
 struct WidePlan {
   SmallVector<LoadInst *, 4> Loads;
@@ -772,13 +789,14 @@ public:
         F.getParent(), Intrinsic::lggpu_opencl_geometry);
 
     // One lane may cover several adjacent work-items; see WideItemAccesses.
-    const bool Widened = WidenItemAccesses(F, WideItems);
+    const unsigned Width = effectiveWidth(F, WideItems);
+    const bool Widened = WidenItemAccesses(F, Width);
     // The record keeps the launch as the application issued it: global size,
     // group count and offsets are all in the application's units. Every divide
     // by the item width happens here, in IR, so the geometry builtins a kernel
     // reads stay faithful and the launcher never has to know the width.
     const unsigned WideShift =
-        WideItems > 1 ? llvm::Log2_32(WideItems) : 0;
+        Width > 1 ? llvm::Log2_32(Width) : 0;
 
     BasicBlock *OldEntry = &F.getEntryBlock();
     BasicBlock *Preheader = BasicBlock::Create(C, "groups.entry", &F, OldEntry);
@@ -795,7 +813,7 @@ public:
      * used to belong to group (g + j * groups_in_this_piece). Every item is covered
      * exactly once and the body is untouched, which is correct for any kernel.
      * Slow, but only for the kernels the vector shape cannot describe. */
-    const bool Strided = !Widened && WideItems > 1;
+    const bool Strided = !Widened && Width > 1;
     BasicBlock *ItemHead = nullptr, *ItemLatch = nullptr;
     if (Strided) {
       ItemHead = BasicBlock::Create(C, "items.head", &F, OldEntry);
@@ -817,8 +835,8 @@ public:
         B.CreateICmpEQ(ChunkField, B.getInt32(0), "groups.chunk.empty");
     Value *Groups = B.CreateSelect(ChunkEmpty, B.getInt32(1), ChunkField,
                                    "groups.count");
-    if (WideItems > 1)
-      Groups = B.CreateLShr(B.CreateAdd(Groups, B.getInt32(WideItems - 1)),
+    if (Width > 1)
+      Groups = B.CreateLShr(B.CreateAdd(Groups, B.getInt32(Width - 1)),
                             B.getInt32(WideShift), "groups.wide");
     B.CreateBr(Strided ? ItemHead : Header);
 
@@ -906,7 +924,7 @@ public:
       IRBuilder<> L(ItemLatch);
       Value *NextItem = L.CreateAdd(Item, L.getInt32(1), "items.next");
       Item->addIncoming(NextItem, ItemLatch);
-      L.CreateCondBr(L.CreateICmpULT(NextItem, L.getInt32(WideItems)), ItemHead,
+      L.CreateCondBr(L.CreateICmpULT(NextItem, L.getInt32(Width)), ItemHead,
                      Exit);
     }
 
@@ -940,7 +958,7 @@ public:
       // fallback keeps the application's group units - its whole point is that
       // every pass looks exactly like a normal work-group to the kernel - and
       // strides from the undivided offset instead.
-      if (Widened && WideItems > 1) {
+      if (Widened && Width > 1) {
         Value *Base =
             R.CreateLShr(Call, R.getInt32(WideShift), "groups.wide.base");
         cast<Instruction>(Offset)->setOperand(0, Base);
