@@ -173,10 +173,22 @@ static llvm::cl::opt<unsigned> WideItems(
 static unsigned effectiveWidth(Function &F, unsigned Requested) {
   if (Requested > 1)
     return Requested;
+  // Count only the accesses whose address carries the work-item index: the
+  // geometry record is read through a constant address and would otherwise
+  // push a plain copy over the threshold.
   unsigned MemOps = 0;
-  for (Instruction &I : instructions(F))
-    if (isa<LoadInst>(I) || isa<StoreInst>(I))
+  for (Instruction &I : instructions(F)) {
+    Value *Ptr = nullptr;
+    if (auto *L = dyn_cast<LoadInst>(&I))
+      Ptr = L->getPointerOperand();
+    else if (auto *S = dyn_cast<StoreInst>(&I))
+      Ptr = S->getPointerOperand();
+    else
+      continue;
+    auto *GEP = dyn_cast<GEPOperator>(Ptr);
+    if (GEP && !isa<ConstantInt>(GEP->getOperand(GEP->getNumOperands() - 1)))
       ++MemOps;
+  }
   return MemOps >= 3 ? 16 : 8;
 }
 
