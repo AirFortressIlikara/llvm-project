@@ -170,6 +170,76 @@ static llvm::cl::opt<unsigned> WideItems(
 // rows on the store side, so it stays narrow - measured: Triad 2096-2177 MB/s at
 // 16 against 1660-1788 at 8, copy 1429-1463 at 8 against 182-1397 at 16
 // (journal section 86.21).
+// Every value the item index is built from.  A geometry read inside this set is
+// reproduced by the rewrite; one outside it is not.
+static void indexTree(Value *V, SmallPtrSetImpl<Value *> &Set,
+                      unsigned Depth = 0) {
+  if (Depth > 32 || !Set.insert(V).second)
+    return;
+  if (auto *I = dyn_cast<Instruction>(V))
+    for (Value *Op : I->operands())
+      indexTree(Op, Set, Depth + 1);
+}
+
+// True when V reads the geometry record through a call the rewrite does not
+// reproduce.  Such a read varies per work-item, and widening splats it to the
+// lane's value: `out[i] = get_global_linear_id()` stored the same id V times
+// (CTS basic global_linear_id, get_linear_ids).  Only the index chain is safe.
+static bool readsGeometryOutsideIndex(Value *V,
+                                      const SmallPtrSetImpl<Value *> &Tree,
+                                      unsigned Depth = 0) {
+  if (Depth > 32)
+    return true;
+  if (auto *Call = dyn_cast<CallInst>(V)) {
+    Function *Callee = Call->getCalledFunction();
+    if (Callee && Callee->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry)
+      return !Tree.count(V);
+  }
+  if (auto *I = dyn_cast<Instruction>(V))
+    for (Value *Op : I->operands())
+      if (readsGeometryOutsideIndex(Op, Tree, Depth + 1))
+        return true;
+  return false;
+}
+
+// True when the kernel reads the geometry record only through the values its
+// memory operations are indexed by.  Those reads are the ones the rewrite
+// reproduces exactly; any other read (a size, an offset, a linear id) is per
+// item and comes out as the lane's value once the group covers V items, so the
+// scalar shape has to stay.  CTS basic global_linear_id and get_linear_ids both
+// compute an id from the record and store it.
+static bool geometryOnlyInIndexes(Function &F) {
+  SmallPtrSet<Value *, 32> Tree;
+  bool SawIndex = false;
+  for (Instruction &I : instructions(F)) {
+    Value *Ptr = nullptr;
+    if (auto *L = dyn_cast<LoadInst>(&I))
+      Ptr = L->getPointerOperand();
+    else if (auto *S = dyn_cast<StoreInst>(&I))
+      Ptr = S->getPointerOperand();
+    else
+      continue;
+    auto *GEP = dyn_cast<GEPOperator>(Ptr);
+    if (!GEP || GEP->getNumIndices() != 1)
+      continue;
+    SawIndex = true;
+    indexTree(GEP->getOperand(1), Tree);
+  }
+  if (!SawIndex)
+    return true;
+  for (Instruction &I : instructions(F)) {
+    auto *Call = dyn_cast<CallInst>(&I);
+    if (!Call)
+      continue;
+    Function *Callee = Call->getCalledFunction();
+    if (!Callee || Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_geometry)
+      continue;
+    if (!Tree.count(Call))
+      return false;
+  }
+  return true;
+}
+
 static unsigned effectiveWidth(Function &F, unsigned Requested) {
   // 1 is the explicit off switch: it must stay off, or there is no way to
   // compile a kernel the wide shape does not fit.
@@ -278,38 +348,6 @@ static bool isUniform(Value *V) {
 
 // Can every user of \p V be rebuilt elementwise? Memoised over the value tree,
 // because one load can feed several nodes.
-// Every value the item index is built from.  A geometry read inside this set is
-// reproduced by the rewrite; one outside it is not.
-static void indexTree(Value *V, SmallPtrSetImpl<Value *> &Set,
-                      unsigned Depth = 0) {
-  if (Depth > 32 || !Set.insert(V).second)
-    return;
-  if (auto *I = dyn_cast<Instruction>(V))
-    for (Value *Op : I->operands())
-      indexTree(Op, Set, Depth + 1);
-}
-
-// True when V reads the geometry record through a call the rewrite does not
-// reproduce.  Such a read varies per work-item, and widening splats it to the
-// lane's value: `out[i] = get_global_linear_id()` stored the same id V times
-// (CTS basic global_linear_id, get_linear_ids).  Only the index chain is safe.
-static bool readsGeometryOutsideIndex(Value *V,
-                                      const SmallPtrSetImpl<Value *> &Tree,
-                                      unsigned Depth = 0) {
-  if (Depth > 32)
-    return true;
-  if (auto *Call = dyn_cast<CallInst>(V)) {
-    Function *Callee = Call->getCalledFunction();
-    if (Callee && Callee->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry)
-      return !Tree.count(V);
-  }
-  if (auto *I = dyn_cast<Instruction>(V))
-    for (Value *Op : I->operands())
-      if (readsGeometryOutsideIndex(Op, Tree, Depth + 1))
-        return true;
-  return false;
-}
-
 static bool widenable(Value *V, const WidePlan &Plan, unsigned Depth,
                       SmallPtrSetImpl<Value *> &Seen) {
   static const bool Debug = getenv("LGGPU_WIDE_DEBUG") != nullptr;
@@ -859,7 +897,9 @@ public:
         F.getParent(), Intrinsic::lggpu_opencl_geometry);
 
     // One lane may cover several adjacent work-items; see WideItemAccesses.
-    const unsigned Width = effectiveWidth(F, WideItems);
+    const unsigned Width = geometryOnlyInIndexes(F)
+                              ? effectiveWidth(F, WideItems)
+                              : 1;
     const bool Widened = WidenItemAccesses(F, Width);
     // The record keeps the launch as the application issued it: global size,
     // group count and offsets are all in the application's units. Every divide
