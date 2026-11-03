@@ -25,6 +25,7 @@ LLVMInitializeLGGPUTarget() {
   initializeLGGPULowerSMAtomicsPass(*PassRegistry::getPassRegistry());
   initializeLGGPUOpenCLLoweringPass(*PassRegistry::getPassRegistry());
   initializeLGGPUSIMTControlPass(*PassRegistry::getPassRegistry());
+  initializeLGGPUIfConvertPass(*PassRegistry::getPassRegistry());
   initializeLGGPUVectorScalarizePass(*PassRegistry::getPassRegistry());
   initializeLGGPUUniformControlPass(*PassRegistry::getPassRegistry());
 }
@@ -95,6 +96,11 @@ void LGGPUPassConfig::addIRPasses() {
   // arithmetic before the unmodelled-operation check judges it.
   addPass(createLGGPUNarrowIntOpsPass());
   addPass(createLGGPUUnmodelledCheckPass());
+  // Predicate the small divergent diamonds (a reduction's guarded local
+  // update is the shape that matters) so the predication pass below is not
+  // entered at all: once it is, the kernel becomes an item interpreter and a
+  // wave costs 28 us instead of 0.02 us (journal 86.35, 86.37).
+  addPass(createLGGPUIfConvertPass());
   addPass(createLGGPUSIMTControlPass());
   addPass(createLGGPUVectorScalarizePass());
   // Those two lower narrow values by introducing fresh narrow arithmetic of
