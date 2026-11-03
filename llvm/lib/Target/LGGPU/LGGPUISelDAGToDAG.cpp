@@ -1584,11 +1584,13 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     if (ID && ID->getZExtValue() == Intrinsic::lggpu_opencl_barrier) {
       if (!CurDAG->getMachineFunction().getFunction().hasFnAttribute("lggpu-opencl-kernarg-base"))
         report_fatal_error("OpenCL barrier requires the native single-wave ABI", false);
-      // All work-items of this group execute this instruction together: native
-      // groups are at most one wave, with no divergent control admitted. CHECK
-      // finishes earlier flat/global/local accesses before the next phase.
-      SDValue Ops[] = {CurDAG->getTargetConstant(15, SDLoc(N), MVT::i32), N->getOperand(0)};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::CHECK, SDLoc(N), MVT::Other, Ops));
+      // `barrier` is the hardware instruction for this: it synchronises the
+      // participating lanes of the workgroup and orders their memory, which is
+      // what the OpenCL builtin promises. CHECK 15 (a wait for every memory
+      // class) used to stand in for it and cost about 11.5 us per group per
+      // barrier on a reduction wave (journal 86.35).
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::BARRIER, SDLoc(N), MVT::Other,
+                                            N->getOperand(0)));
       return;
     }
     if (ID && ID->getZExtValue() == Intrinsic::lggpu_barrier) {
