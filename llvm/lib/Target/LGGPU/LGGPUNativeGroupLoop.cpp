@@ -173,23 +173,6 @@ static llvm::cl::opt<unsigned> WideItems(
 static unsigned effectiveWidth(Function &F, unsigned Requested) {
   if (Requested > 1)
     return Requested;
-  // A kernel that asks the record for anything but the x work-item index -
-  // a global size, a work offset, a linear id - has its own idea of where the
-  // items are, and the wide group only keeps the index faithful.  CTS basic
-  // catches exactly those kernels (global_work_offsets, global_linear_id,
-  // get_linear_ids, arraycopy, astype, hiloeo) when the width is raised for
-  // them, so they stay narrow (journal section 86.22).
-  for (Instruction &I : instructions(F)) {
-    auto *Call = dyn_cast<CallInst>(&I);
-    if (!Call)
-      continue;
-    Function *Callee = Call->getCalledFunction();
-    if (!Callee || Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_geometry)
-      continue;
-    auto *Slot = dyn_cast<ConstantInt>(Call->getArgOperand(0));
-    if (!Slot || Slot->getZExtValue() != 0)
-      return 8;
-  }
   // Count only the accesses whose address carries the work-item index: the
   // geometry record is read through a constant address and would otherwise
   // push a plain copy over the threshold.
