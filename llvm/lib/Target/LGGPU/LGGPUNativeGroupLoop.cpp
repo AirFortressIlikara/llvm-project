@@ -153,6 +153,14 @@ static llvm::cl::opt<bool> CopyRows(
     llvm::cl::desc("Copy a widened load through 128-bit rows"),
     llvm::cl::Hidden, llvm::cl::init(false));
 
+// Load the wide value as 128-bit rows.  Off by default: the row load needs the
+// same sixteen-byte alignment the row store gets for free from an array base,
+// so the rewrite only takes it when the access promises that alignment.  It
+// halves the load instruction count of a copy kernel (journal section 86.32).
+static llvm::cl::opt<bool> LoadRows(
+    "lggpu-wide-load-rows",
+    llvm::cl::desc("Load a widened value as 128-bit rows"), llvm::cl::init(false));
+
 static llvm::cl::opt<bool> StoreRows(
     "lggpu-wide-store-rows",
     llvm::cl::desc("Store a widened value through 128-bit rows"),
@@ -481,6 +489,34 @@ static void copyRows(IRBuilder<> &B, Value *LoadAddr, Value *StoreAddr,
   }
 }
 
+// Load \p V items of a 32-bit element as 128-bit rows and reassemble the wide
+// value.  The lane extracts fold into the scalar registers the quad already
+// occupies, exactly as the store side does, so four b32 loads and four
+// addresses collapse into one of each (journal section 86.32).
+static Value *loadRows(IRBuilder<> &B, const WidePlan &Plan, LoadInst *L,
+                       Type *VecTy, unsigned AS) {
+  const unsigned V = elementsOf(VecTy);
+  Type *I32 = B.getInt32Ty();
+  Type *RowI = FixedVectorType::get(I32, 4);
+  Value *VecAddr = vectorAddress(B, Plan, L->getPointerOperand(), VecTy, AS);
+  Value *Bytes = B.CreateBitCast(VecAddr, PointerType::get(B.getInt8Ty(), AS));
+  Value *Acc = PoisonValue::get(VecTy);
+  for (unsigned R = 0; R < V / 4; ++R) {
+    Value *P = B.CreateGEP(B.getInt8Ty(), Bytes, B.getInt32(R * WideRowBytes),
+                           "wide.lrow");
+    Value *Row = B.CreateAlignedLoad(
+        RowI, B.CreateBitCast(P, RowI->getPointerTo(AS)), Align(WideRowBytes),
+        "wide.lval");
+    for (unsigned K = 0; K < 4; ++K) {
+      Value *E = B.CreateExtractElement(Row, K);
+      if (Plan.Elem != I32)
+        E = B.CreateBitCast(E, Plan.Elem);
+      Acc = B.CreateInsertElement(Acc, E, R * 4 + K);
+    }
+  }
+  return Acc;
+}
+
 // The vector form of \p V: loads become vector loads, arithmetic becomes the
 // same opcode over vector operands, everything uniform is splatted.
 // Load \p V items of a 32-bit element as V/2 pairs.  A wide load of an illegal
@@ -521,8 +557,11 @@ static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
     // Two 32-bit elements are one legal 64-bit load whatever they hold; the
     // halves come back as free subregisters, so integers pair at the same cost
     // as floats (journal section 86.20).
-    if (LoadPairs && Plan.Elem->getPrimitiveSizeInBits() == 32 &&
-        elementsOf(VecTy) % 2 == 0)
+    if (LoadRows && canSplitRows(VecTy, elementsOf(VecTy)) &&
+        L->getAlign().value() >= WideRowBytes)
+      Result = loadRows(B, Plan, L, VecTy, AS);
+    else if (LoadPairs && Plan.Elem->getPrimitiveSizeInBits() == 32 &&
+             elementsOf(VecTy) % 2 == 0)
       Result = loadPairs(B, Plan, L, VecTy, AS);
     else
       Result = B.CreateAlignedLoad(VecTy,
