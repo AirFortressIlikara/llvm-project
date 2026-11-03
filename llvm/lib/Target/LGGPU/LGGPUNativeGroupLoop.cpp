@@ -181,6 +181,20 @@ static void indexTree(Value *V, SmallPtrSetImpl<Value *> &Set,
       indexTree(Op, Set, Depth + 1);
 }
 
+// The record words that change with the work-item: the three group offsets.
+// Everything else - global sizes, group counts, work_dim, local sizes and the
+// global work offset - is launch-wide, so a splat is exact.
+static bool isGroupOffsetRead(CallInst *Call) {
+  Function *Callee = Call->getCalledFunction();
+  if (!Callee || Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_geometry)
+    return false;
+  auto *Slot = dyn_cast<ConstantInt>(Call->getArgOperand(0));
+  if (!Slot)
+    return true;
+  const uint64_t Index = Slot->getZExtValue();
+  return Index >= SlotGroupOffsetX && Index <= SlotGroupOffsetZ;
+}
+
 // True when V reads the geometry record through a call the rewrite does not
 // reproduce.  Such a read varies per work-item, and widening splats it to the
 // lane's value: `out[i] = get_global_linear_id()` stored the same id V times
@@ -190,11 +204,9 @@ static bool readsGeometryOutsideIndex(Value *V,
                                       unsigned Depth = 0) {
   if (Depth > 32)
     return true;
-  if (auto *Call = dyn_cast<CallInst>(V)) {
-    Function *Callee = Call->getCalledFunction();
-    if (Callee && Callee->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry)
+  if (auto *Call = dyn_cast<CallInst>(V))
+    if (isGroupOffsetRead(Call))
       return !Tree.count(V);
-  }
   if (auto *I = dyn_cast<Instruction>(V))
     for (Value *Op : I->operands())
       if (readsGeometryOutsideIndex(Op, Tree, Depth + 1))
@@ -229,12 +241,7 @@ static bool geometryOnlyInIndexes(Function &F) {
     return true;
   for (Instruction &I : instructions(F)) {
     auto *Call = dyn_cast<CallInst>(&I);
-    if (!Call)
-      continue;
-    Function *Callee = Call->getCalledFunction();
-    if (!Callee || Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_geometry)
-      continue;
-    if (!Tree.count(Call))
+    if (Call && isGroupOffsetRead(Call) && !Tree.count(Call))
       return false;
   }
   return true;
