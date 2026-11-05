@@ -477,6 +477,14 @@ let TargetPrefix = "lggpu" in {
   // the C=A form accepts and returns window word zero.
   def int_lggpu_mma_323216_acc_zero :
       Intrinsic<[], [], [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Define the whole 32-word accumulator window from one constant word with
+  // ordinary register writes. This is not a tensor-unit operation, so it gives
+  // the window a defined value without the faulting zero form. Needed because
+  // the window form declares Uses V64..V95 and nothing defined them, so
+  // -verify-machineinstrs rejected every window call (D25).
+  def int_lggpu_mma_323216_acc_fill :
+      Intrinsic<[], [llvm_i32_ty],
+                [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   foreach A = ["i8", "u8"] in {
     foreach B = ["i8", "u8"] in {
       def int_lggpu_mma_323216_#A#_#B#_acc_win :
@@ -484,6 +492,16 @@ let TargetPrefix = "lggpu" in {
                   [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
     }
   }
+  // Read one more word of the fixed accumulator window V64..V95 after an
+  // accumulate. The window form returns word zero only; the layout measured in
+  // loonggpu-re/authority/lg200/encoding.md (row = reg/8, col = (reg%8)/2,
+  // all 32 dwords distinct, one MMA = 32x32x16) needs the other 31 words to
+  // reach the kernel. The index must be a constant so the register is fixed at
+  // selection time, and the call is side-effecting so its chain lands after the
+  // MMA that produced the window.
+  def int_lggpu_mma_323216_acc_win_word :
+      Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+                [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   def int_lggpu_barrier : Intrinsic<[], [],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   // OpenCL work-group synchronization under the explicit single-wave ABI.

@@ -50,6 +50,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "LGGPU.h"
+#include <cstdlib>
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
@@ -62,11 +63,24 @@
 #include "llvm/IR/IntrinsicsLGGPU.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
 
 using namespace llvm;
 
 #define DEBUG_TYPE "lggpu-unmodelled"
+
+// The MMA323216 window forms are gated on a constant repeated-word A/B because
+// only that form has a CPU-checked hardware reference. This switch exists to
+// take the missing measurement (D25 in
+// loonggpu-re/authority/lg200/experiments.md): it admits a non-constant quad so
+// the machine code can be run, and it widens no claim. Off by default.
+static cl::opt<bool> AllowDynamicMmaWindow(
+    "lggpu-allow-dynamic-mma-window",
+    cl::desc("Admit the unverified non-constant MMA323216 A/B window form "
+             "(D25 measurement only)"),
+    cl::Hidden, cl::init(false));
 
 // Keep indirect targets uniform and derived from a concrete local label.
 // Explicit lane reads may hide the constant from generic folding, but must
@@ -709,10 +723,13 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_i8_acc &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_u8_acc &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_acc_zero &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_acc_fill &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_i8_i8_acc_win &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_i8_u8_acc_win &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_i8_acc_win &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_u8_acc_win &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_win_word &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_barrier &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_barrier &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mbcnt &&
@@ -794,8 +811,16 @@ public:
             const auto *A = dyn_cast<Constant>(Call->getArgOperand(0));
             const auto *B = dyn_cast<Constant>(Call->getArgOperand(1));
             if (!A || !B || !isa_and_nonnull<ConstantInt>(A->getSplatValue()) ||
-                !isa_and_nonnull<ConstantInt>(B->getSplatValue()))
-              fail(I, F, "MMA323216 window form requires constant repeated-word A/B: ");
+                !isa_and_nonnull<ConstantInt>(B->getSplatValue())) {
+              if (AllowDynamicMmaWindow ||
+                  std::getenv("LGGPU_ALLOW_DYNAMIC_MMA_WINDOW") != nullptr)
+                WithColor::warning()
+                    << "lggpu-allow-dynamic-mma-window: unverified dynamic A/B "
+                       "window admitted; no CPU-checked reference covers the "
+                       "result (D25 measurement only)\n";
+              else
+                fail(I, F, "MMA323216 window form requires constant repeated-word A/B: ");
+            }
           }
         }
 

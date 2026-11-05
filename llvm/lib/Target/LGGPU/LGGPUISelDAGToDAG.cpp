@@ -1367,6 +1367,35 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       // accumulate leaves the running sum in place; the register mask narrows
       // to exactly that window instead of killing every VGPR. A and B are the
       // same constant repeated-word quads the C=A form accepts.
+      // Window word readback. The window form above returns word zero only,
+      // while the measured layout (loonggpu-re/authority/lg200/encoding.md:
+      // row = reg/8, col = (reg%8)/2, all 32 dwords distinct, one MMA covers
+      // 32x32x16) means a kernel needs the other 31 words too. The index is a
+      // constant so the physical register is fixed at selection time, and the
+      // call is side-effecting so its chain lands after the MMA that wrote the
+      // window.
+      if (ID->getZExtValue() ==
+          Intrinsic::lggpu_mma_323216_acc_win_word) {
+        SDLoc DL(N);
+        MachineFunction &MF = CurDAG->getMachineFunction();
+        if (N->getNumOperands() < 3 || !isa<ConstantSDNode>(N->getOperand(2)))
+          report_fatal_error(
+              "MMA323216 acc.win.word requires a constant window index", false);
+        unsigned Index = cast<ConstantSDNode>(N->getOperand(2))->getZExtValue();
+        if (Index > 31)
+          report_fatal_error(
+              "MMA323216 acc.win.word index outside the V64..V95 window",
+              false);
+        unsigned Reg = LGGPU::V64 + Index;
+        if (!MF.front().isLiveIn(Reg))
+          MF.front().addLiveIn(Reg);
+        SDValue Word =
+            CurDAG->getCopyFromReg(N->getOperand(0), DL, Reg, MVT::i32);
+        SDValue Results[] = {Word, N->getOperand(0)};
+        CurDAG->ReplaceAllUsesWith(N, Results);
+        CurDAG->RemoveDeadNode(N);
+        return;
+      }
       unsigned WinOpcode = 0;
       switch (ID->getZExtValue()) {
       case Intrinsic::lggpu_mma_323216_i8_i8_acc_win:
@@ -1385,7 +1414,9 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       }
       bool ZeroWindow =
           ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_zero;
-      if (WinOpcode || ZeroWindow) {
+      bool FillWindow =
+          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_fill;
+      if (WinOpcode || ZeroWindow || FillWindow) {
         SDLoc DL(N);
         MachineFunction &MF = CurDAG->getMachineFunction();
         SDValue Chain = N->getOperand(0);
@@ -1400,31 +1431,48 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
           Chain = SDValue(Move, 1);
           return SDValue(Move, 0);
         };
-        if (ZeroWindow) {
-          SDValue Zero = StageWord(0);
+        if (ZeroWindow || FillWindow) {
+          // Intrinsic nodes carry (chain, intrinsic-id, args...), so the fill
+          // word is operand 2, not operand 1.
+          if (FillWindow && N->getNumOperands() > 2 &&
+              !isa<ConstantSDNode>(N->getOperand(2)))
+            report_fatal_error("MMA323216 acc.fill requires a constant word",
+                               false);
+          uint32_t Word =
+              FillWindow ? cast<ConstantSDNode>(N->getOperand(2))->getZExtValue()
+                         : 0;
+          SDValue Staged = StageWord(Word);
           for (unsigned I = 0; I != 32; ++I)
-            Chain = CurDAG->getCopyToReg(Chain, DL, LGGPU::V64 + I, Zero);
+            Chain = CurDAG->getCopyToReg(Chain, DL, LGGPU::V64 + I, Staged);
           ReplaceNode(N, Chain.getNode());
           return;
         }
         auto StageQuad = [&](SDValue Value) {
-          // The gate admits splats only, so one word describes the window;
-          // the vector arrives as BUILD_VECTOR, an explicit splat or a folded
-          // constant depending on what legalization did to it.
-          uint32_t Bits = 0;
-          if (auto *Words = dyn_cast<BuildVectorSDNode>(Value)) {
-            auto *Splat = Words->getConstantSplatNode();
-            if (!Splat)
-              report_fatal_error("MMA323216 window word is not constant", false);
-            Bits = Splat->getZExtValue();
-          } else if (auto *Word = dyn_cast<ConstantSDNode>(Value)) {
-            Bits = Word->getZExtValue();
-          } else {
-            report_fatal_error("MMA323216 window form requires a word quad", false);
-          }
+          // The published form is a constant splat, materialised as one MOV per
+          // word. A four-element BUILD_VECTOR is bound word by word instead,
+          // which is what lets a kernel feed real matrix data through ordinary
+          // loads (D25 in loonggpu-re/authority/lg200/experiments.md). Anything
+          // else still fails loudly rather than silently computing garbage.
           SDValue Stages[4];
-          for (unsigned I = 0; I != 4; ++I)
-            Stages[I] = StageWord(Bits);
+          auto StageConstant = [&](uint32_t Bits) {
+            for (unsigned I = 0; I != 4; ++I)
+              Stages[I] = StageWord(Bits);
+          };
+          if (auto *Words = dyn_cast<BuildVectorSDNode>(Value)) {
+            if (auto *Splat = Words->getConstantSplatNode())
+              StageConstant(Splat->getZExtValue());
+            else if (Words->getNumOperands() == 4)
+              for (unsigned I = 0; I != 4; ++I)
+                Stages[I] = Words->getOperand(I);
+            else
+              report_fatal_error("MMA323216 window form requires a word quad",
+                                 false);
+          } else if (auto *Word = dyn_cast<ConstantSDNode>(Value)) {
+            StageConstant(Word->getZExtValue());
+          } else {
+            report_fatal_error("MMA323216 window form requires a word quad",
+                               false);
+          }
           SDValue Pairs[2];
           for (unsigned I = 0; I != 2; ++I) {
             SDValue Words[] = {
@@ -2677,6 +2725,25 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       }
     break;
   case ISD::TRUNCATE: {
+    // i1 is the low bit of a mask, and every comparison in this DAG is built at
+    // the width of its operands (setcc on i64 yields i64) while the IR type is
+    // i1, so a `truncate to i1` sits between a 64-bit compare and the select or
+    // branch that consumes it. Select the compare itself - its mask idiom
+    // already lands in a predicate register - instead of materialising a
+    // numeric truncation that the ISA has no row for.
+    if (N->getValueType(0) == MVT::i1) {
+      // i1 is a bit in a predicate register, and S_AND_B32 is exactly the row
+      // that moves a bit from a general register into one.
+      SDLoc DL(N);
+      SDValue Src = N->getOperand(0);
+      if (Src.getValueType() != MVT::i32)
+        Src = CurDAG->getNode(ISD::TRUNCATE, DL, MVT::i32, Src);
+      SDValue One(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
+          CurDAG->getTargetConstant(1, DL, MVT::i32)), 0);
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_AND_B32, DL, MVT::i1, Src,
+                                           One));
+      return;
+    }
     // i16 uses the low half of the same VGPR. Consumers such as CMP_U16
     // ignore the unspecified high half; widening above explicitly clears it.
     if (N->getValueType(0) == MVT::i16 &&
