@@ -1549,6 +1549,20 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                                  false);
           } else if (auto *Word = dyn_cast<ConstantSDNode>(Value)) {
             StageConstant(Word->getZExtValue());
+          } else if (Value.getOpcode() == ISD::LOAD &&
+                     Value.getValueType() == MVT::v4i32) {
+            // A four-word vector load already lands the quad in one VGPR128
+            // group, which is exactly what the pseudo takes. Feeding it
+            // straight through is what keeps the operands off the MMA's
+            // critical path: the element-by-element form costs four scalar
+            // loads plus the address arithmetic, and the `check k vm vs` that
+            // guards them sits immediately before the MMA (journal: 17
+            // instructions per MMA, 8 of them loads).
+            auto *LD = cast<LoadSDNode>(Value);
+            if (LD->getAlign() < Align(16))
+              report_fatal_error("MMA323216 vector operand load needs align 16",
+                                 false);
+            return Value;
           } else {
             report_fatal_error("MMA323216 window form requires a word quad",
                                false);
