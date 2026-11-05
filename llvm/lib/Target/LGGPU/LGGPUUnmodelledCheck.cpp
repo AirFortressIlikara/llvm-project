@@ -730,6 +730,40 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_u8_acc_win &&
               Callee->getIntrinsicID() !=
                   Intrinsic::lggpu_mma_323216_acc_win_word &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_win2_zero &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_win2_fill &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_i8_i8_acc_win2 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_i8_u8_acc_win2 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_u8_i8_acc_win2 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_u8_u8_acc_win2 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_win2_word &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_win3_zero &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_win3_fill &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_i8_i8_acc_win3 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_u8_u8_acc_win3 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_win3_word &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_win4_zero &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_win4_fill &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_i8_i8_acc_win4 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_u8_u8_acc_win4 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_win4_word &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_barrier &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_barrier &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_mbcnt &&
@@ -805,7 +839,15 @@ public:
           if (ID == Intrinsic::lggpu_mma_323216_i8_i8_acc_win ||
               ID == Intrinsic::lggpu_mma_323216_i8_u8_acc_win ||
               ID == Intrinsic::lggpu_mma_323216_u8_i8_acc_win ||
-              ID == Intrinsic::lggpu_mma_323216_u8_u8_acc_win) {
+              ID == Intrinsic::lggpu_mma_323216_u8_u8_acc_win ||
+              ID == Intrinsic::lggpu_mma_323216_i8_i8_acc_win2 ||
+              ID == Intrinsic::lggpu_mma_323216_i8_u8_acc_win2 ||
+              ID == Intrinsic::lggpu_mma_323216_u8_i8_acc_win2 ||
+              ID == Intrinsic::lggpu_mma_323216_u8_u8_acc_win2 ||
+              ID == Intrinsic::lggpu_mma_323216_i8_i8_acc_win3 ||
+              ID == Intrinsic::lggpu_mma_323216_u8_u8_acc_win3 ||
+              ID == Intrinsic::lggpu_mma_323216_i8_i8_acc_win4 ||
+              ID == Intrinsic::lggpu_mma_323216_u8_u8_acc_win4) {
             // Same evidence boundary as the C=A form: only constant
             // repeated-word windows have a CPU-checked reference.
             const auto *A = dyn_cast<Constant>(Call->getArgOperand(0));

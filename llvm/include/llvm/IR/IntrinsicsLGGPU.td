@@ -502,6 +502,44 @@ let TargetPrefix = "lggpu" in {
   def int_lggpu_mma_323216_acc_win_word :
       Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
                 [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // The same operations against the second accumulator window at V96..V127.
+  // The ISA takes the accumulator base from GA11, so a second window needs no
+  // encoding change at all; see the MMA323216AccWin2 comment in
+  // LGGPUInstructions.td for why two windows are the point.
+  def int_lggpu_mma_323216_acc_win2_zero :
+      Intrinsic<[], [], [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_mma_323216_acc_win2_fill :
+      Intrinsic<[], [llvm_i32_ty],
+                [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  foreach A2 = ["i8", "u8"] in {
+    foreach B2 = ["i8", "u8"] in {
+      def int_lggpu_mma_323216_#A2#_#B2#_acc_win2 :
+        Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_v4i32_ty],
+                  [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+    }
+  }
+  def int_lggpu_mma_323216_acc_win2_word :
+      Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+                [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Windows three and four, at V128 and V160. int8 x int8 with an int32
+  // accumulator is the variant the probe kernels use, so only that one is
+  // exposed here.
+  foreach W = [3, 4] in {
+    def int_lggpu_mma_323216_acc_win#W#_zero :
+        Intrinsic<[], [], [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+    def int_lggpu_mma_323216_acc_win#W#_fill :
+        Intrinsic<[], [llvm_i32_ty],
+                  [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+    def int_lggpu_mma_323216_i8_i8_acc_win#W :
+        Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_v4i32_ty],
+                  [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+    def int_lggpu_mma_323216_u8_u8_acc_win#W :
+        Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty, llvm_v4i32_ty],
+                  [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+    def int_lggpu_mma_323216_acc_win#W#_word :
+        Intrinsic<[llvm_i32_ty], [llvm_i32_ty],
+                  [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  }
   def int_lggpu_barrier : Intrinsic<[], [],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   // OpenCL work-group synchronization under the explicit single-wave ABI.

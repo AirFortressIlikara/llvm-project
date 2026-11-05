@@ -140,6 +140,71 @@ def MMA323216_I8_U8_ACC_WIN : MMA323216AccWin;
 def MMA323216_U8_I8_ACC_WIN : MMA323216AccWin;
 def MMA323216_U8_U8_ACC_WIN : MMA323216AccWin;
 
+// A second in-place window at V96..V127. The ISA does not fix the accumulator
+// base: unofficial-loongarch-intrinsics-guide/code/lg200-instructions.tsv records
+// "GA11 is the start of the accumulator tuple", and our own assembler encodes it
+// freely (the same instruction with v64/v96/v128/v160 in the GA11 slot encodes
+// 0x0040/0x0060/0x0080/0x00a0 at bits 8..18). Only this file and the MC lowering
+// pinned it at V64.
+//
+// Why a clone and not one parameterised class: the window's extent is written as
+// Uses = [V64..V95], and that list is what keeps the window live between two
+// accumulations. A second static window is the same design with different
+// register numbers, so the allocator models it with no new machinery. Two
+// windows are what let one kernel keep two independent accumulation chains in
+// flight; with one window every MMA serialises behind the previous one
+// (measured 0.52 us per MMA, work-groups do not overlap).
+class MMA323216AccWin2 : Instruction {
+  let Namespace = "LGGPU";
+  let Size = 8;
+  let OutOperandList = (outs);
+  let InOperandList = (ins PREDOp:$pred, MMA323InputOp:$a, MMA323InputOp:$b);
+  let hasSideEffects = 1;
+  let isConvergent = 1;
+  let isPseudo = 1;
+  let Uses = [V96, V97, V98, V99, V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V116, V117, V118, V119, V120, V121, V122, V123, V124, V125, V126, V127];
+}
+def MMA323216_I8_I8_ACC_WIN2 : MMA323216AccWin2;
+def MMA323216_I8_U8_ACC_WIN2 : MMA323216AccWin2;
+def MMA323216_U8_I8_ACC_WIN2 : MMA323216AccWin2;
+def MMA323216_U8_U8_ACC_WIN2 : MMA323216AccWin2;
+
+// Windows three and four, at V128 and V160. loonggpu-re/authority/lg200/
+// encoding.md already measured that all of V64/V96/V128/V160 accumulate
+// correctly (32-aligned bases, mismatch=0, chk=512), so the only reason these
+// need new pseudos is that `Uses` is a static register list. They are cheap in a
+// different way from windows one and two: VGPR128 is the allocatable class, so
+// V128..V191 sit outside it and cost the allocator nothing at all.
+//
+// Only the int8 x int8 form is exposed for these two. That is the variant the
+// shim actually calls, and adding all four would multiply the selection cases
+// without a single caller.
+class MMA323216AccWin3 : Instruction {
+  let Namespace = "LGGPU";
+  let Size = 8;
+  let OutOperandList = (outs);
+  let InOperandList = (ins PREDOp:$pred, MMA323InputOp:$a, MMA323InputOp:$b);
+  let hasSideEffects = 1;
+  let isConvergent = 1;
+  let isPseudo = 1;
+  let Uses = [V128, V129, V130, V131, V132, V133, V134, V135, V136, V137, V138, V139, V140, V141, V142, V143, V144, V145, V146, V147, V148, V149, V150, V151, V152, V153, V154, V155, V156, V157, V158, V159];
+}
+def MMA323216_I8_I8_ACC_WIN3 : MMA323216AccWin3;
+def MMA323216_U8_U8_ACC_WIN3 : MMA323216AccWin3;
+
+class MMA323216AccWin4 : Instruction {
+  let Namespace = "LGGPU";
+  let Size = 8;
+  let OutOperandList = (outs);
+  let InOperandList = (ins PREDOp:$pred, MMA323InputOp:$a, MMA323InputOp:$b);
+  let hasSideEffects = 1;
+  let isConvergent = 1;
+  let isPseudo = 1;
+  let Uses = [V160, V161, V162, V163, V164, V165, V166, V167, V168, V169, V170, V171, V172, V173, V174, V175, V176, V177, V178, V179, V180, V181, V182, V183, V184, V185, V186, V187, V188, V189, V190, V191];
+}
+def MMA323216_I8_I8_ACC_WIN4 : MMA323216AccWin4;
+def MMA323216_U8_U8_ACC_WIN4 : MMA323216AccWin4;
+
 def MMA323216_I8_I8_ACC : MMA323216Acc;
 def MMA323216_I8_U8_ACC : MMA323216Acc;
 def MMA323216_U8_I8_ACC : MMA323216Acc;

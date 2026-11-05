@@ -67,6 +67,37 @@ static bool isBufferDescriptorID(unsigned ID) {
          ID == Intrinsic::lggpu_buffer_descriptor_f32;
 }
 
+// Which physical 32-word accumulator window an intrinsic accumulates into.
+//
+// The ISA takes the accumulator base from GA11, so this is the only place a
+// window is chosen; everything downstream (fill, accumulate, readback) just uses
+// the base returned here. The four bases are the 32-aligned ones that
+// loonggpu-re/authority/lg200/encoding.md measured as accumulating correctly;
+// V64 is the historical fixed window and stays the default.
+static unsigned mmaWindowBase(Intrinsic::ID ID) {
+  switch (ID) {
+  case Intrinsic::lggpu_mma_323216_i8_i8_acc_win2:
+  case Intrinsic::lggpu_mma_323216_i8_u8_acc_win2:
+  case Intrinsic::lggpu_mma_323216_u8_i8_acc_win2:
+  case Intrinsic::lggpu_mma_323216_u8_u8_acc_win2:
+  case Intrinsic::lggpu_mma_323216_acc_win2_zero:
+  case Intrinsic::lggpu_mma_323216_acc_win2_fill:
+    return LGGPU::V96;
+  case Intrinsic::lggpu_mma_323216_i8_i8_acc_win3:
+  case Intrinsic::lggpu_mma_323216_u8_u8_acc_win3:
+  case Intrinsic::lggpu_mma_323216_acc_win3_zero:
+  case Intrinsic::lggpu_mma_323216_acc_win3_fill:
+    return LGGPU::V128;
+  case Intrinsic::lggpu_mma_323216_i8_i8_acc_win4:
+  case Intrinsic::lggpu_mma_323216_u8_u8_acc_win4:
+  case Intrinsic::lggpu_mma_323216_acc_win4_zero:
+  case Intrinsic::lggpu_mma_323216_acc_win4_fill:
+    return LGGPU::V160;
+  default:
+    return LGGPU::V64;
+  }
+}
+
 // This explicit lane-read result is uniform and lives in the scalar domain.
 // Recognize both DAG forms because selection may already have visited a child.
 static bool isFirstLaneValue(SDValue Value) {
@@ -1374,10 +1405,25 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       // constant so the physical register is fixed at selection time, and the
       // call is side-effecting so its chain lands after the MMA that wrote the
       // window.
+      const bool WordIsWin2 =
+          ID->getZExtValue() ==
+          Intrinsic::lggpu_mma_323216_acc_win2_word;
+      const bool WordIsWin3 =
+          ID->getZExtValue() ==
+          Intrinsic::lggpu_mma_323216_acc_win3_word;
+      const bool WordIsWin4 =
+          ID->getZExtValue() ==
+          Intrinsic::lggpu_mma_323216_acc_win4_word;
       if (ID->getZExtValue() ==
-          Intrinsic::lggpu_mma_323216_acc_win_word) {
+              Intrinsic::lggpu_mma_323216_acc_win_word ||
+          WordIsWin2 || WordIsWin3 || WordIsWin4) {
         SDLoc DL(N);
         MachineFunction &MF = CurDAG->getMachineFunction();
+        const unsigned WindowBase =
+            WordIsWin4 ? LGGPU::V160
+                       : (WordIsWin3 ? LGGPU::V128
+                                     : (WordIsWin2 ? LGGPU::V96
+                                                   : LGGPU::V64));
         if (N->getNumOperands() < 3 || !isa<ConstantSDNode>(N->getOperand(2)))
           report_fatal_error(
               "MMA323216 acc.win.word requires a constant window index", false);
@@ -1386,7 +1432,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
           report_fatal_error(
               "MMA323216 acc.win.word index outside the V64..V95 window",
               false);
-        unsigned Reg = LGGPU::V64 + Index;
+        unsigned Reg = WindowBase + Index;
         if (!MF.front().isLiveIn(Reg))
           MF.front().addLiveIn(Reg);
         SDValue Word =
@@ -1410,12 +1456,46 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       case Intrinsic::lggpu_mma_323216_u8_u8_acc_win:
         WinOpcode = LGGPU::MMA323216_U8_U8_ACC_WIN;
         break;
+      case Intrinsic::lggpu_mma_323216_i8_i8_acc_win2:
+        WinOpcode = LGGPU::MMA323216_I8_I8_ACC_WIN2;
+        break;
+      case Intrinsic::lggpu_mma_323216_i8_u8_acc_win2:
+        WinOpcode = LGGPU::MMA323216_I8_U8_ACC_WIN2;
+        break;
+      case Intrinsic::lggpu_mma_323216_u8_i8_acc_win2:
+        WinOpcode = LGGPU::MMA323216_U8_I8_ACC_WIN2;
+        break;
+      case Intrinsic::lggpu_mma_323216_u8_u8_acc_win2:
+        WinOpcode = LGGPU::MMA323216_U8_U8_ACC_WIN2;
+        break;
+      case Intrinsic::lggpu_mma_323216_i8_i8_acc_win3:
+        WinOpcode = LGGPU::MMA323216_I8_I8_ACC_WIN3;
+        break;
+      case Intrinsic::lggpu_mma_323216_u8_u8_acc_win3:
+        WinOpcode = LGGPU::MMA323216_U8_U8_ACC_WIN3;
+        break;
+      case Intrinsic::lggpu_mma_323216_i8_i8_acc_win4:
+        WinOpcode = LGGPU::MMA323216_I8_I8_ACC_WIN4;
+        break;
+      case Intrinsic::lggpu_mma_323216_u8_u8_acc_win4:
+        WinOpcode = LGGPU::MMA323216_U8_U8_ACC_WIN4;
+        break;
       default: break;
       }
+      // Which physical 32-word window this call accumulates into. The ISA takes
+      // the base from GA11; only the pseudo opcode decides it here.
+      const unsigned WindowBase =
+          mmaWindowBase((Intrinsic::ID)ID->getZExtValue());
       bool ZeroWindow =
-          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_zero;
+          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_zero ||
+          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_win2_zero ||
+          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_win3_zero ||
+          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_win4_zero;
       bool FillWindow =
-          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_fill;
+          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_fill ||
+          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_win2_fill ||
+          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_win3_fill ||
+          ID->getZExtValue() == Intrinsic::lggpu_mma_323216_acc_win4_fill;
       if (WinOpcode || ZeroWindow || FillWindow) {
         SDLoc DL(N);
         MachineFunction &MF = CurDAG->getMachineFunction();
@@ -1443,7 +1523,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                          : 0;
           SDValue Staged = StageWord(Word);
           for (unsigned I = 0; I != 32; ++I)
-            Chain = CurDAG->getCopyToReg(Chain, DL, LGGPU::V64 + I, Staged);
+            Chain = CurDAG->getCopyToReg(Chain, DL, WindowBase + I, Staged);
           ReplaceNode(N, Chain.getNode());
           return;
         }
@@ -1508,15 +1588,15 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
         // of the window stays implicit in V64..V95. The word is a physical
         // register the pseudo defines, so declare it live-in the way the
         // geometry registers are and read it on the MMA's chain.
-        if (!MF.front().isLiveIn(LGGPU::V64))
-          MF.front().addLiveIn(LGGPU::V64);
+        if (!MF.front().isLiveIn(WindowBase))
+          MF.front().addLiveIn(WindowBase);
         // Measured 2026-10-31: the tensor unit writes the window back late. A
         // read issued directly after the instruction returns the
         // pre-instruction contents, and inserting the barrier path's CHECK
         // (mask 15) does not change that, so the right completion wait is still
         // unknown and no fake drain is emitted here. Evidence:
         // journal/lg200/compiler-issues-verification-20261030.md §51.
-        SDValue Word = CurDAG->getCopyFromReg(SDValue(MMA, 0), DL, LGGPU::V64,
+        SDValue Word = CurDAG->getCopyFromReg(SDValue(MMA, 0), DL, WindowBase,
                                               MVT::i32);
         SDValue Results[] = {Word, SDValue(MMA, 0)};
         CurDAG->ReplaceAllUsesWith(N, Results);

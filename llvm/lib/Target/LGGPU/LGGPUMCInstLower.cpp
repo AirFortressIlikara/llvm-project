@@ -79,26 +79,54 @@ void LGGPUMCInstLower::lower(const MachineInstr *MI, MCInst &OutMI) const {
   case LGGPU::MMA323216_I8_U8_ACC_WIN: MMA = LGGPU::V_MMA_323216_I8_U8_I32; break;
   case LGGPU::MMA323216_U8_I8_ACC_WIN: MMA = LGGPU::V_MMA_323216_U8_I8_I32; break;
   case LGGPU::MMA323216_U8_U8_ACC_WIN: MMA = LGGPU::V_MMA_323216_U8_U8_I32; break;
+  case LGGPU::MMA323216_I8_I8_ACC_WIN2: MMA = LGGPU::V_MMA_323216_I8_I8_I32; break;
+  case LGGPU::MMA323216_I8_U8_ACC_WIN2: MMA = LGGPU::V_MMA_323216_I8_U8_I32; break;
+  case LGGPU::MMA323216_U8_I8_ACC_WIN2: MMA = LGGPU::V_MMA_323216_U8_I8_I32; break;
+  case LGGPU::MMA323216_U8_U8_ACC_WIN2: MMA = LGGPU::V_MMA_323216_U8_U8_I32; break;
+  case LGGPU::MMA323216_I8_I8_ACC_WIN3: MMA = LGGPU::V_MMA_323216_I8_I8_I32; break;
+  case LGGPU::MMA323216_U8_U8_ACC_WIN3: MMA = LGGPU::V_MMA_323216_U8_U8_I32; break;
+  case LGGPU::MMA323216_I8_I8_ACC_WIN4: MMA = LGGPU::V_MMA_323216_I8_I8_I32; break;
+  case LGGPU::MMA323216_U8_U8_ACC_WIN4: MMA = LGGPU::V_MMA_323216_U8_U8_I32; break;
   default: break;
   }
+  const bool IsWin2 =
+      MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN2 ||
+      MI->getOpcode() == LGGPU::MMA323216_I8_U8_ACC_WIN2 ||
+      MI->getOpcode() == LGGPU::MMA323216_U8_I8_ACC_WIN2 ||
+      MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN2;
+  const bool IsWin3 =
+      MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN3 ||
+      MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN3;
+  const bool IsWin4 =
+      MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN4 ||
+      MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN4;
   if (MMA && (MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN ||
               MI->getOpcode() == LGGPU::MMA323216_I8_U8_ACC_WIN ||
               MI->getOpcode() == LGGPU::MMA323216_U8_I8_ACC_WIN ||
-              MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN)) {
-    // In-place form: the accumulator window and the destination are both the
-    // 32-word window at V64, in the vendor operand order
+              MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN ||
+              IsWin2 || IsWin3 || IsWin4)) {
+    // In-place form: the accumulator window and the destination are both one
+    // 32-word window, in the vendor operand order
     // (dst, A, B, C) = (v[acc:acc+31], v[A], v[B], v[acc:acc+31]).
     // Getting this order wrong is measurable, not cosmetic: with the
     // accumulator in the A slot the instruction computes
     // C + 4*dot4(acc, A) instead of acc + 4*dot4(A, B), which on the probe
     // kernel returns exactly the C window's first word and then adds
     // 4*dot4(previous window, A) per step.
+    //
+    // The base register is the only difference between the two windows, and the
+    // ISA takes it from GA11: the same instruction with v96 in that slot encodes
+    // 0x0060 where v64 encodes 0x0040. Everything else stays identical.
+    const unsigned WindowBase = IsWin4 ? LGGPU::V160
+                                       : (IsWin3 ? LGGPU::V128
+                                                 : (IsWin2 ? LGGPU::V96
+                                                           : LGGPU::V64));
     OutMI.setOpcode(MMA);
-    OutMI.addOperand(MCOperand::createReg(LGGPU::V64));
+    OutMI.addOperand(MCOperand::createReg(WindowBase));
     OutMI.addOperand(lowerMachineOperand(MI, MI->getOperand(0), Ctx, TRI));
     OutMI.addOperand(lowerMachineOperand(MI, MI->getOperand(1), Ctx, TRI));
     OutMI.addOperand(lowerMachineOperand(MI, MI->getOperand(2), Ctx, TRI));
-    OutMI.addOperand(MCOperand::createReg(LGGPU::V64));
+    OutMI.addOperand(MCOperand::createReg(WindowBase));
     OutMI.addOperand(MCOperand::createImm(0));
     OutMI.addOperand(MCOperand::createImm(0));
     return;
