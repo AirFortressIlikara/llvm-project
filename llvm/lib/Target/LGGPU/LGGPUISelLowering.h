@@ -11,6 +11,16 @@ class LGGPUSubtarget;
 
 class LGGPUTargetLowering : public TargetLowering {
 public:
+  // i1 is a predicate register here, so a comparison's result is one predicate
+  // per lane rather than a value at the width of its operands. Without this the
+  // DAG builder wraps every 64-bit compare in `truncate to i1`, and the ISA has
+  // no numeric truncation row - the only way from a general register into a
+  // predicate is a bitwise AND against one (journal 86.39).
+  EVT getSetCCResultType(const DataLayout &DL, LLVMContext &Context,
+                         EVT VT) const override {
+    return EVT(MVT::i1);
+  }
+
   LGGPUTargetLowering(const TargetMachine &TM, const LGGPUSubtarget &STI);
 
   // Shift counts use one 32-bit VGPR even when the shifted value is i64.

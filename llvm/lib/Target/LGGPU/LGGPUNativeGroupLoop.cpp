@@ -1004,7 +1004,13 @@ public:
     B.CreateBr(OldEntry);
 
     // Every return leaves the body and moves on to the next work-group.
+    // Remember which block each one lived in: those are the latch's
+    // predecessors, and the step PHI below has to name them. A kernel that
+    // stayed on the straight path keeps its frontend CFG (the return sits in a
+    // join block, not in the old entry), which is only possible since the
+    // if-conversion pass started removing divergence (journal 86.39).
     SmallVector<ReturnInst *, 4> Returns;
+    SmallVector<BasicBlock *, 4> ReturnBlocks;
     for (BasicBlock &BB : F) {
       // The loop blocks above are still empty at this point.
       Instruction *Terminator = BB.getTerminator();
@@ -1012,9 +1018,12 @@ public:
         Returns.push_back(Ret);
     }
     for (ReturnInst *Ret : Returns) {
+      BasicBlock *RetBlock = Ret->getParent();
       IRBuilder<> R(Ret);
       R.CreateBr(Latch);
       Ret->eraseFromParent();
+      if (!is_contained(ReturnBlocks, RetBlock))
+        ReturnBlocks.push_back(RetBlock);
     }
 
     // The record is written once per dispatch, so every field except the group
@@ -1056,8 +1065,10 @@ public:
     // then cost one expansion per dispatch instead of one per work-group.
     B.SetInsertPoint(Latch);
     // One is the plain loop; the unrolled fast path (below) makes it K.
-    PHINode *Step = B.CreatePHI(I32, 2, "groups.step");
-    Step->addIncoming(B.getInt32(1), OldEntry);
+    PHINode *Step =
+        B.CreatePHI(I32, ReturnBlocks.size(), "groups.step");
+    for (BasicBlock *RetBlock : ReturnBlocks)
+      Step->addIncoming(B.getInt32(1), RetBlock);
     Value *Next = B.CreateAdd(Group, Step, "groups.next");
     Group->addIncoming(Next, Latch);
     B.CreateCondBr(B.CreateICmpULT(Next, Groups), Header,

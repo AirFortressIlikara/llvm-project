@@ -24,6 +24,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "LGGPU.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
@@ -69,7 +71,7 @@ public:
 
 private:
   Value *ScratchPtr = nullptr;
-  bool eligible(const BasicBlock &Arm) const;
+  bool eligible(const BasicBlock &Arm, const Value *Cond) const;
   void predicate(BasicBlock *Branch, BasicBlock *Arm, Value *Cond,
                  Value *ScratchPtr);
   bool safeAccess(const Value *Ptr) const;
@@ -77,7 +79,69 @@ private:
 };
 } // namespace
 
-bool LGGPUIfConvert::eligible(const BasicBlock &Arm) const {
+/// True when \p Root is derived from the lane index.
+static bool laneVarying(const Value *Root) {
+  SmallPtrSet<const Value *, 32> Seen;
+  SmallVector<const Value *, 32> Work{Root};
+  while (!Work.empty()) {
+    const Value *V = Work.pop_back_val();
+    if (!Seen.insert(V).second)
+      continue;
+    if (const auto *II = dyn_cast<IntrinsicInst>(V))
+      if (II->getIntrinsicID() == Intrinsic::lggpu_thread_id)
+        return true;
+    if (const auto *I = dyn_cast<Instruction>(V))
+      for (const Value *Op : I->operands())
+        Work.push_back(Op);
+  }
+  return false;
+}
+
+/// True when \p Cond selects lane zero alone (`lid == 0` and the folds of it).
+static bool isLaneZeroTest(const Value *Cond) {
+  const auto *Cmp = dyn_cast<ICmpInst>(Cond);
+  if (!Cmp)
+    return false;
+  const Value *L = Cmp->getOperand(0), *R = Cmp->getOperand(1);
+  if (!isa<ConstantInt>(R))
+    std::swap(L, R);
+  const auto *C = dyn_cast<ConstantInt>(R);
+  if (!C)
+    return false;
+  const bool IsZeroTest =
+      (Cmp->getPredicate() == CmpInst::ICMP_EQ && C->isZero()) ||
+      ((Cmp->getPredicate() == CmpInst::ICMP_ULT ||
+        Cmp->getPredicate() == CmpInst::ICMP_SLT) &&
+       C->isOne()) ||
+      ((Cmp->getPredicate() == CmpInst::ICMP_ULE ||
+        Cmp->getPredicate() == CmpInst::ICMP_SLE) &&
+       C->isZero());
+  return IsZeroTest && laneVarying(L);
+}
+
+/// The lane-zero read of \p V, or null when the value's type is not covered.
+static Value *broadcastFromLaneZero(IRBuilder<> &B, Value *V) {
+  Type *Ty = V->getType();
+  Module *M = B.GetInsertBlock()->getModule();
+  if (Ty->isIntegerTy(32) || Ty->isIntegerTy(64)) {
+    Intrinsic::ID ID = Ty->isIntegerTy(32) ? Intrinsic::lggpu_read_first_lane
+                                           : Intrinsic::lggpu_read_first_lane_i64;
+    return B.CreateCall(Intrinsic::getOrInsertDeclaration(M, ID), {V});
+  }
+  if (!Ty->isFloatTy() && !Ty->isDoubleTy())
+    return nullptr;
+  const bool Half = Ty->isFloatTy();
+  Type *Bits = Half ? Type::getInt32Ty(B.getContext())
+                    : Type::getInt64Ty(B.getContext());
+  Intrinsic::ID ID =
+      Half ? Intrinsic::lggpu_read_first_lane : Intrinsic::lggpu_read_first_lane_i64;
+  Value *Read =
+      B.CreateCall(Intrinsic::getOrInsertDeclaration(M, ID),
+                   {B.CreateBitCast(V, Bits)});
+  return B.CreateBitCast(Read, Ty);
+}
+
+bool LGGPUIfConvert::eligible(const BasicBlock &Arm, const Value *Cond) const {
   const DataLayout &DL = Arm.getModule()->getDataLayout();
   for (const Instruction &I : Arm) {
     if (isa<AllocaInst>(I) || isa<PHINode>(I) || isa<LandingPadInst>(I))
@@ -111,6 +175,25 @@ bool LGGPUIfConvert::eligible(const BasicBlock &Arm) const {
         return false;
       if (!safeAccess(S->getPointerOperand()))
         return false;
+      // The rewrite writes the previous value back for the inactive lanes.
+      // That is harmless when every lane owns its address (`wg[lid] += ...`)
+      // and racy when the address is shared: `if (lid == 0) sum[g] = v` would
+      // put thirty-one stale writes of the same slot next to the one real
+      // write. A shared address is only converted when the guard selects lane
+      // zero alone, where the value can be read from lane zero and written
+      // identically by every lane.
+      if (!laneVarying(S->getPointerOperand())) {
+        if (!isLaneZeroTest(Cond)) {
+          if (getenv("LGGPU_IFCONV_DEBUG"))
+            ifconvLog("ifconv: store address is not lane varying");
+          return false;
+        }
+        // The lane-zero read covers 32/64-bit scalars only.
+        Type *Ty = S->getValueOperand()->getType();
+        if (!Ty->isIntegerTy(32) && !Ty->isIntegerTy(64) && !Ty->isFloatTy() &&
+            !Ty->isDoubleTy())
+          return false;
+      }
     }
     // Nothing defined here may be observable after the join.
     if (!I.getType()->isVoidTy())
@@ -138,23 +221,43 @@ bool LGGPUIfConvert::safeAccess(const Value *Ptr) const {
 void LGGPUIfConvert::predicate(BasicBlock *Branch, BasicBlock *Arm, Value *Cond,
                                Value * /*ScratchPtr*/) {
   Instruction *InsertBefore = Branch->getTerminator();
-  while (!Arm->empty()) {
+  // Stop before the arm's terminator: it must not be moved.  Hoisting the whole
+  // block into the branch put the arm's `br` in front of the branch's own `br`,
+  // and the result failed the verifier with "Terminator found in the middle of
+  // a basic block".  The arm's edge to the join is redundant once the branch
+  // falls through to the join directly (the caller rewires that terminator).
+  while (Arm->size() > 1) {
     Instruction &I = Arm->front();
     I.moveBefore(InsertBefore->getIterator());
     if (auto *L = dyn_cast<LoadInst>(&I)) {
       // Inactive lanes read element zero of the same object: harmless, and the
-      // value is unused.
+      // value is unused. The masked index gets its own GEP because the arm's
+      // GEP is often shared with a store (`wg[lid] += wg[lid + o]`), and
+      // rewriting that one in place would redirect the store to element zero
+      // and corrupt another lane's slot.
       auto *GEP = dyn_cast<GetElementPtrInst>(L->getPointerOperand());
       if (GEP && GEP->getNumIndices() == 1 && GEP->getType()->isPointerTy()) {
         IRBuilder<> B(L);
-        GEP->setOperand(1, B.CreateSelect(Cond, GEP->getOperand(1),
-                                          B.getInt64(0)));
+        Value *Index = B.CreateSelect(
+            Cond, GEP->getOperand(1),
+            Constant::getNullValue(GEP->getOperand(1)->getType()));
+        Value *Masked = B.CreateGEP(GEP->getSourceElementType(),
+                                    GEP->getPointerOperand(), Index);
+        L->setOperand(0, Masked);
       }
       L->setAlignment(std::min(L->getAlign(), Align(MaxAccessBytes)));
     } else if (auto *S = dyn_cast<StoreInst>(&I)) {
+      IRBuilder<> B(S);
+      if (!laneVarying(S->getPointerOperand())) {
+        // `if (lid == 0) sum[g] = v`: broadcast v from lane zero so that every
+        // lane writes the same value to the same address rather than racing.
+        Value *Broadcast = broadcastFromLaneZero(B, S->getValueOperand());
+        assert(Broadcast && "eligible() admits only broadcastable types");
+        S->setOperand(0, Broadcast);
+        continue;
+      }
       // Inactive lanes write back what they read: no observable change, and no
       // second scratch object to reason about.
-      IRBuilder<> B(S);
       auto *Old = new LoadInst(S->getValueOperand()->getType(),
                                S->getPointerOperand(), "ifconv.old", S);
       Old->setAlignment(std::min(S->getAlign(), Align(MaxAccessBytes)));
@@ -189,7 +292,7 @@ bool LGGPUIfConvert::convert(BasicBlock *Branch, Value *ScratchPtr) {
         (void)P, ++Preds;
       if (Preds != 2 || !Other->phis().empty())
         Why = "join has phis or wrong predecessor count";
-      else if (!eligible(*Cand))
+      else if (!eligible(*Cand, Br->getCondition()))
         Why = "arm is not eligible";
     }
     if (Why) {

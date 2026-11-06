@@ -89,10 +89,38 @@ class SIMTBuilder {
     const auto *II = dyn_cast<IntrinsicInst>(&I);
     return II && II->getIntrinsicID() == Intrinsic::lggpu_opencl_barrier;
   }
+  // The MMA rows write only the backend's register windows: no memory, no
+  // lane-visible resource.  The dispatcher below re-emits a block once with a
+  // single mask for the whole wave, so a row inside a conditional block runs for
+  // every lane and its window result is used only where the guard was true.
+  // Kernels whose guard is uniform per wave -- a group split, where the ticket
+  // decides which quarter of the grid this wave takes -- therefore stay well
+  // defined, and refusing every side-effecting call here was the one thing that
+  // kept a four-wave submission out of reach (single wave tops out near 0.32
+  // TOPS because four accumulator windows force 1.25 loads per MMA).
+  bool registerRow(const Instruction &I) {
+    const auto *Call = dyn_cast<CallBase>(&I);
+    const Function *Callee = Call ? Call->getCalledFunction() : nullptr;
+    return Callee && Callee->getName().starts_with("llvm.lggpu.mma");
+  }
   bool fixedRead(const Instruction &I) {
     const auto *II = dyn_cast<IntrinsicInst>(&I);
-    return II && (II->getIntrinsicID() == Intrinsic::lggpu_thread_id ||
-                  II->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry);
+    if (!II)
+      return false;
+    switch (II->getIntrinsicID()) {
+    case Intrinsic::lggpu_thread_id:
+    case Intrinsic::lggpu_opencl_geometry:
+      return true;
+    // If conversion replaces `if (lid == 0) sum[g] = v` with a broadcast of v
+    // from lane zero plus a write from every lane. The interpreter runs a block
+    // with the whole mask, so lane zero of the value is exactly the lane the
+    // guard selected: reading it is well defined here.
+    case Intrinsic::lggpu_read_first_lane:
+    case Intrinsic::lggpu_read_first_lane_i64:
+      return true;
+    default:
+      return false;
+    }
   }
   // Publish a numeric flag from each real lane, wait, and scan the 32 flags.
   // Non-launched lanes remain zero in the launcher's cleared workspace. Every
@@ -182,6 +210,7 @@ public:
                                false);
         } else if (auto *Call = dyn_cast<CallBase>(&I)) {
           if (!directive(I) && !barrier(I) && !fixedRead(I) &&
+              !registerRow(I) &&
               (Call->mayReadOrWriteMemory() || Call->mayHaveSideEffects() ||
                Call->isConvergent()))
             report_fatal_error("LGGPU SIMT call contract is not modeled",
