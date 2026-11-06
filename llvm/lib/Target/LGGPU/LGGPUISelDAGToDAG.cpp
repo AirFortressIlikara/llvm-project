@@ -1528,6 +1528,47 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
           return;
         }
         auto StageQuad = [&](SDValue Value) {
+          // If conversion guards a load that feeds a row with a select whose
+          // other arm is undef: the interpreter re-emits the block once with a
+          // single mask for the whole wave, so the value is only meaningful
+          // where the guard held, and the tensor unit needs the quad itself.
+          // Looking through that select is what lets a row live inside a guard
+          // -- the shape a wave-owned work item needs
+          // (journal/lg200/wave-concurrency-20261106.md section 14).
+          // If conversion guards a load that feeds a row, so the quad arrives as
+          // a select whose other arm is the placeholder for "guard false":
+          // undef, or the staged zero. The tensor unit needs the load itself,
+          // and the interpreter re-emits the row with one mask for the whole
+          // wave, so the value is only meaningful where the guard held
+          // (journal/lg200/wave-concurrency-20261106.md section 14).
+          for (unsigned Depth = 0; Depth != 4; ++Depth) {
+            SDValue TrueArm, FalseArm;
+            if (Value.getOpcode() == ISD::SELECT ||
+                Value.getOpcode() == ISD::VSELECT) {
+              TrueArm = Value.getOperand(1);
+              FalseArm = Value.getOperand(2);
+            } else if (Value.getOpcode() == ISD::SELECT_CC) {
+              // A comparison folded into the select: lhs, rhs, true, false, cc.
+              TrueArm = Value.getOperand(2);
+              FalseArm = Value.getOperand(3);
+            } else {
+              break;
+            }
+            const bool TrueIsQuad = TrueArm.getOpcode() == ISD::LOAD &&
+                                    TrueArm.getValueType() == MVT::v4i32;
+            const bool FalseIsQuad = FalseArm.getOpcode() == ISD::LOAD &&
+                                     FalseArm.getValueType() == MVT::v4i32;
+            if (TrueIsQuad && !FalseIsQuad)
+              Value = TrueArm;
+            else if (FalseIsQuad && !TrueIsQuad)
+              Value = FalseArm;
+            else if (FalseArm.isUndef())
+              Value = TrueArm;
+            else if (TrueArm.isUndef())
+              Value = FalseArm;
+            else
+              break;
+          }
           // The published form is a constant splat, materialised as one MOV per
           // word. A four-element BUILD_VECTOR is bound word by word instead,
           // which is what lets a kernel feed real matrix data through ordinary
