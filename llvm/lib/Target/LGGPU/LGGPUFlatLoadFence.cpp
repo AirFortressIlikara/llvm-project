@@ -129,6 +129,22 @@ static unsigned checkMask(const MachineInstr &MI) {
   return MI.getNumOperands() ? (unsigned)MI.getOperand(0).getImm() & 0xf : 15;
 }
 
+/// True for an instruction whose only memory effect is the store, so a CHECK
+/// that directly follows it orders nothing but that store and may be moved to
+/// the first observer (or dropped when nothing observes it).
+///
+/// A read-modify-write atomic also declares mayStore, but its CHECK orders the
+/// *value it returns*: moving that CHECK behind the consumer lets the consumer
+/// read the addend instead of the old memory value. Measured 2026-11-06 on
+/// `atomic_v_flat_inc_u32`: the CHECK was emitted, then the late-store pass
+/// spliced it past both stores and the consumer, so every lane of
+/// `__lggpu_ticket` got 0x7fffffff back (the addend) while the counter cell
+/// advanced correctly -- and only in kernels that also contained
+/// `__lggpu_first_lane`, whose extra register pressure changed the placement.
+bool isPureStore(const MachineInstr &MI) {
+  return MI.mayStore() && !MI.mayLoad();
+}
+
 /// An instruction a delayed fence must stay in front of: anything that can
 /// observe memory, transfer control, or end the block.
 bool isLateFenceBoundary(const MachineInstr &MI) {
@@ -383,7 +399,7 @@ public:
       for (MachineBasicBlock &MBB : MF)
         for (MachineInstr &MI : MBB)
           if (MI.getOpcode() == LGGPU::CHECK && MI.getParent()->begin() != MI &&
-              std::prev(MI.getIterator())->mayStore()) {
+              isPureStore(*std::prev(MI.getIterator()))) {
             const MachineInstr &Store = *std::prev(MI.getIterator());
             LLVM_DEBUG(dbgs() << "store-check: buffers="
                               << storesOnlyKernelBuffers(Store) << " readsAfter="
@@ -416,7 +432,7 @@ public:
           if (It == MBB.begin())
             continue;
           auto Prev = std::prev(It);
-          if (!Prev->mayStore())
+          if (!isPureStore(*Prev))
             continue;
           {
             // Where does this drain have to happen?  The first observer is a
