@@ -1566,7 +1566,22 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
               Value = TrueArm;
             else if (TrueArm.isUndef())
               Value = FalseArm;
-            else
+            else if (TrueIsQuad && FalseIsQuad &&
+                     Value.getOpcode() == ISD::SELECT_CC) {
+              // Both arms are vector loads: the guard decides *which row* the
+              // row reads, so select the address and issue one load from it.
+              // Selecting the value instead needs a v4i32 select, which this
+              // backend does not model at all
+              // (journal/lg200/wave-concurrency-20261106.md section 17).
+              auto *LA = cast<LoadSDNode>(TrueArm.getNode());
+              auto *LB = cast<LoadSDNode>(FalseArm.getNode());
+              SDValue Ptr = CurDAG->getSelectCC(
+                  DL, Value.getOperand(0), Value.getOperand(1),
+                  LA->getBasePtr(), LB->getBasePtr(),
+                  cast<CondCodeSDNode>(Value.getOperand(4))->get());
+              Value = CurDAG->getLoad(MVT::v4i32, DL, LA->getChain(), Ptr,
+                                      LA->getMemOperand());
+            } else
               break;
           }
           // The published form is a constant splat, materialised as one MOV per

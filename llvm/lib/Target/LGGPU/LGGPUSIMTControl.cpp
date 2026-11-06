@@ -229,6 +229,34 @@ public:
     FlagPointer = B.CreateIntToPtr(Address, PointerType::get(C, 1));
     FallbackAddress = B.CreateAdd(Address, B.getInt64(Fallback));
 
+    // A value whose every use is either in this block or an incoming edge of a
+    // successor's phi never has to survive a block boundary. The emitted body
+    // computes it, the same body's later instructions read it, and the edge
+    // code reads it while it is still local. Giving it a frame slot made the
+    // interpreter preserve it with `select(Enabled, new, old)`, which for a
+    // 128-bit MMA operand is a v4i32 select this backend cannot select
+    // (journal/lg200/wave-concurrency-20261106.md section 17).
+    auto usersAreLocal = [](Instruction &I, BasicBlock &BB) {
+      for (User *U : I.users()) {
+        auto *UI = dyn_cast<Instruction>(U);
+        if (!UI)
+          return false;
+        if (UI->getParent() == &BB)
+          continue;
+        auto *Phi = dyn_cast<PHINode>(UI);
+        if (Phi && Phi->getBasicBlockIndex(&BB) >= 0)
+          continue;
+        return false;
+      }
+      return true;
+    };
+    DenseSet<Instruction *> NoSlot;
+    for (BasicBlock *BB : Source)
+      for (Instruction &I : *BB)
+        if (!I.getType()->isVoidTy() && !isa<PHINode>(I) &&
+            usersAreLocal(I, *BB))
+          NoSlot.insert(&I);
+
     // Hoist fixed work-item geometry and safe expressions of arguments. This
     // reduces frame pressure without changing the logical source PC semantics.
     bool Changed;
@@ -259,7 +287,7 @@ public:
     } while (Changed);
     for (BasicBlock *BB : Source)
       for (Instruction &I : *BB) {
-        if (I.getType()->isVoidTy() || Fixed.count(&I))
+        if (I.getType()->isVoidTy() || Fixed.count(&I) || NoSlot.count(&I))
           continue;
         AllocaInst *A =
             B.CreateAlloca(storage(I.getType()), nullptr, "simt.value");
@@ -333,8 +361,12 @@ public:
         }
         Copy->dropUnknownNonDebugMetadata();
         B.Insert(Copy);
-        if (!I.getType()->isVoidTy())
-          assign(&I, Copy, Enabled, B);
+        if (!I.getType()->isVoidTy()) {
+          if (NoSlot.count(&I))
+            Local[&I] = Copy;
+          else
+            assign(&I, Copy, Enabled, B);
+        }
       }
       Value *OldPC = B.CreateLoad(B.getInt32Ty(), PC);
       if (auto *Br = dyn_cast<BranchInst>(BB->getTerminator())) {
