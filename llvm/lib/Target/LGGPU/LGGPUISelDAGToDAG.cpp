@@ -60,6 +60,17 @@ static unsigned completionMask() {
   return Mask ? Mask : 15;
 }
 
+// Carry-free 64-bit addressing (see selectI64AddSub).  Only meaningful when the
+// host guarantees that a buffer plus its largest index stays inside one 4 GiB
+// window, so the low-word addition can never wrap into the high word; then the
+// carry row is unnecessary and the high half is passed through untouched.
+// Default off: enabling it without that guarantee silently mis-addresses.
+static llvm::cl::opt<bool> LGGPUAssumeNoHighCarry(
+    "lggpu-assume-no-high-carry",
+    llvm::cl::desc("Elide the i64 address carry row when the right high word "
+                   "is zero (requires a no-4GiB-crossing guarantee)"),
+    llvm::cl::Hidden, llvm::cl::init(false));
+
 static bool isBufferDescriptorID(unsigned ID) {
   return ID == Intrinsic::lggpu_buffer_descriptor ||
          ID == Intrinsic::lggpu_buffer_descriptor16 ||
@@ -711,6 +722,36 @@ void LGGPUDAGToDAGISel::selectI64AddSub(SDNode *N) {
   SDVTList LoVTs = CurDAG->getVTList(MVT::i32, MVT::i32);
   SDNode *Lo = CurDAG->getMachineNode(
       IsAdd ? LGGPU::V_ADD_U32 : LGGPU::V_SUB_U32, DL, LoVTs, LoOps);
+
+  // Carry-free fast path for the GEMM addressing shape `base + (i32 idx)`.
+  //
+  // The address add is the only 64-bit ADD these kernels contain -- every index
+  // is already 32-bit (gen_gemm.py emits `Ap + ia`) -- and the carry row exists
+  // solely for the possibility that the low word wraps past 4 GiB.  Pattern
+  // matching cannot recover that here: by the time this node is selected the
+  // right operand is already a machine node (`shl nsw` over a selected
+  // ZERO_EXTEND), so the fact that its high word is zero is no longer visible
+  // (measured: RHi arrives as EXTRACT_SUBREG of a selected node, not a
+  // constant).  The flag is therefore the host assertion itself: with it on,
+  // the buffer is guaranteed to sit inside one 4 GiB window, so the high half
+  // is the untouched left high word and `v_addc_u32` is dead weight.
+  //
+  // ADD only.  Subtraction keeps the borrow row unconditionally, so this cannot
+  // silently mis-handle a borrow.  Off by default: enabling it without the
+  // guarantee would silently mis-address across a 4 GiB boundary.
+  const bool CarryFree = IsAdd && LGGPUAssumeNoHighCarry;
+
+  if (CarryFree) {
+    SDValue SeqOps[] = {
+        CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+        SDValue(Lo, 0), CurDAG->getTargetConstant(sub0, DL, MVT::i32), LHi,
+        CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+    SDNode *Pair =
+        CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, SeqOps);
+    ReplaceNode(N, Pair);
+    return;
+  }
+
   SDValue Carry(Lo, 1);
 
   // nuw subtraction keeps the ordinary low-word borrow producer, whose
@@ -5480,8 +5521,38 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     SDValue Dest = N->getOperand(2);
     SDValue LHS, RHS;
     ISD::CondCode CC;
-    if (!matchBranchCond(Cond, LHS, RHS, CC))
-      break;
+    if (!matchBranchCond(Cond, LHS, RHS, CC)) {
+      // A branch whose condition arrives as a value instead of a fresh
+      // comparison: `brcond (CopyFromReg i1 %n)`.  That is what a block-split
+      // loop looks like -- the compare ends up owning a register in a different
+      // block, so SelectionDAG cannot fold it back into this BRCOND.  Measured
+      // 2026-11-07: a per-lane 8x8 tile (64 accumulators) splits the k loop this
+      // way and failed with `Cannot select: ch = brcond t327, t319` where t319
+      // was `CopyFromReg t0, Register:i1 %27`, while the same kernel with a 4x8
+      // tile (32 accumulators) kept the compare in the block and compiled.
+      //
+      // The value is 0/1 by construction (an i1 producer), and a branch is
+      // "jump when true", so branching on non-zero is exactly CB.  This is the
+      // same wave-uniform decision the comparison path makes; it does not add
+      // divergent control flow.  A value of any other type is still left
+      // unselected so an unknown shape fails loudly.
+      // Only the block-split shape is accepted: a value that arrives through a
+      // CopyFromReg.  Anything else (a load i1, an i1 argument) keeps failing
+      // loudly -- test/Phase2/unsupported/br_cc_load.ll pins that requirement,
+      // and a masked/partial value there would make "branch on non-zero" wrong.
+      const MVT VT = Cond.getSimpleValueType();
+      if ((VT != MVT::i1 && VT != MVT::i32) || !isa<CopyFromReg>(Cond))
+        break;
+      SDLoc DL(N);
+      SDValue BranchChain = Chain;
+      if (!chainEndsInCompletionCheck(Chain)) {
+        SDValue ChkOps[] = {CurDAG->getTargetConstant(completionMask(), DL, MVT::i32), Chain};
+        BranchChain = SDValue(CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps), 0);
+      }
+      SDValue Ops[] = {Cond, Dest, BranchChain};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::CB, DL, MVT::Other, Ops));
+      return;
+    }
     // An explicit first-lane word is already uniform. Testing it against
     // zero needs no vector compare or lane-mask intersection: CB/CZB read
     // the whole scalar word directly. CC here describes the actual jump,
@@ -5983,6 +6054,111 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     SDValue FalseV = N->getOperand(3);
     ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(4))->get();
     EVT VT = N->getValueType(0);
+    // v4i32 quad select: a guard that picks one of two quads.  Two shapes reach
+    // here, both from an if-converted guarded region (the ticket wrapper's
+    // done-flag store is enough):
+    //   v4i32 = select_cc i32 ne 0,      <quad>, <quad>   uniform guard
+    //   v4i32 = select_cc <quad> ne 0,   <quad>, <quad>   per-lane guard
+    // A uniform guard is one compare plus four selects that share the mask; a
+    // per-lane guard compares each lane.  Both arms are split with the same
+    // sub-register indices, so lane pairing cannot drift between the compare and
+    // the select.  A scalar constant RHS is how DAG combine spells a splat on
+    // this type (the failing node was `select_cc t11, Constant:i32<0>`), so it is
+    // materialised in a register instead of being rejected.
+    if (VT == MVT::v4i32) {
+      // NOT ENABLED -- parked, with the lowering left below for whoever unblocks
+      // the register-class side.  Two packings were tried on the board:
+      //   1. REG_SEQUENCE over the quad with sub0..sub3,
+      //   2. REG_SEQUENCE over VGPR64 halves (sub0/sub1) and then over the quad
+      //      with sublo64/subhi64 -- the shape LGGPUISelDAGToDAG.cpp uses when it
+      //      builds a quad from two i64.
+      // Both die in InstrEmitter::ConstrainForSubReg with "No legal register
+      // class for VT supports that SubIdx": the target's generated tables carry
+      // no sub-class-with-sub-reg index relation for these tuple classes, so a
+      // value assembled from 32-bit words cannot be constrained into one.  Fixing
+      // that means changing the register classes in LGGPURegisterInfo.td, which
+      // is *generated* by tools/gen_td.py -- and regeneration is currently
+      // blocked by the ISA checkout drifting from the generator's expectations
+      // (768 catalog rows against 770 rule rows, 244 cross-check failures;
+      // experiments.md D27).  Until both are fixed, the honest outcome stays the
+      // old "Cannot select" diagnostic, and the source-level fix is to not build
+      // a quad select: the only producer was a guarded region, and the ticket
+      // form the record kernel uses has no guard (experiments.md D26).
+      break;
+      // Unreachable until REG_SEQUENCE can build a quad (see above).
+      const bool Uniform = LHS.getValueType() != MVT::v4i32;
+      auto *Splat = dyn_cast<ConstantSDNode>(RHS);
+      if (Uniform) {
+        if (LHS.getValueType() != MVT::i32) break;
+        if (!Splat && RHS.getValueType() != MVT::i32) break;
+      } else if (!Splat && RHS.getValueType() != MVT::v4i32) {
+        break;
+      }
+      const unsigned Cmp = cmpOpcodeForCC(CC);
+      if (!Cmp)
+        break;
+      SDLoc DL(N);
+      SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+      SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+      SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+      SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
+      const unsigned Subs[4] = {sub0, sub1, sub2, sub3};
+      auto splat = [&](SDValue V) {
+        return SDValue(CurDAG->getMachineNode(
+            LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+            {Gate, CurDAG->getTargetConstant(
+                       uint32_t(cast<ConstantSDNode>(V)->getZExtValue()), DL,
+                       MVT::i32)}), 0);
+      };
+      auto compare = [&](SDValue L, SDValue R) {
+        SDValue Ops[] = {Gate, L, Splat ? splat(R) : R, Mod2, Clmp1};
+        return SDValue(CurDAG->getMachineNode(Cmp, DL, CmpVTs, Ops), 0);
+      };
+      SDValue UniformMask;
+      if (Uniform)
+        UniformMask = compare(LHS, RHS);
+      SDValue Words[4];
+      for (unsigned i = 0; i < 4; ++i) {
+        SDValue T = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, TrueV);
+        SDValue F = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, FalseV);
+        SDValue LaneMask = UniformMask;
+        if (!Uniform) {
+          SDValue L = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, LHS);
+          SDValue R = Splat ? RHS
+                            : CurDAG->getTargetExtractSubreg(Subs[i], DL,
+                                                             MVT::i32, RHS);
+          LaneMask = compare(L, R);
+        }
+        Words[i] = SDValue(CurDAG->getMachineNode(
+            LGGPU::V_SELECT_B32, DL, MVT::i32,
+            {Gate, T, F, LaneMask, Mod2, Clmp1}), 0);
+      }
+      // Join the four words through the *64-bit* tuple, not through the quad.
+      // VGPR128 is a RegisterTuples over sublo64/subhi64, so the quad accepts
+      // 64-bit halves; the two halves in turn are VGPR64 tuples over sub0/sub1.
+      // Every index used here is one the register classes actually define, which
+      // is what the direct sub0..sub3 form lacked (InstrEmitter::ConstrainForSubReg
+      // asserted "No legal register class for VT supports that SubIdx").
+      // REG_SEQUENCE over tuples allocates to the same physical words, so this
+      // costs no instruction: the guard stays one compare plus four selects.
+      auto pack64 = [&](SDValue Lo, SDValue Hi) {
+        SDValue Pair[] = {
+            CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+            Lo, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+            Hi, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+        return SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                             MVT::i64, Pair), 0);
+      };
+      SDValue Seq[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR128RegClassID, DL, MVT::i32),
+          pack64(Words[0], Words[1]),
+          CurDAG->getTargetConstant(sublo64, DL, MVT::i32),
+          pack64(Words[2], Words[3]),
+          CurDAG->getTargetConstant(subhi64, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                           MVT::v4i32, Seq));
+      return;
+    }
     // i16 selects share the 32-bit row: the value lives in the low half and
     // the comparison has its own half-word rows (cmpOpcodeForI16CC). The
     // SIMT branch lowering produces these for divergent i16 values.
