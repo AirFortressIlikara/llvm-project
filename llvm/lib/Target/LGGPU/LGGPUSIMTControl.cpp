@@ -103,6 +103,24 @@ class SIMTBuilder {
     const Function *Callee = Call ? Call->getCalledFunction() : nullptr;
     return Callee && Callee->getName().starts_with("llvm.lggpu.mma");
   }
+  // Raw scratch rows touch a per-work-group buffer by a byte offset, not the
+  // lane's own private memory, so the interpreter has to run them with the full
+  // mask: a row inside a conditional block then runs for every lane.  That is
+  // sound for the only use this stack has for them -- a staging sequence whose
+  // control flow is wave-uniform (every lane of the wave stages, every lane
+  // reads back), where the extra lanes write the same bytes they would have
+  // written anyway.  It is NOT sound for a scratch access whose offset depends
+  // on a divergent guard, and nothing here can tell the two apart; the guard is
+  // the kernel author's, exactly like the register-window rows above.
+  bool scratchRow(const Instruction &I) {
+    const auto *Call = dyn_cast<CallBase>(&I);
+    const Function *Callee = Call ? Call->getCalledFunction() : nullptr;
+    if (Callee == nullptr)
+      return false;
+    StringRef Name = Callee->getName();
+    return Name.starts_with("llvm.lggpu.load.sm.") ||
+           Name.starts_with("llvm.lggpu.store.sm.");
+  }
   bool fixedRead(const Instruction &I) {
     const auto *II = dyn_cast<IntrinsicInst>(&I);
     if (!II)
@@ -210,7 +228,7 @@ public:
                                false);
         } else if (auto *Call = dyn_cast<CallBase>(&I)) {
           if (!directive(I) && !barrier(I) && !fixedRead(I) &&
-              !registerRow(I) &&
+              !registerRow(I) && !scratchRow(I) &&
               (Call->mayReadOrWriteMemory() || Call->mayHaveSideEffects() ||
                Call->isConvergent()))
             report_fatal_error("LGGPU SIMT call contract is not modeled",
