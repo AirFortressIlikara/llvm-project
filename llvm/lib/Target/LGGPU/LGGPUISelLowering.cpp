@@ -296,6 +296,19 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::STORE, MVT::v3i32, Legal);
   setOperationAction(ISD::LOAD, MVT::v4i32, Legal);
   setOperationAction(ISD::STORE, MVT::v4i32, Legal);
+  // Four f32 lanes are the same 128-bit row as four i32 lanes: one
+  // load_v_flat_b128 instead of four b32 loads plus their address adds.  The
+  // type has to be legal for the *load* to survive: while it was unknown, the
+  // legalizer split `load <4 x float>` into two v2f32 halves and then into
+  // `build_pair` of two 32-bit extracts, which no row selects ("Cannot select:
+  // build_pair").  Every per-lane arithmetic row is still scalar, so the
+  // legalizer splits vector arithmetic into scalar operations and only the
+  // memory access and the constant-index extraction stay wide.
+  addRegisterClass(MVT::v4f32, &LGGPU::VGPR128RegClass);
+  setOperationAction(ISD::LOAD, MVT::v4f32, Legal);
+  setOperationAction(ISD::STORE, MVT::v4f32, Legal);
+  setOperationAction(ISD::BITCAST, MVT::v4f32, Legal);
+  setOperationAction(ISD::BITCAST, MVT::v4i32, Legal);
   setOperationAction(ISD::LOAD, MVT::i32, Legal);
   setOperationAction(ISD::LOAD, MVT::f32, Legal);
   setOperationAction(ISD::STORE, MVT::i32, Legal);

@@ -156,6 +156,32 @@ static Type *laneType(Type *Vec) {
   return E;
 }
 
+// A 32-bit-lane vector whose *width row* the selector really has: 96 and 128
+// bits map to load_v_flat_b96/b128 and store_v_flat_b96/b128.  Those are the
+// four-lane f32 GEMM operand rows: one instruction per 16-byte row instead of
+// four b32 loads plus three 64-bit address adds each, which is what the fp32
+// kernel measured as its dominant cost (journal section 35: a b64 load costs
+// the same as a b32 one, so the loop is limited by load *instructions*, and 16
+// of them per k iteration cost 4x the 64 FMAs).
+//
+// Such a load must survive this pass: the lane machinery scalarises every lane
+// vector as soon as the kernel contains any extractelement (HasLaneOps), and
+// scalarising the load while the extract is skipped left the extract's operand
+// out of the lane map -- that is the "narrow vector operand" abort.  Keeping
+// both the load and its constant-index extracts leaves them to instruction
+// selection, where the geometry is already correct (checked: `load <4 x i32>`
+// plus four extracts selects one load_v_flat_b128 and renames v0..v3, no
+// copies).
+static bool isWideMemoryVector(Type *T) {
+  if (!T->isVectorTy())
+    return false;
+  Type *E = T->getScalarType();
+  if (!E->isIntegerTy(32) && !E->isFloatTy())
+    return false;
+  unsigned N = cast<VectorType>(T)->getElementCount().getKnownMinValue();
+  return N == 3 || N == 4;
+}
+
 [[noreturn]] static void rejectNarrow(const char *What) {
   report_fatal_error(Twine("native OpenCL narrow vector ") + What +
                          " is not implemented",
@@ -310,6 +336,44 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         if (auto *LI = dyn_cast<LoadInst>(SI->getValueOperand()))
           ForceScalarLoads.insert(LI);
     }
+    // A 96/128-bit memory row is one register, and the lanes read out of it are
+    // subregister renames, so the load and the extracts that view it must both
+    // survive this pass: instruction selection already has the width rows
+    // (`load <4 x i32>` plus four extracts selects one load_v_flat_b128 and
+    // renames v0..v3, with no copies).  Two one-sided exemptions were measured
+    // to be wrong: scalarising the load but not the extract aborts as "narrow
+    // vector operand", and keeping only the load aborts later as "narrow vector
+    // load".  So collect the whole view (load -> bitcast -> extractelement) up
+    // front and keep it out of both the rewrite and the final refusal.
+    DenseSet<Instruction *> WideMem;
+    for (Instruction &I : instructions(F)) {
+      auto *LI = dyn_cast<LoadInst>(&I);
+      if (!LI || !isWideMemoryVector(LI->getType()) || ForceScalarLoads.count(LI))
+        continue;
+      WideMem.insert(LI);
+      SmallVector<Instruction *, 4> Work{LI};
+      while (!Work.empty()) {
+        Instruction *V = Work.pop_back_val();
+        for (User *U : V->users()) {
+          auto *UI = dyn_cast<Instruction>(U);
+          if (!UI || WideMem.count(UI))
+            continue;
+          // Only lane-preserving views of the row: a bitcast keeps every lane,
+          // an extractelement takes one.  Anything else keeps the lane
+          // machinery it had.
+          if (isa<BitCastInst>(UI) || isa<ExtractElementInst>(UI)) {
+            WideMem.insert(UI);
+            Work.push_back(UI);
+          }
+        }
+      }
+    }
+    // Operands of those instructions are the wide rows themselves, never a
+    // scalarised vector, so the operand refusal has to skip them too.
+    auto isWideMemValue = [&](Value *V) {
+      auto *UI = dyn_cast<Instruction>(V);
+      return UI != nullptr && WideMem.count(UI) != 0;
+    };
     using LaneVec = SmallVector<Value *, 16>;
     DenseMap<Value *, LaneVec> Lanes;
     // Vector phis are created with per-lane phis whose incoming values are
@@ -393,6 +457,8 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     };
 
     for (Instruction &I : instructions(F)) {
+      if (WideMem.count(&I))
+        continue;
       if (auto *LI = dyn_cast<LoadInst>(&I)) {
         bool NeedScalar = scalarize(LI->getType()) ||
                           ForceScalarLoads.count(LI);
@@ -847,7 +913,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       if (scalarize(I.getType()))
         rejectNarrow(I.getOpcodeName());
       for (const Use &U : I.operands())
-        if (scalarize(U->getType()))
+        if (scalarize(U->getType()) && !isWideMemValue(U))
           rejectNarrow("operation");
     }
     // Users were collected after their producers, so erase in reverse order to
@@ -881,7 +947,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     }
     SmallVector<Instruction *, 4> LateErase;
     for (Instruction &I : instructions(F)) {
-      if (Handled.count(&I) || Deferred.count(&I))
+      if (Handled.count(&I) || Deferred.count(&I) || WideMem.count(&I))
         continue;
       if (scalarize(I.getType())) {
         // A value whose users are all being erased is dead once they are gone;
@@ -903,7 +969,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         rejectNarrow(I.getOpcodeName());
       }
       for (const Use &U : I.operands())
-        if (scalarize(U->getType()))
+        if (scalarize(U->getType()) && !isWideMemValue(U))
           rejectNarrow("operation");
     }
     // Erase in use-def order: an instruction can go once every user is gone.

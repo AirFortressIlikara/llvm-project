@@ -2901,7 +2901,8 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
           return;
         }
       }
-    if (N->getOperand(0).getValueType() == MVT::v4i32)
+    if (N->getOperand(0).getValueType() == MVT::v4i32 ||
+        N->getOperand(0).getValueType() == MVT::v4f32)
       if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
         unsigned I = unsigned(Index->getZExtValue());
         if (I < 4) {
@@ -2909,7 +2910,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
           SDValue Pair = CurDAG->getTargetExtractSubreg(
               I < 2 ? sublo64 : subhi64, DL, MVT::i64, N->getOperand(0));
           SDValue Word = CurDAG->getTargetExtractSubreg(
-              I & 1 ? sub1 : sub0, DL, MVT::i32, Pair);
+              I & 1 ? sub1 : sub0, DL, N->getValueType(0), Pair);
           ReplaceNode(N, Word.getNode());
           return;
         }
@@ -5318,7 +5319,9 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       Opcode = LGGPU::LOAD_V_FLAT_B96;
       break;
     case MVT::v4i32:
+    case MVT::v4f32:
       // One full 16-byte payload; never widen the allocation implicitly.
+      // v4f32 is the same row with a float view of the four lanes.
       Opcode = LGGPU::LOAD_V_FLAT_B128;
       break;
     default:
@@ -5415,6 +5418,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       Opcode = LGGPU::STORE_V_FLAT_B96;
       break;
     case MVT::v4i32:
+    case MVT::v4f32:
       Opcode = LGGPU::STORE_V_FLAT_B128;
       break;
     default:
@@ -5541,7 +5545,8 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       // loudly -- test/Phase2/unsupported/br_cc_load.ll pins that requirement,
       // and a masked/partial value there would make "branch on non-zero" wrong.
       const MVT VT = Cond.getSimpleValueType();
-      if ((VT != MVT::i1 && VT != MVT::i32) || !isa<CopyFromReg>(Cond))
+      if ((VT != MVT::i1 && VT != MVT::i32) ||
+          Cond.getOpcode() != ISD::CopyFromReg)
         break;
       SDLoc DL(N);
       SDValue BranchChain = Chain;
