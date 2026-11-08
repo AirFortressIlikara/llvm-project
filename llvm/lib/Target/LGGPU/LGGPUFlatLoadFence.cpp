@@ -102,6 +102,20 @@ static bool storesOnlyKernelBuffers(const MachineInstr &MI) {
   return Any;
 }
 
+/// Drain pending stores in front of every raw barrier.
+///
+/// A raw `barrier` only rendezvouses the waves of a group; it does not make the
+/// scratch or flat writes of one wave visible to the others.  Measured on
+/// hardware (journal section 67): a probe whose wave 0 stores a sentinel, calls
+/// `barrier` and has every lane read the cell back still sees the old value, so a
+/// multi-wave group needs a completion wait *before* the rendezvous as well.
+/// Off by default: single-wave kernels have no need for it and the vendor's
+/// single-wave streams do not pay for it.
+static llvm::cl::opt<bool> BarrierFence(
+    "lggpu-barrier-fence",
+    llvm::cl::desc("Drain pending memory before every raw barrier"),
+    llvm::cl::Hidden, llvm::cl::init(false));
+
 /// True when some later instruction in the same block may read memory: the
 /// store's completion then still has to be ordered before it.
 static bool blockReadsAfter(const MachineInstr &MI) {
@@ -392,6 +406,20 @@ public:
         Changed = true;
         It = MachineBasicBlock::iterator(Last);
         ++It;
+      }
+    }
+    if (BarrierFence) {
+      // The rendezvous waits for the waves, not for their writes: drain first, so
+      // a wave that reads a cell another wave stored after the barrier sees it.
+      for (MachineBasicBlock &MBB : MF) {
+        for (auto It = MBB.begin(); It != MBB.end(); ++It) {
+          if (It->getOpcode() != LGGPU::BARRIER)
+            continue;
+          BuildMI(MBB, It, It->getDebugLoc(), TII->get(LGGPU::CHECK))
+              .addImm(FunctionMask);
+          Changed = true;
+          ++It;
+        }
       }
     }
     if (DropBufferStoreFence) {
