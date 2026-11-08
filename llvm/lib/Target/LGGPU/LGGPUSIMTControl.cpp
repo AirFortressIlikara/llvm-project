@@ -87,7 +87,15 @@ class SIMTBuilder {
   }
   bool barrier(const Instruction &I) {
     const auto *II = dyn_cast<IntrinsicInst>(&I);
-    return II && II->getIntrinsicID() == Intrinsic::lggpu_opencl_barrier;
+    if (!II)
+      return false;
+    // The OpenCL barrier (single-wave ABI, lowers to CHECK) and the raw ISA
+    // rendezvous are both legitimate synchronisation points.  Accepting only the
+    // first is why a work-group wider than one wave could not be expressed at
+    // all: the raw form is what the hardware uses, and the vendor's kernels are
+    // built on it (journal sections 59 and 36).
+    return II->getIntrinsicID() == Intrinsic::lggpu_opencl_barrier ||
+           II->getIntrinsicID() == Intrinsic::lggpu_barrier;
   }
   // The MMA rows write only the backend's register windows: no memory, no
   // lane-visible resource.  The dispatcher below re-emits a block once with a
