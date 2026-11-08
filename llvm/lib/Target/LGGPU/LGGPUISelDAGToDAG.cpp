@@ -902,8 +902,9 @@ void LGGPUDAGToDAGISel::selectI64ToF32(SDNode *N) {
   // into the f32 sign bit by the OpenCL lowering pass, which owns the i64
   // magnitude sequence.
   SDLoc DL(N);
-  assert(N->getOpcode() == ISD::UINT_TO_FP &&
-         "a signed 64-bit to f32 conversion must be lowered to the unsigned one");
+  if (N->getOpcode() != ISD::UINT_TO_FP)
+    report_fatal_error("signed 64-bit to f32 conversion needs the sign-magnitude "
+                       "lowering, which the legalizer did not apply here", false);
   SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
   SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
   SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);

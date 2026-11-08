@@ -323,6 +323,9 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // These i32/f32 conversions have direct vector rows.  Source width is
   // checked in the selector; wider forms must not use a 32-bit instruction.
   setOperationAction(ISD::SINT_TO_FP, MVT::f32, Legal);
+  // A 64-bit signed source needs its sign handled before the selector, which only
+  // knows the unsigned wide conversion (see LowerOperation).
+  setOperationAction(ISD::SINT_TO_FP, MVT::f32, Custom);
   setOperationAction(ISD::UINT_TO_FP, MVT::f32, Legal);
   setOperationAction(ISD::FP_TO_SINT, MVT::i32, Legal);
   setOperationAction(ISD::FP_TO_UINT, MVT::i32, Legal);
@@ -649,6 +652,24 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
     }
     report_fatal_error("native OpenCL local variable is not in the pool layout",
                        false);
+  }
+  // Signed 64-bit to f32: the hardware converts 32-bit integers only and the
+  // selector builds the wide case from the unsigned form, so move the sign out of
+  // the value and back into the result here.  This used to live only in the OpenCL
+  // lowering pass, which meant a plain `sitofp i64` aborted the compiler on an
+  // assertion in selectI64ToF32 (journal section 173).
+  if (Op.getOpcode() == ISD::SINT_TO_FP && Op.getValueType() == MVT::f32 &&
+      Op.getOperand(0).getValueType() == MVT::i64) {
+    SDLoc DL(Op);
+    SDValue A = Op.getOperand(0);
+    SDValue Zero = DAG.getConstant(0, DL, MVT::i64);
+    SDValue Neg = DAG.getSetCC(DL, MVT::i1, A, Zero, ISD::SETLT);
+    // 0 - A in unsigned arithmetic is the magnitude, including INT64_MIN.
+    SDValue Mag = DAG.getNode(ISD::SUB, DL, MVT::i64, Zero, A);
+    SDValue Abs = DAG.getSelect(DL, MVT::i64, Neg, Mag, A);
+    SDValue MagF = DAG.getNode(ISD::UINT_TO_FP, DL, MVT::f32, Abs);
+    SDValue NegF = DAG.getNode(ISD::FNEG, DL, MVT::f32, MagF);
+    return DAG.getSelect(DL, MVT::f32, Neg, NegF, MagF);
   }
   if (Op.getOpcode() == ISD::MULHU && Op.getValueType() == MVT::i64)
     return LowerMulhuI64(Op, DAG);
