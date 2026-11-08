@@ -30,6 +30,25 @@ public:
     return MVT::i32;
   }
 
+  // Inline assembly (loonggpu-re/authority/lg200/experiments.md D1). Without
+  // these two hooks the target registers no constraint letter at all, so clang
+  // parses `__asm__` and then fails with "invalid output constraint '=v'", or
+  // with "couldn't allocate output register for constraint 'r'". Registering
+  // the files is what makes the rest of the ISA reachable from a kernel, which
+  // is the shortest route to the vector-buffer loads whose 12-bit immediate
+  // offset would remove the two 64-bit address adds every flat access pays
+  // today (journal section 31: 986 address adds in a 2582-instruction kernel).
+  //
+  // 'v' = vector file (where kernel values live), 's' = scalar file, and 'r' is
+  // accepted as an alias for 'v': a kernel value has no scalar home unless the
+  // author asked for one by naming 's'.
+  TargetLowering::ConstraintType
+  getConstraintType(StringRef Constraint) const override;
+
+  std::pair<unsigned, const TargetRegisterClass *>
+  getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
+                               StringRef Constraint, MVT VT) const override;
+
   // Operation actions below are Legal, Expand or Custom; the Custom entries are
   // the ones with no row of their own (module-constant addresses and the high
   // half of an unsigned 64x64 product). Legality and admission checks are

@@ -10,6 +10,7 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/MC/MCStreamer.h"
+#include "llvm/Target/TargetMachine.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
 
@@ -127,4 +128,38 @@ void LGGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
 extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void
 LLVMInitializeLGGPUAsmPrinter() {
   RegisterAsmPrinter<LGGPUAsmPrinter> X(getTheLGGPUTarget());
+}
+
+bool LGGPUAsmPrinter::PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
+                                      const char *ExtraCode, raw_ostream &O) {
+  // No modifier support: a `$0:mod` form would print a wrong operand, so it is
+  // reported as invalid instead of silently printing the bare register.
+  if (ExtraCode && ExtraCode[0])
+    return true;
+  const MachineOperand &MO = MI->getOperand(OpNo);
+  if (MO.isReg()) {
+    Register R = MO.getReg();
+    if (!R)
+      return true;
+    StringRef Name = TM.getMCRegisterInfo()->getName(R.asMCReg());
+    // The vector-buffer rows spell a 128-bit operand as a *range* (`v0-v3`), and
+    // the same holds for the four-scalar descriptor quads (`s8-s11`).  TableGen
+    // builds those super-registers from RegisterTuples, so their MC name is the
+    // underscore-joined list of the components (`VGPR0_VGPR1_VGPR2_VGPR3`); the
+    // range is therefore the first and last component.  A plain single register
+    // keeps the old path and prints its own name.
+    if (Name.contains('_')) {
+      StringRef First = Name.take_front(Name.find('_'));
+      StringRef Last = Name.take_back(Name.size() - Name.rfind('_') - 1);
+      O << First.lower() << '-' << Last.lower();
+      return false;
+    }
+    O << Name.lower();
+    return false;
+  }
+  if (MO.isImm()) {
+    O << MO.getImm();
+    return false;
+  }
+  return true;
 }

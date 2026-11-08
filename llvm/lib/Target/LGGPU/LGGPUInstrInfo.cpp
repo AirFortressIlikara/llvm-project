@@ -24,9 +24,110 @@ LGGPUInstrInfo::LGGPUInstrInfo(const LGGPUSubtarget &STI)
 // gate, not a promise that all lanes are enabled. Vector copies preserve that
 // gate and use zero modifiers. Scalar/predicate destinations use s_mov_b32;
 // its source domain is documented in authority encoding.md 4c.
-// Every current native kernel fits the 256-register file. A kernel that needs
-// a spill is refused by name here rather than through the base class's
-// generic abort, so the failure says what the backend is missing.
+//
+// Spills go to the raw scratch space, one private slot block per lane:
+//
+//   address = SPILL_BASE + (lane << SPILL_LANE_SHIFT) + 4 * frameindex
+//
+// The scratch is the only address space this backend can write without a
+// buffer binding, and it is per work-group, so the lane term is what makes the
+// slots private.  That is sound for the single-wave groups the native ABI
+// assigns one lane id per thread; a group wider than one wave would alias
+// (lane 0 of every wave would share a slot), so that case is refused instead of
+// silently corrupting.
+//
+// Why this exists at all: the fp32 GEMM needs 192 accumulators to reach the
+// next load-per-FMA step (journal section 57), and that request used to abort
+// with "needs register spills" (journal section 65).  The wall was never the
+// hardware but this missing hook.
+static constexpr unsigned SPILL_BASE = 0x1000;  // clear of the staged operand areas
+static constexpr unsigned SPILL_LANE_SHIFT = 3; // 8 bytes per lane inside a slab
+static constexpr unsigned SPILL_SLAB_SHIFT = 8; // 256 bytes per slot index (32 lanes)
+static constexpr unsigned SPILL_MAX_SLOT = 47;  // 0x1000 + 48*256 = 16 KiB, the window
+                                                // the vendor kernels also stay inside
+
+/// True for the 64-bit pair class: the scratch has a b64 row for it, and a b32
+/// row laid those two registers out separately (the verifier rejected the pair).
+static bool isPairClass(const TargetRegisterClass *RC) {
+  return RC == &LGGPU::VGPR64RegClass;
+}
+
+/// Refuse spilling in a group wider than one wave: the lane id is wave-relative,
+/// so per-lane slots would alias across the waves of one group.
+static void checkSpillScope(const MachineFunction &MF) {
+  if (MF.getFunction().hasFnAttribute("lggpu-multi-wave-group"))
+    report_fatal_error("register spilling is modelled for one wave per group "
+                       "only; a multi-wave group would alias the spill slots",
+                       false);
+}
+
+/// Debug location for spill code.  The inline spiller also asks for a spill at a
+/// block boundary, where \p MI is the end iterator; dereferencing that trips the
+/// ilist sentinel assertion, so fall back to the last instruction, or to nothing
+/// for an empty block.
+static DebugLoc spillLoc(const MachineBasicBlock &MBB,
+                         MachineBasicBlock::iterator MI) {
+  if (MI != MBB.end())
+    return MI->getDebugLoc();
+  if (!MBB.empty())
+    return MBB.back().getDebugLoc();
+  return DebugLoc();
+}
+
+/// Materialise the spill-slot address for \p FrameIndex into a fresh VGPR.
+static Register spillAddress(MachineBasicBlock &MBB,
+                             MachineBasicBlock::iterator MI, int FrameIndex,
+                             const LGGPUInstrInfo &TII) {
+  MachineFunction *MF = MBB.getParent();
+  MachineRegisterInfo &MRI = MF->getRegInfo();
+  const DebugLoc DL = spillLoc(MBB, MI);
+  const TargetInstrInfo &TII2 = *MF->getSubtarget().getInstrInfo();
+  (void)TII;
+  // The area models SPILL_MAX_SLOT slabs of 256 bytes from SPILL_BASE, which keeps
+  // the highest address under the 16 KiB shared-memory window the vendor kernels
+  // also fit in. A kernel that needs more slots must widen the layout rather than
+  // run off the end (journal section 76).
+  if (static_cast<unsigned>(FrameIndex) > SPILL_MAX_SLOT)
+    report_fatal_error("register spill slot " + Twine(FrameIndex) +
+                           " exceeds the modelled scratch area (SPILL_MAX_SLOT)",
+                       false);
+  // The shift amount is a register operand on this ISA, not an immediate.
+  Register Shift = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_MOV_IMM_B32), Shift)
+      .addReg(LGGPU::P0)
+      .addImm(SPILL_LANE_SHIFT);
+  Register Lane = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_THREADID_U32), Lane).addReg(LGGPU::P0);
+  // v_threadid_u32 is not the lane index alone: an unmasked value made the slot
+  // address run past the 128 KiB scratch object and faulted the GPU on the first
+  // hardware run (journal section 76). Mask to 0..31 before scaling.
+  Register Mask = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_MOV_IMM_B32), Mask)
+      .addReg(LGGPU::P0)
+      .addImm(31);
+  Register LaneIdx = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_AND_B32), LaneIdx)
+      .addReg(LGGPU::P0)
+      .addReg(Lane)
+      .addReg(Mask)
+      .addImm(0)
+      .addImm(0);
+  Register Scaled = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_SLL_B32), Scaled)
+      .addReg(LGGPU::P0)
+      .addReg(LaneIdx)
+      .addReg(Shift)
+      .addImm(0)
+      .addImm(0);
+  Register Addr = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_ADD_IMM_U32), Addr)
+      .addReg(LGGPU::P0)
+      .addReg(Scaled)
+      .addImm(static_cast<int64_t>(SPILL_BASE) +
+              (static_cast<int64_t>(FrameIndex) << SPILL_SLAB_SHIFT));
+  return Addr;
+}
+
 void LGGPUInstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
                                          MachineBasicBlock::iterator MI,
                                          Register SrcReg, bool isKill,
@@ -34,9 +135,15 @@ void LGGPUInstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
                                          const TargetRegisterClass *RC,
                                          Register VReg,
                                          MachineInstr::MIFlag Flags) const {
-  report_fatal_error(
-      "native OpenCL kernel needs register spills, which this backend does not implement",
-      false);
+  checkSpillScope(*MBB.getParent());
+  Register Addr = spillAddress(MBB, MI, FrameIndex, *this);
+  // The scratch rows take the value first and the address second (the order the
+  // selector uses for store.sm), and carry the memory chain explicitly.
+  const unsigned Opcode = isPairClass(RC) ? LGGPU::STORE_SM_B64 : LGGPU::STORE_SM_B32;
+  BuildMI(MBB, MI, spillLoc(MBB, MI), get(Opcode))
+      .addReg(LGGPU::P0)
+      .addReg(SrcReg, getKillRegState(isKill))
+      .addReg(Addr);
 }
 
 void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
@@ -45,9 +152,21 @@ void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
                                           const TargetRegisterClass *RC,
                                           Register VReg, unsigned SubReg,
                                           MachineInstr::MIFlag Flags) const {
-  report_fatal_error(
-      "native OpenCL kernel needs register spills, which this backend does not implement",
-      false);
+  checkSpillScope(*MBB.getParent());
+  Register Addr = spillAddress(MBB, MI, FrameIndex, *this);
+  // Spill code is inserted *during* register allocation, which is after the pass
+  // that puts a completion CHECK in front of every flat-load consumer, so nothing
+  // else orders this reload against the store that wrote the slot.  Without the
+  // wait the accumulator came back as zero and the whole kernel computed zeros
+  // (journal section 83): the 12x8 kernel that had stores in place returned all
+  // zeros while the same kernel with an early return, which allocates no spills,
+  // was correct.  Mask 15 drains every class, the same conservative choice the
+  // function prologue uses.
+  BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::CHECK)).addImm(15);
+  const unsigned Opcode = isPairClass(RC) ? LGGPU::LOAD_SM_B64 : LGGPU::LOAD_SM_B32;
+  BuildMI(MBB, MI, spillLoc(MBB, MI), get(Opcode), DestReg)
+      .addReg(LGGPU::P0)
+      .addReg(Addr);
 }
 
 void LGGPUInstrInfo::copyPhysReg(MachineBasicBlock &MBB,

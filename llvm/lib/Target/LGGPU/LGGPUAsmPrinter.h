@@ -21,6 +21,14 @@ public:
   void emitFunctionBodyStart() override;
   void emitInstruction(const MachineInstr *MI) override;
 
+  // Inline assembly needs its own operand printer. The generic fallback returns
+  // "unsupported" for this target, which made AsmPrinterInlineAsm.cpp diagnose
+  // "invalid operand in inline asm" and substitute an empty string for $0 even
+  // though the machine instruction was complete after register allocation
+  // (loonggpu-re/authority/lg200/experiments.md D1, rounds 5-6).
+  bool PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
+                       const char *ExtraCode, raw_ostream &O) override;
+
   static char ID;
 };
 

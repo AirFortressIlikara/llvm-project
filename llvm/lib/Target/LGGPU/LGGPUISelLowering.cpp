@@ -599,3 +599,50 @@ MachineBasicBlock *LGGPUTargetLowering::EmitInstrWithCustomInserter(
     MachineInstr &MI, MachineBasicBlock *BB) const {
   llvm_unreachable("no custom inserter needed in phase 2");
 }
+
+// Inline assembly, first half: which constraint letters name a register class.
+// Anything else falls through to the base class, which knows the generic
+// letters ('i' immediate, 'm' memory, 'X' anything, ...).  See D1 in
+// loonggpu-re/authority/lg200/experiments.md.
+TargetLowering::ConstraintType
+LGGPUTargetLowering::getConstraintType(StringRef Constraint) const {
+  if (Constraint.size() == 1) {
+    switch (Constraint[0]) {
+    case 'v': // vector file
+    case 's': // scalar file
+    case 'r': // synonym for 'v': kernel values live in the vector file
+      return C_RegisterClass;
+    default:
+      break;
+    }
+  }
+  return TargetLowering::getConstraintType(Constraint);
+}
+
+// Inline assembly, second half: which class a letter maps to for a given value
+// type.  The width has to follow the type, because a 64-bit value must land in
+// an even-aligned pair (VGPR64/SGPR64) and an int4 in a 128-bit group; picking
+// the 32-bit class for those would either fail allocation or split the value.
+std::pair<unsigned, const TargetRegisterClass *>
+LGGPUTargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
+                                                  StringRef Constraint,
+                                                  MVT VT) const {
+  if (Constraint.size() == 1) {
+    const bool scalar = Constraint[0] == 's';
+    if (scalar || Constraint[0] == 'v' || Constraint[0] == 'r') {
+      switch (VT.SimpleTy) {
+      case MVT::i64:
+      case MVT::f64:
+        return {0, scalar ? &LGGPU::SGPR64RegClass : &LGGPU::VGPR64RegClass};
+      case MVT::v3i32:
+        return {0, &LGGPU::VGPR96RegClass};
+      case MVT::v4i32:
+      case MVT::v2i64:
+        return {0, scalar ? &LGGPU::SGPR128RegClass : &LGGPU::VGPR128RegClass};
+      default:
+        return {0, scalar ? &LGGPU::SGPRRegClass : &LGGPU::VGPRRegClass};
+      }
+    }
+  }
+  return TargetLowering::getRegForInlineAsmConstraint(TRI, Constraint, VT);
+}
