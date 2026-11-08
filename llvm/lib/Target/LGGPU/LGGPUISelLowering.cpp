@@ -115,6 +115,18 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::FDIV, MVT::f64, Legal);
   setOperationAction(ISD::FP_EXTEND, MVT::f64, Legal);
   setOperationAction(ISD::FP_ROUND, MVT::f32, Legal);
+  // bfloat16 is storage plus two conversions: the ISA has no bf16 ALU row, and
+  // LLVM already promotes bf16 arithmetic to f32, so only the two conversion nodes
+  // needed a lowering (journal section 168).
+  // The action table is keyed by the node's RESULT type: BF16_TO_FP produces f32
+  // and FP_TO_BF16 produces i16 (getting these backwards leaves the node with no
+  // action at all and selection aborts with "Cannot select: bf16_to_fp").
+  setOperationAction(ISD::BF16_TO_FP, MVT::f32, Custom);
+  setOperationAction(ISD::FP_TO_BF16, MVT::i16, Custom);
+  // Type legalization promotes the narrow result, so the action has to be present
+  // for the promoted type too or the node survives to selection.
+  setOperationAction(ISD::FP_TO_BF16, MVT::f32, Custom);
+  setOperationAction(ISD::FP_TO_BF16, MVT::i32, Custom);
   setOperationAction(ISD::SINT_TO_FP, MVT::f64, Legal);
   setOperationAction(ISD::UINT_TO_FP, MVT::f64, Legal);
   setOperationAction(ISD::FP_TO_SINT, MVT::f64, Legal);
@@ -600,6 +612,37 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
   }
   if (Op.getOpcode() == ISD::MULHU && Op.getValueType() == MVT::i64)
     return LowerMulhuI64(Op, DAG);
+  // bfloat16 <-> float.  A bf16 is the top half of the f32 bit pattern with the
+  // low half zero, so widening is a shift and narrowing is a rounded shift.
+  //
+  // Rounding is round-to-nearest, ties-to-even, which is what `fptrunc float to
+  // bfloat` asks for: add 0x7fff plus the surviving least significant bit, then
+  // drop the low half.  A NaN keeps its quiet bit because adding the tie constant
+  // cannot clear a set payload bit, and infinities stay infinities.
+  if (Op.getOpcode() == ISD::BF16_TO_FP) {
+    SDLoc DL(Op);
+    SDValue Z = DAG.getNode(ISD::ZERO_EXTEND, DL, MVT::i32, Op.getOperand(0));
+    SDValue S = DAG.getNode(ISD::SHL, DL, MVT::i32, Z,
+                            DAG.getConstant(16, DL, MVT::i32));
+    return DAG.getNode(ISD::BITCAST, DL, MVT::f32, S);
+  }
+  if (Op.getOpcode() == ISD::FP_TO_BF16) {
+    SDLoc DL(Op);
+    SDValue Bits = DAG.getNode(ISD::BITCAST, DL, MVT::i32, Op.getOperand(0));
+    // Every step runs in 32 bits: a 16-bit shift has no row in this ISA, so the
+    // sequence must not truncate before shifting (selection aborted on `srl i16`).
+    SDValue Lsb = DAG.getNode(
+        ISD::AND, DL, MVT::i32,
+        DAG.getNode(ISD::SRL, DL, MVT::i32, Bits,
+                    DAG.getConstant(16, DL, MVT::i32)),
+        DAG.getConstant(1, DL, MVT::i32));
+    SDValue Tie = DAG.getNode(
+        ISD::ADD, DL, MVT::i32, DAG.getConstant(0x7fff, DL, MVT::i32), Lsb);
+    SDValue Rounded = DAG.getNode(ISD::ADD, DL, MVT::i32, Bits, Tie);
+    SDValue Hi = DAG.getNode(ISD::SRL, DL, MVT::i32, Rounded,
+                             DAG.getConstant(16, DL, MVT::i32));
+    return DAG.getNode(ISD::TRUNCATE, DL, MVT::i16, Hi);
+  }
   return SDValue();
 }
 
