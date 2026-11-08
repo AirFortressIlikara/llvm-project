@@ -71,9 +71,27 @@ static llvm::cl::opt<bool> LGGPUAssumeNoHighCarry(
                    "is zero (requires a no-4GiB-crossing guarantee)"),
     llvm::cl::Hidden, llvm::cl::init(false));
 
+// Three-address FMA instead of the destructive MAC in IEEE denormal mode.
+//
+// The default prefers V_MAC_F32 because KCD confirms it preserves subnormal
+// inputs and results, while V_FMA_F32 does not.  That preference costs a copy
+// per accumulator per iteration: the MAC's addend is tied to its output, so
+// every accumulate becomes "COPY phi -> tmp; MAC tmp, a, b, tmp", and the phi
+// stays live across the loop.  A 64-accumulator GEMM therefore holds twice the
+// accumulator registers it needs (measured: 271 simultaneous live values,
+// journal section 71), which is what pushes it past the 256-register file and
+// keeps eight waves from ever being resident together.
+//
+// Opt-in, and only for kernels whose inputs are known not to be subnormal: the
+// GEMM path uses it, and a kernel that needs denormal behaviour keeps the MAC.
+static llvm::cl::opt<bool> LGGPUNondestructiveFma(
+    "lggpu-nondestructive-fma",
+    llvm::cl::desc("Use the three-address FMA in IEEE denormal mode (loses "
+                   "subnormal preservation, halves accumulator copies)"),
+    llvm::cl::Hidden, llvm::cl::init(false));
+
 static bool isBufferDescriptorID(unsigned ID) {
-  return ID == Intrinsic::lggpu_buffer_descriptor ||
-         ID == Intrinsic::lggpu_buffer_descriptor16 ||
+  return ID == Intrinsic::lggpu_buffer_descriptor ||         ID == Intrinsic::lggpu_buffer_descriptor16 ||
          ID == Intrinsic::lggpu_buffer_descriptor64 ||
          ID == Intrinsic::lggpu_buffer_descriptor_f32;
 }
@@ -4629,8 +4647,8 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                                             DL, MVT::f32, Ops));
       return;
     }
-    if (!F64 && CurDAG->getDenormalMode(MVT::f32) ==
-                    DenormalMode::getIEEE()) {
+    if (!F64 && !LGGPUNondestructiveFma &&
+        CurDAG->getDenormalMode(MVT::f32) == DenormalMode::getIEEE()) {
       // KCD confirms that MAC preserves subnormal inputs and results.
       // Its accumulator is an explicit final SSA input tied to the output,
       // rather than a third
