@@ -116,6 +116,49 @@ bool widenInstruction(Instruction &I) {
   return false;
 }
 
+/// Rewrite one half-precision arithmetic instruction in single precision, or
+/// return false when it is not one of the operations this is exact for.
+///
+/// The ISA has no half rows for arithmetic, so `fadd half` had to be refused
+/// (journal section 167).  Widening is exact for a *single* operation: f32 carries
+/// more than twice the significand plus two bits of f16, so computing in f32 and
+/// rounding once to f16 yields the same result as a correctly rounded f16
+/// operation.  That covers add, subtract, multiply and divide; a fused multiply-add
+/// would round twice and is deliberately left out.
+bool widenHalfInstruction(Instruction &I) {
+  if (!I.getType()->isHalfTy())
+    return false;
+  auto *BO = dyn_cast<BinaryOperator>(&I);
+  if (!BO)
+    return false;
+  switch (BO->getOpcode()) {
+  case Instruction::FAdd:
+  case Instruction::FSub:
+  case Instruction::FMul:
+  case Instruction::FDiv:
+    break;
+  default:
+    return false;
+  }
+  if (!BO->getOperand(0)->getType()->isHalfTy() ||
+      !BO->getOperand(1)->getType()->isHalfTy())
+    return false;
+  IRBuilder<> B(&I);
+  Type *F32 = B.getFloatTy();
+  Value *L = B.CreateFPExt(BO->getOperand(0), F32);
+  Value *R = B.CreateFPExt(BO->getOperand(1), F32);
+  Value *Wide = B.CreateBinOp(static_cast<Instruction::BinaryOps>(BO->getOpcode()),
+                              L, R);
+  Value *Narrow = B.CreateFPTrunc(Wide, I.getType());
+  I.replaceAllUsesWith(Narrow);
+  I.eraseFromParent();
+  return true;
+}
+
+/// Promotion pass: half-width integer arithmetic to i32 (exact for +, -, *, &, |,
+/// ^, shifts and division) and half-precision arithmetic to f32 (exact for a
+/// single operation).  Both exist so the selector never sees an operation the
+/// catalogue has no row for.
 class LGGPUNarrowIntOps final : public FunctionPass {
 public:
   static char ID;
@@ -138,6 +181,11 @@ public:
       if (I->getParent() == nullptr)
         continue;
       Changed |= widenInstruction(*I);
+      // widenInstruction rewrites and erases, so re-check the parent before the
+      // half-precision pass looks at the same pointer.
+      if (I->getParent() == nullptr)
+        continue;
+      Changed |= widenHalfInstruction(*I);
     }
     return Changed;
   }
