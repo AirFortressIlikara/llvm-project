@@ -43,14 +43,19 @@ LGGPUInstrInfo::LGGPUInstrInfo(const LGGPUSubtarget &STI)
 static constexpr unsigned SPILL_BASE = 0x1000;  // clear of the staged operand areas
 static constexpr unsigned SPILL_LANE_SHIFT = 3; // 8 bytes per lane inside a slab
 static constexpr unsigned SPILL_SLAB_SHIFT = 8; // 256 bytes per slot index (32 lanes)
-// The old budget stopped at 16 KiB because that is where the vendor kernels stay,
-// not because the window ends: a probe that stores a lane word at SMOFF + lane*4
-// and reads it back returns the same value at 0x1000, 0x4000, 0x8000, 0x10000 and
-// 0x20000, so the scratch window is at least 128 KiB (journal section 179).  The
-// budget stays at 48 slabs anyway: raising it to 511 made a kstep-6 kernel compile
-// and then produce wrong results (bad=8192 at 512^3), so the spill path itself is
-// only validated for the original range.  Refusing is better than miscompiling
-// until that path has its own correctness study.
+// The budget is bounded by the scratch OBJECT the launcher allocates, and that is
+// larger than the vendor kernels' footprint: a probe that stores a lane word at
+// SMOFF + lane*4 and reads it back returns the same value at 0x1000, 0x4000,
+// 0x8000, 0x10000 and 0x20000, and lggpu_kcd_launch.c allocates SCRATCH_BYTES =
+// 0x20000 (journal section 179).  An index of 495 would therefore still be inside
+// the object (0x1000 + 495*256 + 31*8 = 0x1fff8).
+//
+// The budget nevertheless stays at 48 slabs, because the spill path itself is only
+// validated inside that range: with the area widened, a 16x8 kstep-6 kernel
+// compiles (36 operand words plus 128 accumulators is 272 registers, so it spills
+// heavily) and then computes the wrong answer (bad=8192 at 512^3) at 35 GFLOPS.
+// Refusing to compile is better than miscompiling, and a spilling kernel is not a
+// route to the throughput goal anyway (journal sections 179 and 180).
 static constexpr unsigned SPILL_MAX_SLOT = 47;
 
 /// True for the 64-bit pair class: the scratch has a b64 row for it, and a b32
