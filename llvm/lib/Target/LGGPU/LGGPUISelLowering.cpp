@@ -178,6 +178,9 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // UMUL_LOHI i64 and come straight back to MULHU, so the sequence is built
   // here from 32x32 products carried in 64-bit lanes.
   setOperationAction(ISD::MULHU, MVT::i64, Custom);
+  // The signed high half is built from the unsigned one plus two correction
+  // terms; a 64-bit signed constant division lowers to exactly this node.
+  setOperationAction(ISD::MULHS, MVT::i64, Custom);
   // `sext (trunc i32 x to i8/i16) to i32` reaches selection as a single
   // SIGN_EXTEND_INREG node with an i32 source; the narrow type names the row.
   setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i32, Legal);
@@ -575,6 +578,30 @@ SDValue LGGPUTargetLowering::LowerMulhuI64(SDValue Op, SelectionDAG &DAG) const 
   return Add(Add(Mul(U1, V1), W2), K2);
 }
 
+/// Signed high half of a 64x64 multiply.  The unsigned sequence is already here,
+/// and the signed product differs from it by exactly two correction terms: for
+/// each operand that is negative, subtract the other operand.  A 64-bit signed
+/// constant division lowers to exactly this node (a `mulhs` by the magic
+/// multiplier), so without it any `sdiv i64` by a constant aborted with
+/// "Cannot select: i64 = mulhs".
+SDValue LGGPUTargetLowering::LowerMulhsI64(SDValue Op, SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  EVT VT = MVT::i64;
+  SDValue A = Op.getOperand(0);
+  SDValue B = Op.getOperand(1);
+  SDValue Zero = DAG.getConstant(0, DL, VT);
+  SDValue Unsigned = DAG.getNode(ISD::MULHU, DL, VT, A, B);
+  auto SignBit = [&](SDValue X) {
+    return DAG.getSetCC(DL, MVT::i32, X, Zero, ISD::SETLT);
+  };
+  SDValue ASet = SignBit(A);
+  SDValue BSet = SignBit(B);
+  SDValue SubA = DAG.getSelect(DL, VT, ASet, B, Zero);
+  SDValue SubB = DAG.getSelect(DL, VT, BSet, A, Zero);
+  return DAG.getNode(ISD::SUB, DL, VT,
+                     DAG.getNode(ISD::SUB, DL, VT, Unsigned, SubA), SubB);
+}
+
 SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
                                             SelectionDAG &DAG) const {
   if (Op.getOpcode() == ISD::GlobalAddress) {
@@ -612,6 +639,8 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
   }
   if (Op.getOpcode() == ISD::MULHU && Op.getValueType() == MVT::i64)
     return LowerMulhuI64(Op, DAG);
+  if (Op.getOpcode() == ISD::MULHS && Op.getValueType() == MVT::i64)
+    return LowerMulhsI64(Op, DAG);
   // bfloat16 <-> float.  A bf16 is the top half of the f32 bit pattern with the
   // low half zero, so widening is a shift and narrowing is a rounded shift.
   //
