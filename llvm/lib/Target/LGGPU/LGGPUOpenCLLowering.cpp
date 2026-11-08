@@ -347,7 +347,36 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     // front and keep it out of both the rewrite and the final refusal.
     DenseSet<Instruction *> WideMem;
     for (Instruction &I : instructions(F)) {
+      // The offset-carrying buffer rows are wide memory too: one instruction moves
+      // 16 bytes into a single 128-bit register, and the pass must keep it and its
+      // extractelement view out of the lane machinery exactly like a vector load
+      // (journal sections 146 and 148).
+      bool IsBufferRow = false;
+      if (auto *CB = dyn_cast<CallInst>(&I))
+        if (const Function *Callee = CB->getCalledFunction()) {
+          StringRef N = Callee->getName();
+          IsBufferRow = N == "llvm.lggpu.load.buffer.b128.off" ||
+                        N == "llvm.lggpu.buffer.descriptor" ||
+                        N == "llvm.lggpu.buffer.descriptor64";
+        }
       auto *LI = dyn_cast<LoadInst>(&I);
+      if (IsBufferRow && isWideMemoryVector(I.getType())) {
+        WideMem.insert(&I);
+        SmallVector<Instruction *, 4> Work{&I};
+        while (!Work.empty()) {
+          Instruction *V = Work.pop_back_val();
+          for (User *U : V->users()) {
+            auto *UI = dyn_cast<Instruction>(U);
+            if (!UI || WideMem.count(UI))
+              continue;
+            if (isa<BitCastInst>(UI) || isa<ExtractElementInst>(UI)) {
+              WideMem.insert(UI);
+              Work.push_back(UI);
+            }
+          }
+        }
+        continue;
+      }
       if (!LI || !isWideMemoryVector(LI->getType()) || ForceScalarLoads.count(LI))
         continue;
       WideMem.insert(LI);
@@ -843,6 +872,16 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       if (auto *C = dyn_cast<CallInst>(&I)) {
         if (!C->getType()->isVectorTy() || !scalarize(C->getType()))
           continue;
+        // The offset-carrying buffer rows and their descriptor return the 128-bit
+        // operand itself; they are selected as single instructions and must not be
+        // split into per-lane values here (journal sections 146 and 148).
+        if (const Function *CF = C->getCalledFunction()) {
+          StringRef N = CF->getName();
+          if (N == "llvm.lggpu.load.buffer.b128.off" ||
+              N == "llvm.lggpu.buffer.descriptor" ||
+              N == "llvm.lggpu.buffer.descriptor64")
+            continue;
+        }
         if (isNarrowVector(C->getType()))
           rejectNarrow("vector call");
         Function *Callee = C->getCalledFunction();
@@ -1995,7 +2034,24 @@ public:
     }
 
     SmallVector<CallInst *, 4> EraseCalls;
+    // Values produced by the offset-carrying buffer rows are one native 128-bit
+    // register, not a per-lane vector: the load is a single instruction and its
+    // consumers extract words by index.  Collect them so the operand walk below
+    // does not try to split them into lanes (journal sections 146 and 148).
+    SmallPtrSet<Value *, 8> NativeWideRows;
+    auto IsNativeWideRow = [](const Value *V) -> bool {
+      if (auto *CB = dyn_cast<CallInst>(V))
+        if (const Function *Callee = CB->getCalledFunction()) {
+          StringRef N = Callee->getName();
+          return N == "llvm.lggpu.load.buffer.b128.off" ||
+                 N == "llvm.lggpu.buffer.descriptor" ||
+                 N == "llvm.lggpu.buffer.descriptor64";
+        }
+      return false;
+    };
     for (Instruction &I : instructions(F)) {
+      if (IsNativeWideRow(&I))
+        NativeWideRows.insert(&I);
       if (isa<AllocaInst>(I))
         report_fatal_error("native OpenCL private memory (alloca) is not implemented", false);
       // The buffer rows that carry an immediate byte offset return the 128-bit
@@ -2007,11 +2063,13 @@ public:
         if (const Function *Callee = CB->getCalledFunction())
           IsLGGPUBufferRow =
               Callee->getName() == "llvm.lggpu.load.buffer.b128.off" ||
-              Callee->getName() == "llvm.lggpu.buffer.descriptor";
+              Callee->getName() == "llvm.lggpu.buffer.descriptor" ||
+              Callee->getName() == "llvm.lggpu.buffer.descriptor64";
       if (narrowVector(I.getType()) && !IsLGGPUBufferRow)
         report_fatal_error("native OpenCL narrow vector values are not implemented", false);
       for (const Use &Operand : I.operands())
-        if (narrowVector(Operand->getType()) && !IsLGGPUBufferRow)
+        if (narrowVector(Operand->getType()) && !IsLGGPUBufferRow &&
+            !NativeWideRows.count(Operand->stripPointerCasts()))
           report_fatal_error("native OpenCL narrow vector values are not implemented", false);
       auto *Call = dyn_cast<CallInst>(&I);
       if (!Call || !Call->getCalledFunction())

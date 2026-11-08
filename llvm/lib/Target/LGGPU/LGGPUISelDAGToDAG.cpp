@@ -2136,7 +2136,10 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
         }
         Ops.append({Descriptor, CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
                     ByteOffset,
-                    CurDAG->getTargetConstant(0, DL, MVT::i32),
+                    // offen: the vendor's own buffer rows all carry it set, and with
+                    // it clear the hardware may ignore the immediate offset entirely
+                    // (journal section 155's wrong results with offen(0)).
+                    CurDAG->getTargetConstant(OffsetFromOperand ? 1 : 0, DL, MVT::i32),
                     CurDAG->getTargetConstant(0, DL, MVT::i32),
                     CurDAG->getTargetConstant(1, DL, MVT::i32)});
         // inc/dec/sub have nine wire operands: their public rule omits bl2.
@@ -2398,6 +2401,11 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     if (ID && isBufferDescriptorID(ID->getZExtValue())) {
       SDLoc DL(N);
       SDValue Address = readFirstLaneI64(N->getOperand(1), DL);
+      // The bound is what the hardware masks an access against.  64 bytes covers a
+      // lane's whole operand row (16 A rows x 4 B, or 8 B columns x 4 B); with the
+      // offset enable set this bound was measured to be correct (journal section
+      // 155/156: a 512^3 GEMM came back bad=0 with 64 and with 4096, so the bound
+      // was never the defect -- offen was).
       unsigned Extent = ID->getZExtValue() == Intrinsic::lggpu_buffer_descriptor64 ? 64 :
                         ID->getZExtValue() == Intrinsic::lggpu_buffer_descriptor16 ? 16 : 8;
       unsigned ControlBits = 0x27fac;
