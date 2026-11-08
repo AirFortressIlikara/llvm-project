@@ -3184,6 +3184,12 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       switch (N->getOpcode()) {
       case ISD::ADD: case ISD::SUB: case ISD::MUL:
       case ISD::AND: case ISD::OR: case ISD::XOR:
+      // Shifts use the same widening: the 32-bit row shifts the widened value and
+      // the low half is the narrow result.  An amount at or past the narrow width
+      // is poison in IR, so no masking is needed here.  Without these the selector
+      // aborted on a re-narrowed shift ("Cannot select: i16 = shl", journal
+      // section 184).
+      case ISD::SHL: case ISD::SRL: case ISD::SRA: case ISD::ROTR:
         if (Opc) {
           SDLoc DL(N);
           auto Widen = [&](SDValue V) {
