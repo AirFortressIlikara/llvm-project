@@ -694,6 +694,12 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_buffer_descriptor16 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b96 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b128 &&
+              // Immediate-offset forms: same rows as the offset-zero loads above,
+              // with the byte offset going into the instruction's $uo12 field
+              // (journal section 146).
+              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b128_off &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b64_off &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b32_off &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_fmtdesc_c1 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_fmtdesc_c2 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_fmtdesc_c3 &&

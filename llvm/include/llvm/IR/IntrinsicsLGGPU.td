@@ -50,6 +50,23 @@ let TargetPrefix = "lggpu" in {
   // effects; no ordinary LLVM pointer/address-space interpretation.
   def int_lggpu_load_buffer_b32 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Same row with an immediate byte offset, which the instruction carries in its
+  // own $uo12 field (`load_v_buff_b128 …, s74, 0x040, offen`).  The vendor's inner
+  // loops address a lane's operands this way and never materialise a 64-bit
+  // address, while our flat loads must (journal section 146).  A separate
+  // intrinsic keeps every existing offset-zero call site and test intact.
+  def int_lggpu_load_buffer_b128_off : Intrinsic<[llvm_v4i32_ty],
+      [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn,
+       ImmArg<ArgIndex<1>>]>;
+  def int_lggpu_load_buffer_b64_off : Intrinsic<[llvm_i64_ty],
+      [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn,
+       ImmArg<ArgIndex<1>>]>;
+  def int_lggpu_load_buffer_b32_off : Intrinsic<[llvm_i32_ty],
+      [llvm_v4i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn,
+       ImmArg<ArgIndex<1>>]>;
   // Execution-environment read. The selector is an immediate register id;
   // the compute launch gates the value to a constant on this part, and the
   // result is a plain i32 value, not an address or a status semantic.

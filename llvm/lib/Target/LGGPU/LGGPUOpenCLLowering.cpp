@@ -1998,10 +1998,20 @@ public:
     for (Instruction &I : instructions(F)) {
       if (isa<AllocaInst>(I))
         report_fatal_error("native OpenCL private memory (alloca) is not implemented", false);
-      if (narrowVector(I.getType()))
+      // The buffer rows that carry an immediate byte offset return the 128-bit
+      // operand itself (journal sections 146 and 148).  That is the same shape as
+      // the vector loads this pass already lets through, not a per-lane vector
+      // value the lane map has to split, so it is exempt here.
+      bool IsLGGPUBufferRow = false;
+      if (auto *CB = dyn_cast<CallInst>(&I))
+        if (const Function *Callee = CB->getCalledFunction())
+          IsLGGPUBufferRow =
+              Callee->getName() == "llvm.lggpu.load.buffer.b128.off" ||
+              Callee->getName() == "llvm.lggpu.buffer.descriptor";
+      if (narrowVector(I.getType()) && !IsLGGPUBufferRow)
         report_fatal_error("native OpenCL narrow vector values are not implemented", false);
       for (const Use &Operand : I.operands())
-        if (narrowVector(Operand->getType()))
+        if (narrowVector(Operand->getType()) && !IsLGGPUBufferRow)
           report_fatal_error("native OpenCL narrow vector values are not implemented", false);
       auto *Call = dyn_cast<CallInst>(&I);
       if (!Call || !Call->getCalledFunction())

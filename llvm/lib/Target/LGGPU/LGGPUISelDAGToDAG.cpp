@@ -1902,6 +1902,9 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       return;
     }
     unsigned BufferOpcode = 0;
+    // True for the *_off intrinsics: their operand 1 is the immediate byte offset
+    // that belongs in the instruction's $uo12 field (journal section 146).
+    bool OffsetFromOperand = false;
     if (ID) {
       switch (ID->getZExtValue()) {
       case Intrinsic::lggpu_load_scalar_buffer_w8: BufferOpcode = LGGPU::LOAD_S_BUFF_W8; break;
@@ -1949,6 +1952,16 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       case Intrinsic::lggpu_load_buffer_b128: BufferOpcode = LGGPU::LOAD_V_BUFF_B128; break;
       case Intrinsic::lggpu_load_buffer_b64: BufferOpcode = LGGPU::LOAD_V_BUFF_B64; break;
       case Intrinsic::lggpu_load_buffer_b32: BufferOpcode = LGGPU::LOAD_V_BUFF_B32; break;
+      // The *_off forms carry an immediate byte offset that the instruction writes
+      // into $uo12, so a lane's operands need no address arithmetic (journal
+      // section 146).  OffsetZeroStays is false for them, which is what makes the
+      // selection below read the offset from operand 1 instead of hardcoding 0.
+      case Intrinsic::lggpu_load_buffer_b128_off:
+        BufferOpcode = LGGPU::LOAD_V_BUFF_B128; OffsetFromOperand = true; break;
+      case Intrinsic::lggpu_load_buffer_b64_off:
+        BufferOpcode = LGGPU::LOAD_V_BUFF_B64; OffsetFromOperand = true; break;
+      case Intrinsic::lggpu_load_buffer_b32_off:
+        BufferOpcode = LGGPU::LOAD_V_BUFF_B32; OffsetFromOperand = true; break;
       case Intrinsic::lggpu_load_buffer_fmtdesc_c2: BufferOpcode = LGGPU::LOAD_V_BUFF_FMTDESC_C2; break;
       case Intrinsic::lggpu_load_buffer_fmtdesc_c3: BufferOpcode = LGGPU::LOAD_V_BUFF_FMTDESC_C3; break;
       case Intrinsic::lggpu_load_buffer_fmtdesc_c4: BufferOpcode = LGGPU::LOAD_V_BUFF_FMTDESC_C4; break;
@@ -2102,8 +2115,27 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
           // selects the tested bit27-set mode; do not invent a vector address.
           Ops.push_back(SDValue(CurDAG->getMachineNode(
               TargetOpcode::IMPLICIT_DEF, DL, MVT::i32), 0));
+        // $uo12 is the byte offset the instruction adds to the descriptor base.
+        // The offset-zero forms keep the 0 this backend has always emitted; the
+        // *_off forms take it from their immediate operand, which is what lets an
+        // inner loop address its operands without building a 64-bit address
+        // (journal section 146).
+        // The offset operand has to reach the encoder as a target constant: $uo12
+        // is an immediate field, and handing it a generic i32 value asserts later.
+        // The intrinsic marks it ImmArg, so a non-constant here is a caller bug and
+        // is reported as one.
+        SDValue ByteOffset = CurDAG->getTargetConstant(0, DL, MVT::i32);
+        if (OffsetFromOperand) {
+          // Operand layout of a chained intrinsic node: 0 = chain, 1 = intrinsic
+          // id, 2 = descriptor, 3 = the immediate offset.  Reading operand 1 here
+          // would take the id.
+          auto *Off = dyn_cast<ConstantSDNode>(N->getOperand(3));
+          if (!Off)
+            report_fatal_error("lggpu load_buffer_*_off requires a constant offset");
+          ByteOffset = CurDAG->getTargetConstant(Off->getZExtValue(), DL, MVT::i32);
+        }
         Ops.append({Descriptor, CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
-                    CurDAG->getTargetConstant(0, DL, MVT::i32),
+                    ByteOffset,
                     CurDAG->getTargetConstant(0, DL, MVT::i32),
                     CurDAG->getTargetConstant(0, DL, MVT::i32),
                     CurDAG->getTargetConstant(1, DL, MVT::i32)});
