@@ -43,8 +43,15 @@ LGGPUInstrInfo::LGGPUInstrInfo(const LGGPUSubtarget &STI)
 static constexpr unsigned SPILL_BASE = 0x1000;  // clear of the staged operand areas
 static constexpr unsigned SPILL_LANE_SHIFT = 3; // 8 bytes per lane inside a slab
 static constexpr unsigned SPILL_SLAB_SHIFT = 8; // 256 bytes per slot index (32 lanes)
-static constexpr unsigned SPILL_MAX_SLOT = 47;  // 0x1000 + 48*256 = 16 KiB, the window
-                                                // the vendor kernels also stay inside
+// The old budget stopped at 16 KiB because that is where the vendor kernels stay,
+// not because the window ends: a probe that stores a lane word at SMOFF + lane*4
+// and reads it back returns the same value at 0x1000, 0x4000, 0x8000, 0x10000 and
+// 0x20000, so the scratch window is at least 128 KiB (journal section 179).  The
+// budget stays at 48 slabs anyway: raising it to 511 made a kstep-6 kernel compile
+// and then produce wrong results (bad=8192 at 512^3), so the spill path itself is
+// only validated for the original range.  Refusing is better than miscompiling
+// until that path has its own correctness study.
+static constexpr unsigned SPILL_MAX_SLOT = 47;
 
 /// True for the 64-bit pair class: the scratch has a b64 row for it, and a b32
 /// row laid those two registers out separately (the verifier rejected the pair).
