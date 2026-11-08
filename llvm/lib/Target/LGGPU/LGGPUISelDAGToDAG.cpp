@@ -1256,6 +1256,23 @@ SDValue LGGPUDAGToDAGISel::booleanMask(SDValue V, const SDLoc &DL) {
 }
 
 void LGGPUDAGToDAGISel::Select(SDNode *N) {
+  if (N->getOpcode() == ISD::BSWAP && N->getValueType(0) == MVT::i32) {
+    // Byte reversal through the byte-permute row: its pool is the first source's
+    // bytes 0..3 followed by the second's, so passing the value twice makes every
+    // input byte reachable, and the control byte for output byte i is 3-i, i.e.
+    // 0x00010203 from low to high.  There is no dedicated bswap row and the default
+    // legalization has no libcall for it either, so it is selected here (journal
+    // section 172).
+    SDLoc DL(N);
+    SDValue V = N->getOperand(0);
+    SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), V, V,
+                     CurDAG->getTargetConstant(0x00010203, DL, MVT::i32),
+                     CurDAG->getTargetConstant(0, DL, MVT::i32),
+                     CurDAG->getTargetConstant(0, DL, MVT::i32)};
+    ReplaceNode(N,
+                CurDAG->getMachineNode(LGGPU::V_BYTEPERM_B32, DL, MVT::i32, Ops));
+    return;
+  }
   if (N->getOpcode() == ISD::FREEZE &&
       (N->getValueType(0) == MVT::i32 || N->getValueType(0) == MVT::i64)) {
     // A register definition supplies one stable choice for all uses. The
