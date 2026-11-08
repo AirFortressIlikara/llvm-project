@@ -209,6 +209,10 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::FMUL, MVT::f32, Legal);
   setOperationAction(ISD::FMINNUM, MVT::f32, Legal);
   setOperationAction(ISD::FMAXNUM, MVT::f32, Legal);
+  // ... but minnum/maxnum SUPPRESS a NaN and the rows propagate it, so they are
+  // lowered by hand on top of the row (journal section 171).
+  setOperationAction(ISD::FMINNUM, MVT::f32, Custom);
+  setOperationAction(ISD::FMAXNUM, MVT::f32, Custom);
   // `v_min_f32`/`v_max_f32` PROPAGATE a NaN candidate and resolve equal-magnitude
   // zeros towards the negative zero, which is IEEE `minimum`/`maximum` -- not
   // `minnum`/`maxnum`, which suppress the NaN.  So the exact rows belong to
@@ -650,6 +654,24 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
     return LowerMulhuI64(Op, DAG);
   if (Op.getOpcode() == ISD::MULHS && Op.getValueType() == MVT::i64)
     return LowerMulhsI64(Op, DAG);
+  // minnum/maxnum return the NON-NaN operand, while the rows return the NaN, so
+  // the row alone is wrong whenever either side is a NaN.  Select it away: with
+  // a NaN on either side the other operand answers, and only when neither is NaN
+  // does the hardware row decide.  The fused form has no row of its own, so this
+  // costs two compares and two selects on top of the min/max.
+  if ((Op.getOpcode() == ISD::FMINNUM || Op.getOpcode() == ISD::FMAXNUM) &&
+      Op.getValueType() == MVT::f32) {
+    SDLoc DL(Op);
+    SDValue A = Op.getOperand(0);
+    SDValue B = Op.getOperand(1);
+    SDValue Row = DAG.getNode(Op.getOpcode() == ISD::FMINNUM ? ISD::FMINIMUM
+                                                             : ISD::FMAXIMUM,
+                              DL, MVT::f32, A, B);
+    SDValue ANaN = DAG.getSetCC(DL, MVT::i1, A, A, ISD::SETUO);
+    SDValue BNaN = DAG.getSetCC(DL, MVT::i1, B, B, ISD::SETUO);
+    SDValue NoB = DAG.getSelect(DL, MVT::f32, BNaN, A, Row);
+    return DAG.getSelect(DL, MVT::f32, ANaN, B, NoB);
+  }
   // bfloat16 <-> float.  A bf16 is the top half of the f32 bit pattern with the
   // low half zero, so widening is a shift and narrowing is a rounded shift.
   //

@@ -996,6 +996,26 @@ public:
         default:
           break;
         }
+      // `llvm.fmin`/`llvm.fmax` (minnum/maxnum) suppress a NaN, while the rows this
+      // target has propagate it -- they are IEEE minimum/maximum.  minnum also
+      // softens to a libcall (`fminf`) that this target cannot lower, so it aborted
+      // as "Not Implemented" inside LowerCall.  Name it and point at the form that
+      // does select, rather than letting it reach that abort (journal section 170).
+      if (const auto *Call = dyn_cast<CallInst>(&I))
+        if (const Function *Callee = Call->getCalledFunction()) {
+          const Intrinsic::ID IID = Callee->getIntrinsicID();
+          // minnum/maxnum themselves are lowered by hand on top of the min/max row
+          // (see LowerOperation), so they are NOT refused here.
+          // An unknown `llvm.*` name (a renamed intrinsic, say) arrives as a plain
+          // external function and can only be satisfied by a libcall the target does
+          // not implement, which aborts inside LowerCall as "Not Implemented".
+          // Restrict this to the llvm.* namespace: other external declarations are
+          // lowered by the OpenCL layer and its tests rely on that.
+          if (IID == Intrinsic::not_intrinsic && Callee->isDeclaration() &&
+              Callee->getName().starts_with("llvm.") &&
+              !Callee->getName().starts_with("llvm.lggpu."))
+            fail(I, F, "phase 2 has no linker: call to unknown llvm intrinsic: ");
+        }
       if (classifyI16Compare(I) == I16Compare::NotACondition)
         fail(I, F,
              "phase 2 models i16 comparisons as branch/select conditions or eq/ne zext to i32: ");
