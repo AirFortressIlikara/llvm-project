@@ -217,6 +217,14 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::UDIV, MVT::i32, Expand);
   setOperationAction(ISD::SREM, MVT::i32, Expand);
   setOperationAction(ISD::UREM, MVT::i32, Expand);
+  // DAGCombine fuses a neighbouring div and rem of the same operands into one
+  // SDIVREM/UDIVREM node.  Without an expansion action that fused node reached
+  // selection unchanged and aborted ("Cannot select: t12: i32,i32 = sdivrem"),
+  // which is what a 16-bit divide-plus-remainder widened into (journal section
+  // 166).  Expand splits it back into the division and remainder this target does
+  // model.
+  setOperationAction(ISD::SDIVREM, MVT::i32, Expand);
+  setOperationAction(ISD::UDIVREM, MVT::i32, Expand);
   // Only explicitly permitted reciprocal forms are selected below.  All
   // other f32 divisions fail loudly in instruction selection.
   setOperationAction(ISD::FDIV, MVT::f32, Legal);

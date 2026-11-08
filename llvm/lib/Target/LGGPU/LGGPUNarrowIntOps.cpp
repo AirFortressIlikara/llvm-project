@@ -59,19 +59,36 @@ bool widenInstruction(Instruction &I) {
       // The shift amount has to be masked to the narrow width before the wide
       // shift, otherwise the wide shift moves bits in from the wrong place.
       break;
+    case Instruction::UDiv:
+    case Instruction::URem:
+    case Instruction::SDiv:
+    case Instruction::SRem:
+      // Division was the one arithmetic family left narrow, and a 16-bit constant
+      // division lowers into a 16-bit mulhi/shift pair that the selector has no
+      // row for ("Cannot select: t15: i16 = srl", journal section 142).  Widening
+      // is exact here too: zero-extending preserves an unsigned value and
+      // sign-extending preserves a signed one, so the wide division answers the
+      // same bits as the narrow one and the truncation is lossless.
+      break;
     default:
       return false;
     }
 
     const bool IsShift = Op == Instruction::Shl || Op == Instruction::LShr ||
                          Op == Instruction::AShr;
-    Value *Lhs = Op == Instruction::AShr
+    const bool Signed = Op == Instruction::AShr || Op == Instruction::SDiv ||
+                        Op == Instruction::SRem;
+    Value *Lhs = Signed
                      ? B.CreateSExt(BO->getOperand(0), I32)
                      : B.CreateZExt(BO->getOperand(0), I32);
     Value *Rhs;
     if (IsShift) {
       Value *Amount = B.CreateZExt(BO->getOperand(1), I32);
       Rhs = B.CreateAnd(Amount, B.getInt32(Bits - 1));
+    } else if (Signed) {
+      // A signed division needs the divisor sign-extended too, or a negative
+      // divisor turns into a large positive one.
+      Rhs = B.CreateSExt(BO->getOperand(1), I32);
     } else {
       Rhs = B.CreateZExt(BO->getOperand(1), I32);
     }

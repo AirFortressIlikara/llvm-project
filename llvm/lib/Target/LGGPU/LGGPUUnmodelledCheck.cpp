@@ -325,6 +325,29 @@ bool isModelledI16Use(const Instruction &I) {
   // Comparisons are judged by `classifyI16Compare` below.
   if (isa<ICmpInst>(I))
     return true;
+  // Half-width arithmetic promotes to the 32-bit ALU: the DAG type legalizer
+  // widens the operands, runs the i32 row and truncates the result, which is what
+  // the ISA can actually do (it has no half-word rows).  Refusing it here left
+  // non-power-of-two constant division unexpressible -- `ncols / 96` in the fp32
+  // kernel became a 16-bit mulhi and was rejected (journal section 142), forcing a
+  // subtraction loop in the generator to work around a backend gap.
+  // Division and remainder are admitted only with a constant divisor: the constant
+  // form expands inline to a multiply-high sequence, while a variable divisor has
+  // no hardware row and would expand to an unavailable libcall ("no libcall
+  // available for sdiv"), so it is named here instead.
+  if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
+    switch (BO->getOpcode()) {
+    case Instruction::UDiv:
+    case Instruction::URem:
+    case Instruction::SDiv:
+    case Instruction::SRem:
+      return isa<ConstantInt>(BO->getOperand(1));
+    default:
+      return true;
+    }
+  }
+  if (isa<SelectInst>(I))
+    return true;
   return false;
 }
 
@@ -957,6 +980,22 @@ public:
       // a legalizer that has no row for it.
       if (touchesI16(I) && !isModelledI16Use(I))
         fail(I, F, "phase 2 does not model this i16 operation: ");
+      // A variable divisor on any integer width has no hardware row and expands to
+      // a libcall this target does not implement, which aborts inside the legalizer
+      // ("no libcall available for sdiv").  Name it here instead; a constant
+      // divisor is fine and expands inline to a multiply-high sequence.
+      if (auto *BO = dyn_cast<BinaryOperator>(&I))
+        switch (BO->getOpcode()) {
+        case Instruction::UDiv:
+        case Instruction::URem:
+        case Instruction::SDiv:
+        case Instruction::SRem:
+          if (!isa<ConstantInt>(BO->getOperand(1)))
+            fail(I, F, "phase 2 models only constant-divisor integer division: ");
+          break;
+        default:
+          break;
+        }
       if (classifyI16Compare(I) == I16Compare::NotACondition)
         fail(I, F,
              "phase 2 models i16 comparisons as branch/select conditions or eq/ne zext to i32: ");
