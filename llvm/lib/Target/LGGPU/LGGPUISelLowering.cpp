@@ -16,6 +16,7 @@
 #include "LGGPUSelectionDAGInfo.h"  // for LGGPUISD::RET_GLUE
 #include "LGGPUSubtarget.h"
 #include "llvm/CodeGen/CallingConvLower.h"
+#include "llvm/CodeGen/DAGCombine.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/IR/DerivedTypes.h"
@@ -115,6 +116,10 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::FDIV, MVT::f64, Legal);
   setOperationAction(ISD::FP_EXTEND, MVT::f64, Legal);
   setOperationAction(ISD::FP_ROUND, MVT::f32, Legal);
+  // A signed 64-bit to f32 conversion is rebuilt after operation legalization, so
+  // the Custom action never sees it; fold it in a DAG combine instead (journal
+  // section 174).
+  setTargetDAGCombine(ISD::SINT_TO_FP);
   // bfloat16 is storage plus two conversions: the ISA has no bf16 ALU row, and
   // LLVM already promotes bf16 arithmetic to f32, so only the two conversion nodes
   // needed a lowering (journal section 168).
@@ -618,6 +623,35 @@ SDValue LGGPUTargetLowering::LowerMulhsI64(SDValue Op, SelectionDAG &DAG) const 
                      DAG.getNode(ISD::SUB, DL, VT, Unsigned, SubA), SubB);
 }
 
+/// Signed 64-bit to f32 through the unsigned wide conversion: the hardware
+/// converts 32-bit integers only and the selector builds the wide case from the
+/// unsigned form, so take the sign out of the value (0 - A in unsigned arithmetic
+/// is the magnitude, including INT64_MIN) and put it back on the result.
+SDValue LGGPUTargetLowering::LowerSintToFpI64(SDValue Op,
+                                              SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  SDValue A = Op.getOperand(0);
+  SDValue Zero = DAG.getConstant(0, DL, MVT::i64);
+  SDValue Neg = DAG.getSetCC(DL, MVT::i1, A, Zero, ISD::SETLT);
+  SDValue Mag = DAG.getNode(ISD::SUB, DL, MVT::i64, Zero, A);
+  SDValue Abs = DAG.getSelect(DL, MVT::i64, Neg, Mag, A);
+  SDValue MagF = DAG.getNode(ISD::UINT_TO_FP, DL, MVT::f32, Abs);
+  SDValue NegF = DAG.getNode(ISD::FNEG, DL, MVT::f32, MagF);
+  return DAG.getSelect(DL, MVT::f32, Neg, NegF, MagF);
+}
+
+/// The legalizer rebuilds a signed 64-bit to f32 conversion after operation
+/// legalization, which is why the Custom action never sees it; a DAG combine runs
+/// at the right moment instead.
+SDValue LGGPUTargetLowering::PerformDAGCombine(SDNode *N,
+                                               DAGCombinerInfo &DCI) const {
+  SelectionDAG &DAG = DCI.DAG;
+  if (N->getOpcode() == ISD::SINT_TO_FP && N->getValueType(0) == MVT::f32 &&
+      N->getOperand(0).getValueType() == MVT::i64)
+    return LowerSintToFpI64(SDValue(N, 0), DAG);
+  return SDValue();
+}
+
 SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
                                             SelectionDAG &DAG) const {
   if (Op.getOpcode() == ISD::GlobalAddress) {
@@ -659,18 +693,8 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
   // lowering pass, which meant a plain `sitofp i64` aborted the compiler on an
   // assertion in selectI64ToF32 (journal section 173).
   if (Op.getOpcode() == ISD::SINT_TO_FP && Op.getValueType() == MVT::f32 &&
-      Op.getOperand(0).getValueType() == MVT::i64) {
-    SDLoc DL(Op);
-    SDValue A = Op.getOperand(0);
-    SDValue Zero = DAG.getConstant(0, DL, MVT::i64);
-    SDValue Neg = DAG.getSetCC(DL, MVT::i1, A, Zero, ISD::SETLT);
-    // 0 - A in unsigned arithmetic is the magnitude, including INT64_MIN.
-    SDValue Mag = DAG.getNode(ISD::SUB, DL, MVT::i64, Zero, A);
-    SDValue Abs = DAG.getSelect(DL, MVT::i64, Neg, Mag, A);
-    SDValue MagF = DAG.getNode(ISD::UINT_TO_FP, DL, MVT::f32, Abs);
-    SDValue NegF = DAG.getNode(ISD::FNEG, DL, MVT::f32, MagF);
-    return DAG.getSelect(DL, MVT::f32, Neg, NegF, MagF);
-  }
+      Op.getOperand(0).getValueType() == MVT::i64)
+    return LowerSintToFpI64(Op, DAG);
   if (Op.getOpcode() == ISD::MULHU && Op.getValueType() == MVT::i64)
     return LowerMulhuI64(Op, DAG);
   if (Op.getOpcode() == ISD::MULHS && Op.getValueType() == MVT::i64)

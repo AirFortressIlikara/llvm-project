@@ -61,6 +61,11 @@ public:
   /// signed product differs from the unsigned one by exactly the correction terms
   /// (a < 0 ? b : 0) + (b < 0 ? a : 0).
   SDValue LowerMulhsI64(SDValue Op, SelectionDAG &DAG) const;
+  /// Magnitude form of a signed 64-bit to f32 conversion: the selector only knows
+  /// the unsigned wide conversion, so the sign is taken out of the value here and
+  /// put back on the result.
+  SDValue LowerSintToFpI64(SDValue Op, SelectionDAG &DAG) const;
+  SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
 
   // Prefer the single native f32 MAC for llvm.fmuladd, whose IR contract
   // permits contraction. This does not grant contraction to strict mul/add.
