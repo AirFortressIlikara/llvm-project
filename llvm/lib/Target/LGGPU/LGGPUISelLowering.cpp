@@ -120,6 +120,8 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // the Custom action never sees it; fold it in a DAG combine instead (journal
   // section 174).
   setTargetDAGCombine(ISD::SINT_TO_FP);
+  // A dynamic element index into a four-lane vector becomes a comparison chain.
+  setTargetDAGCombine(ISD::EXTRACT_VECTOR_ELT);
   // bfloat16 is storage plus two conversions: the ISA has no bf16 ALU row, and
   // LLVM already promotes bf16 arithmetic to f32, so only the two conversion nodes
   // needed a lowering (journal section 168).
@@ -649,6 +651,29 @@ SDValue LGGPUTargetLowering::PerformDAGCombine(SDNode *N,
   if (N->getOpcode() == ISD::SINT_TO_FP && N->getValueType(0) == MVT::f32 &&
       N->getOperand(0).getValueType() == MVT::i64)
     return LowerSintToFpI64(SDValue(N, 0), DAG);
+  // A four-lane vector is four separate registers, so a dynamic element index has
+  // no addressing mode: it becomes a comparison chain over the four constant
+  // extracts.  Constant indices are selected directly and are left alone.
+  if (N->getOpcode() == ISD::EXTRACT_VECTOR_ELT && N->getValueType(0) == MVT::i32 &&
+      N->getOperand(0).getValueType() == MVT::v4i32 &&
+      !isa<ConstantSDNode>(N->getOperand(1))) {
+    SDLoc DL(N);
+    SDValue Vec = N->getOperand(0);
+    SDValue Index = N->getOperand(1);
+    SDValue Result = DAG.getNode(ISD::EXTRACT_VECTOR_ELT, DL, MVT::i32, Vec,
+                                 DAG.getConstant(3, DL, MVT::i32));
+    for (int Lane = 2; Lane >= 0; --Lane) {
+      SDValue Element = DAG.getNode(ISD::EXTRACT_VECTOR_ELT, DL, MVT::i32, Vec,
+                                    DAG.getConstant(Lane, DL, MVT::i32));
+      // The comparison constant has to carry the index's own type: the index can
+      // arrive widened, and a SETCC with mismatched operand types asserts.
+      SDValue IsLane = DAG.getSetCC(
+          DL, MVT::i1, Index,
+          DAG.getConstant(Lane, DL, Index.getValueType()), ISD::SETEQ);
+      Result = DAG.getSelect(DL, MVT::i32, IsLane, Element, Result);
+    }
+    return Result;
+  }
   return SDValue();
 }
 
