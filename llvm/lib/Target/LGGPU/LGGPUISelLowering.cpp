@@ -122,6 +122,7 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setTargetDAGCombine(ISD::SINT_TO_FP);
   // A dynamic element index into a four-lane vector becomes a comparison chain.
   setTargetDAGCombine(ISD::EXTRACT_VECTOR_ELT);
+  setTargetDAGCombine(ISD::INSERT_VECTOR_ELT);
   // bfloat16 is storage plus two conversions: the ISA has no bf16 ALU row, and
   // LLVM already promotes bf16 arithmetic to f32, so only the two conversion nodes
   // needed a lowering (journal section 168).
@@ -673,6 +674,30 @@ SDValue LGGPUTargetLowering::PerformDAGCombine(SDNode *N,
       Result = DAG.getSelect(DL, MVT::i32, IsLane, Element, Result);
     }
     return Result;
+  }
+  // Dynamic insert, the mirror of the extract above: a vector is four registers, so
+  // choosing which one to overwrite is a comparison chain over four constant
+  // inserts.  Constant indices keep their direct selection.
+  if (N->getOpcode() == ISD::INSERT_VECTOR_ELT &&
+      N->getOperand(0).getValueType() == MVT::v4i32 &&
+      !isa<ConstantSDNode>(N->getOperand(2))) {
+    SDLoc DL(N);
+    SDValue Vec = N->getOperand(0);
+    SDValue Element = N->getOperand(1);
+    SDValue Index = N->getOperand(2);
+    // Word by word: each lane keeps its old value unless the index names it.  A
+    // vector select would be the obvious form, but this backend has no vselect row
+    // and a BUILD_VECTOR of four scalars is exactly how a vector already arrives.
+    SmallVector<SDValue, 4> Lanes;
+    for (int Lane = 0; Lane < 4; ++Lane) {
+      SDValue Old = DAG.getNode(ISD::EXTRACT_VECTOR_ELT, DL, MVT::i32, Vec,
+                                DAG.getConstant(Lane, DL, MVT::i32));
+      SDValue IsLane = DAG.getSetCC(
+          DL, MVT::i1, Index,
+          DAG.getConstant(Lane, DL, Index.getValueType()), ISD::SETEQ);
+      Lanes.push_back(DAG.getSelect(DL, MVT::i32, IsLane, Element, Old));
+    }
+    return DAG.getNode(ISD::BUILD_VECTOR, DL, MVT::v4i32, Lanes);
   }
   return SDValue();
 }
