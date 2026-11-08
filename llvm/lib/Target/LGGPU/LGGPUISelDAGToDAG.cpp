@@ -5965,7 +5965,13 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
           (From == MVT::f32 && To == MVT::i32) ||
           (From == MVT::i32 && To == MVT::f32) ||
           (From == MVT::f16 && To == MVT::i16) ||
-          (From == MVT::i16 && To == MVT::f16)))
+          (From == MVT::i16 && To == MVT::f16) ||
+          // The 128-bit row is one VGPR128 whichever element type it is spelled
+          // with, so v4f32 <-> v4i32 is the same register copy.  Without this the
+          // cast is unselectable, which is what a kernel that loads an int4 and
+          // uses it as float4 hits (journal section 97).
+          (From == MVT::v4f32 && To == MVT::v4i32) ||
+          (From == MVT::v4i32 && To == MVT::v4f32)))
       break;
     SDLoc DL(N);
     SDValue Ops[] = {N->getOperand(0)};
