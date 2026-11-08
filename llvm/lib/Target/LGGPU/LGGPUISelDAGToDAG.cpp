@@ -317,6 +317,10 @@ static unsigned binOpToOpcode(unsigned ISDOpcode) {
   case ISD::FMUL: return LGGPU::V_MUL_F32;
   case ISD::FMINNUM: return LGGPU::V_MIN_F32;
   case ISD::FMAXNUM: return LGGPU::V_MAX_F32;
+  // The rows propagate a NaN and order -0 below +0, so they implement IEEE
+  // minimum/maximum exactly; that is what FMINIMUM/FMAXIMUM mean.
+  case ISD::FMINIMUM: return LGGPU::V_MIN_F32;
+  case ISD::FMAXIMUM: return LGGPU::V_MAX_F32;
   case ISD::FCOPYSIGN: return LGGPU::V_COPYSIGN_F32;
   case ISD::FLDEXP: return LGGPU::V_LDEXP_F32;
   default: return 0;
@@ -3145,6 +3149,9 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   case ISD::SMIN: case ISD::SMAX: case ISD::UMIN: case ISD::UMAX:
   case ISD::FADD: case ISD::FSUB: case ISD::FMUL:
   case ISD::FMINNUM: case ISD::FMAXNUM: case ISD::FCOPYSIGN:
+  // IEEE minimum/maximum land on the same rows: those rows propagate a NaN and
+  // order -0 below +0, which is exactly minimum/maximum, not minnum/maxnum.
+  case ISD::FMINIMUM: case ISD::FMAXIMUM:
   case ISD::FLDEXP: {
     // A 16-bit add/sub/mul/logic result is the low half of the 32-bit
     // result, whatever the unused high half of each operand holds: the same
@@ -3545,6 +3552,8 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       case ISD::FLDEXP: Op64 = LGGPU::V_LDEXP_F64; break;
       case ISD::FMINNUM: Op64 = LGGPU::V_MIN_F64; break;
       case ISD::FMAXNUM: Op64 = LGGPU::V_MAX_F64; break;
+      case ISD::FMINIMUM: Op64 = LGGPU::V_MIN_F64; break;
+      case ISD::FMAXIMUM: Op64 = LGGPU::V_MAX_F64; break;
       default: break;
       }
       if (!Op64)

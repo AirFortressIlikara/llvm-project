@@ -209,6 +209,15 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::FMUL, MVT::f32, Legal);
   setOperationAction(ISD::FMINNUM, MVT::f32, Legal);
   setOperationAction(ISD::FMAXNUM, MVT::f32, Legal);
+  // `v_min_f32`/`v_max_f32` PROPAGATE a NaN candidate and resolve equal-magnitude
+  // zeros towards the negative zero, which is IEEE `minimum`/`maximum` -- not
+  // `minnum`/`maxnum`, which suppress the NaN.  So the exact rows belong to
+  // FMINIMUM/FMAXIMUM (journal section 170).  `llvm.minimum` used to expand into an
+  // is_fpclass/select_cc sequence that this backend cannot select at all.
+  setOperationAction(ISD::FMINIMUM, MVT::f32, Legal);
+  setOperationAction(ISD::FMAXIMUM, MVT::f32, Legal);
+  setOperationAction(ISD::FMINIMUM, MVT::f64, Legal);
+  setOperationAction(ISD::FMAXIMUM, MVT::f64, Legal);
   setOperationAction(ISD::FCOPYSIGN, MVT::f32, Legal);
   setOperationAction(ISD::FMA, MVT::f32, Legal);
   setOperationAction(ISD::FEXP2, MVT::f32, Legal);
