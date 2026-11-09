@@ -2231,7 +2231,12 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                     // it clear the hardware may ignore the immediate offset entirely
                     // (journal section 155's wrong results with offen(0)).
                     CurDAG->getTargetConstant(OffsetFromOperand ? 1 : 0, DL, MVT::i32),
-                    CurDAG->getTargetConstant(IndexFromOperand ? 1 : 0, DL, MVT::i32),
+                    // idxen stays clear on purpose.  The vendor's own rows never set it
+                    // (journal 798): their vq8 holds the same VGPR in every row and their rk8 is
+                    // sometimes an SGPR, so the vector operand is added unconditionally and
+                    // idxen names a different index source.  Setting it here made the per-lane
+                    // index have no effect at all, which is what the unit probe measured.
+                    CurDAG->getTargetConstant(0, DL, MVT::i32),
                     CurDAG->getTargetConstant(1, DL, MVT::i32)});
         // inc/dec/sub have nine wire operands: their public rule omits bl2.
         // Do not shift the tied data or chain into a nonexistent flag slot.
