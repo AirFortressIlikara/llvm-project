@@ -1962,6 +1962,14 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     // True for the *_off intrinsics: their operand 1 is the immediate byte offset
     // that belongs in the instruction's $uo12 field (journal section 146).
     bool OffsetFromOperand = false;
+    // True for the *_off_idx intrinsics: operand 2 is a per-lane byte index that the instruction
+    // adds with idxen set.  This is what a kernel whose operand base differs per lane needs: the
+    // descriptor itself is an SGPR quad and therefore wave-uniform, so a lane-varying base cannot
+    // live in it at all -- selecting one anyway is what made the fp32 GEMM take a VM protection
+    // fault on hardware (journal 792, 793).  Flat loads have no such split; the buffer form does,
+    // and the ISA defines the address as descriptor base + constant offset (offen) + per-lane
+    // index (idxen).
+    bool IndexFromOperand = false;
     if (ID) {
       switch (ID->getZExtValue()) {
       case Intrinsic::lggpu_load_scalar_buffer_w8: BufferOpcode = LGGPU::LOAD_S_BUFF_W8; break;
@@ -2013,6 +2021,9 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       // into $uo12, so a lane's operands need no address arithmetic (journal
       // section 146).  OffsetZeroStays is false for them, which is what makes the
       // selection below read the offset from operand 1 instead of hardcoding 0.
+      case Intrinsic::lggpu_load_buffer_b128_off_idx:
+        BufferOpcode = LGGPU::LOAD_V_BUFF_B128; OffsetFromOperand = true;
+        IndexFromOperand = true; break;
       case Intrinsic::lggpu_load_buffer_b128_off:
         BufferOpcode = LGGPU::LOAD_V_BUFF_B128; OffsetFromOperand = true; break;
       case Intrinsic::lggpu_load_buffer_b64_off:
@@ -2191,13 +2202,18 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
             report_fatal_error("lggpu load_buffer_*_off requires a constant offset");
           ByteOffset = CurDAG->getTargetConstant(Off->getZExtValue(), DL, MVT::i32);
         }
-        Ops.append({Descriptor, CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+        // rk8 is the per-lane index the hardware adds when idxen is set.  The plain forms keep it
+        // as ZERO with idxen clear, which is why a lane-varying base could not be expressed.
+        SDValue IndexReg = IndexFromOperand
+                               ? N->getOperand(4)
+                               : CurDAG->getRegister(LGGPU::ZERO, MVT::i32);
+        Ops.append({Descriptor, IndexReg,
                     ByteOffset,
                     // offen: the vendor's own buffer rows all carry it set, and with
                     // it clear the hardware may ignore the immediate offset entirely
                     // (journal section 155's wrong results with offen(0)).
                     CurDAG->getTargetConstant(OffsetFromOperand ? 1 : 0, DL, MVT::i32),
-                    CurDAG->getTargetConstant(0, DL, MVT::i32),
+                    CurDAG->getTargetConstant(IndexFromOperand ? 1 : 0, DL, MVT::i32),
                     CurDAG->getTargetConstant(1, DL, MVT::i32)});
         // inc/dec/sub have nine wire operands: their public rule omits bl2.
         // Do not shift the tied data or chain into a nonexistent flag slot.

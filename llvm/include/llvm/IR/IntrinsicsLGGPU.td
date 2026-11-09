@@ -68,6 +68,16 @@ let TargetPrefix = "lggpu" in {
       [llvm_v4i32_ty, llvm_i32_ty],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn,
        ImmArg<ArgIndex<1>>]>;
+  // Same row with a per-lane byte index as a third operand (idxen).  The descriptor is an SGPR
+  // quad and therefore wave-uniform, so a kernel whose operand base differs per lane -- the fp32
+  // GEMM's a_ptr = Ap + row0, where row0 carries the lane -- cannot put that base in a descriptor
+  // at all.  Hardware read a lane's value as the shared base and the rest of the wave accessed
+  // out of bounds, which is the VM protection fault of journal 792; this operand is the
+  // mechanism the ISA provides for it (journal 793).
+  def int_lggpu_load_buffer_b128_off_idx : Intrinsic<[llvm_v4i32_ty],
+      [llvm_v4i32_ty, llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn,
+       ImmArg<ArgIndex<1>>]>;
   def int_lggpu_load_buffer_b64_off : Intrinsic<[llvm_i64_ty],
       [llvm_v4i32_ty, llvm_i32_ty],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn,

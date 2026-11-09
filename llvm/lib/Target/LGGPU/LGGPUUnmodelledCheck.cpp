@@ -721,6 +721,7 @@ public:
               // with the byte offset going into the instruction's $uo12 field
               // (journal section 146).
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b128_off &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b128_off_idx &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b64_off &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b32_off &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_fmtdesc_c1 &&
