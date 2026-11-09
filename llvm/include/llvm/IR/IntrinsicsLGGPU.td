@@ -461,6 +461,14 @@ let TargetPrefix = "lggpu" in {
   // in the loop would otherwise rebuild the lane and its remainder by hand.
   def int_lggpu_thread_id : Intrinsic<[llvm_i32_ty], [],
       [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Work-item id within the work-group: the value the dispatch preloads into v0.  v_threadid
+  // gives only the lane inside its wave (measured: a 256-thread group's eight waves all read
+  // 0..31, so seven eighths of every block was never written, journal section 764), while the
+  // vendor kernel reads v0 directly and gets 0..255 (section 767).  Lowered to a copy of the
+  // physical v0 anchored at the entry node, with the register marked live-in, so nothing can
+  // clobber it before the read.
+  def int_lggpu_workitem_id : Intrinsic<[llvm_i32_ty], [],
+      [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   // Explicit native P0 state change. Callers must restore the entry mask
   // before returning or consuming an interface configured for that mask.
   // The literal form makes the exact transition visible in emitted code.

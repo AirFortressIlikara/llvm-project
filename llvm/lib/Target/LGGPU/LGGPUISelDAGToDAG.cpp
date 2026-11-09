@@ -1422,6 +1422,18 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       ReplaceNode(N, CurDAG->getMachineNode(LGGPU::SET_EXEC_MASK, SDLoc(N), MVT::Other, Ops));
       return;
     }
+    if (ID && ID->getZExtValue() == Intrinsic::lggpu_workitem_id) {
+      // v0 holds the work-item id the dispatch preloaded: 0..31 for a one-wave group, and
+      // 0..255 for a 256-thread one.  Anchoring the copy at the entry node and marking v0
+      // live-in is what keeps the allocator from treating it as free before this point.
+      MachineFunction &MF = CurDAG->getMachineFunction();
+      if (!MF.front().isLiveIn(LGGPU::V0))
+        MF.front().addLiveIn(LGGPU::V0);
+      SDValue Value = CurDAG->getCopyFromReg(CurDAG->getEntryNode(), SDLoc(N),
+                                             LGGPU::V0, MVT::i32);
+      ReplaceNode(N, Value.getNode());
+      return;
+    }
     if (ID && ID->getZExtValue() == Intrinsic::lggpu_thread_id) {
       // The chain ties the observation to preceding mask changes. Pure
       // arithmetic consuming this value then inherits the same ordering.

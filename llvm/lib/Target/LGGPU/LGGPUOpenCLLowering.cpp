@@ -2236,8 +2236,13 @@ public:
           return Quotient;
         };
         auto LocalId = [&](unsigned D) -> Value * {
+          // The work-item id, not the lane: v_threadid gives 0..31 inside every wave, so a
+          // 256-thread group's eight waves all computed local id 0..31 and seven eighths of
+          // the block was never written (journal section 764).  v0 holds the id the dispatch
+          // preloaded, 0..255 for a 256-thread group, which is what this quotient/remainder is
+          // written against.
           Function *ThreadID = Intrinsic::getOrInsertDeclaration(
-              F.getParent(), Intrinsic::lggpu_thread_id);
+              F.getParent(), Intrinsic::lggpu_workitem_id);
           Value *Tid = B.CreateZExt(B.CreateCall(ThreadID), B.getInt32Ty());
           Value *Lx = Geometry(19), *Ly = Geometry(20);
           Value *Qx = DivideLane(Tid, Lx);

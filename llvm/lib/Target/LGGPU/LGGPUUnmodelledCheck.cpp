@@ -740,6 +740,7 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_legacy_eq_imm_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_extract_sgpr_word &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_thread_id &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_workitem_id &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_geometry &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_kernarg &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_set_exec_mask &&

@@ -135,6 +135,9 @@ class SIMTBuilder {
       return false;
     switch (II->getIntrinsicID()) {
     case Intrinsic::lggpu_thread_id:
+    // The work-item id is the same class of fixed read: a value the dispatch preloaded into v0,
+    // uniform per wave, independent of the execution mask.
+    case Intrinsic::lggpu_workitem_id:
     case Intrinsic::lggpu_opencl_geometry:
     // A user SGPR read is a fixed, uniform value for the whole dispatch: it cannot trap, does
     // not depend on the execution mask, and is exactly as safe in the interpreter as the

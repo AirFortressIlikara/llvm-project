@@ -66,7 +66,8 @@ static void HoistLoopInvariants(BasicBlock &Body, BasicBlock *Preheader) {
       // a possibly narrowed mask. Every other side-effecting instruction stays.
       if (auto *Call = dyn_cast<CallInst>(&I))
         if (Function *Callee = Call->getCalledFunction())
-          if (Callee->getIntrinsicID() == Intrinsic::lggpu_thread_id) {
+          if (Callee->getIntrinsicID() == Intrinsic::lggpu_thread_id ||
+              Callee->getIntrinsicID() == Intrinsic::lggpu_workitem_id) {
             I.moveBefore(Preheader->getTerminator());
             Changed = true;
             continue;
