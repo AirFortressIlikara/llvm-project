@@ -136,6 +136,10 @@ class SIMTBuilder {
     switch (II->getIntrinsicID()) {
     case Intrinsic::lggpu_thread_id:
     case Intrinsic::lggpu_opencl_geometry:
+    // A user SGPR read is a fixed, uniform value for the whole dispatch: it cannot trap, does
+    // not depend on the execution mask, and is exactly as safe in the interpreter as the
+    // thread id above.  It is marked side-effecting only so the compiler cannot duplicate it.
+    case Intrinsic::lggpu_getsgpr:
       return true;
     // If conversion replaces `if (lid == 0) sum[g] = v` with a broadcast of v
     // from lane zero plus a write from every lane. The interpreter runs a block
