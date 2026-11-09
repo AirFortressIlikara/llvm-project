@@ -681,6 +681,7 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_or_i64 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_xor_i64 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_buffer_descriptor64 &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_buffer_descriptor_row &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_flat_w8 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_flat_w16 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_buffer_w8 &&
