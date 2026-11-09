@@ -2094,7 +2094,16 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       } else if (Descriptor.getOpcode() == ISD::INTRINSIC_WO_CHAIN) {
         auto *Producer = dyn_cast<ConstantSDNode>(Descriptor.getOperand(0));
         ScalarQuad = Producer && isBufferDescriptorID(Producer->getZExtValue());
+      } else if (Descriptor.getValueType().getSizeInBits() == 128 &&
+                 Descriptor.getValueType().isVector()) {
+        // A descriptor that was legalised before selection no longer arrives as the descriptor
+        // intrinsic: the three-operand form measured descop=52 with two operands, i.e. the
+        // 128-bit value was split and re-concatenated (journal 795).  Any 128-bit vector in this
+        // operand position is the descriptor -- nothing else is passed there -- so accept it and
+        // let the register class check decide whether it can be materialised.
+        ScalarQuad = true;
       }
+
       if (ScalarQuad) {
         SDLoc DL(N);
         if (BufferOpcode == LGGPU::LOAD_S_BUFF_W1 ||
@@ -2181,8 +2190,13 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                  BufferOpcode != LGGPU::LOAD_V_BUFF_FMTDESC_C4)
           // Byte and wide formatted-descriptor forms have no VQ operand. Their public assembly template
           // selects the tested bit27-set mode; do not invent a vector address.
-          Ops.push_back(SDValue(CurDAG->getMachineNode(
-              TargetOpcode::IMPLICIT_DEF, DL, MVT::i32), 0));
+          // vq8 is the per-lane vector address the hardware adds when idxen is set.  The plain
+          // forms leave it IMPLICIT_DEF; the *_off_idx form supplies the lane's own byte offset
+          // here, which is the only place a lane-varying value can go (journal 793, 795).
+          Ops.push_back(IndexFromOperand
+                            ? N->getOperand(4)
+                            : SDValue(CurDAG->getMachineNode(
+                                  TargetOpcode::IMPLICIT_DEF, DL, MVT::i32), 0));
         // $uo12 is the byte offset the instruction adds to the descriptor base.
         // The offset-zero forms keep the 0 this backend has always emitted; the
         // *_off forms take it from their immediate operand, which is what lets an
@@ -2204,9 +2218,13 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
         }
         // rk8 is the per-lane index the hardware adds when idxen is set.  The plain forms keep it
         // as ZERO with idxen clear, which is why a lane-varying base could not be expressed.
-        SDValue IndexReg = IndexFromOperand
-                               ? N->getOperand(4)
-                               : CurDAG->getRegister(LGGPU::ZERO, MVT::i32);
+        // The field only accepts a vector register: an index that arrives in another class has to
+        // be copied, which the encoder otherwise rejects with "register class not allowed in
+        // offset source" (journal 795).
+        // rk8 is a SCALAR offset field (the encoder accepts only s0..s255 there), so it stays
+        // ZERO; the per-lane index is the vector address operand vq8, which the plain forms fill
+        // with IMPLICIT_DEF further down (journal 795).
+        SDValue IndexReg = CurDAG->getRegister(LGGPU::ZERO, MVT::i32);
         Ops.append({Descriptor, IndexReg,
                     ByteOffset,
                     // offen: the vendor's own buffer rows all carry it set, and with
