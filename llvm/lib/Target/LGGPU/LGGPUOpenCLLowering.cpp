@@ -2271,13 +2271,14 @@ public:
           return Quotient;
         };
         auto LocalId = [&](unsigned D) -> Value * {
-          // The work-item id, not the lane: v_threadid gives 0..31 inside every wave, so a
-          // 256-thread group's eight waves all computed local id 0..31 and seven eighths of
-          // the block was never written (journal section 764).  v0 holds the id the dispatch
-          // preloaded, 0..255 for a 256-thread group, which is what this quotient/remainder is
-          // written against.
+          // Back to v_threadid.  The workitem_id form (a copy of physical v0, journal 768) was
+          // measured to return the LANE anyway -- a 256-thread group still wrote only wave 0 --
+          // so it bought nothing, and it leaves a "Using an undefined physical register" error
+          // behind: the COPY $v0 survives without its live-in when the kernel also touches SM,
+          // which is exactly the LDS-staging shape (journal 801).  v_threadid is defined by its
+          // own instruction and has no such requirement.
           Function *ThreadID = Intrinsic::getOrInsertDeclaration(
-              F.getParent(), Intrinsic::lggpu_workitem_id);
+              F.getParent(), Intrinsic::lggpu_thread_id);
           Value *Tid = B.CreateZExt(B.CreateCall(ThreadID), B.getInt32Ty());
           Value *Lx = Geometry(19), *Ly = Geometry(20);
           Value *Qx = DivideLane(Tid, Lx);
