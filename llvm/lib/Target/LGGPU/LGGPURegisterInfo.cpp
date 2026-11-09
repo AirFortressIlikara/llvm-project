@@ -32,6 +32,17 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // Scalar tuples alias each half; the descriptor pair must stay reserved.
   markSuperRegs(Reserved, LGGPU::S20);
   markSuperRegs(Reserved, LGGPU::S21);
+  // The dispatch preloads a handful of scalars before the shader starts, and the ones that matter
+  // here are the work-group coordinates.  The vendor's kernel has sixty scalar registers and never
+  // writes s12, s13 or s102 -- those are exactly the preloaded ones, and s13 is used as a group
+  // index times a stride.  Our images declare about twenty-five scalars, i.e. everything from s0
+  // up was fair game for the allocator, so s13 was being used as scratch and read back as zero
+  // (journal 783).  Reserving the low preloaded range keeps those values intact so getsgpr can
+  // see them; journal 783.3 gives the two readings that decide whether they really arrive.
+  for (unsigned Reg : {LGGPU::S12, LGGPU::S13, LGGPU::S14, LGGPU::S15}) {
+    Reserved.set(Reg);
+    markSuperRegs(Reserved, Reg);
+  }
   // The explicit native OpenCL v3 contract supplies seven uniform geometry
   // words in high VGPRs. Keep their aliases out of the allocator as well.
   if (MF.getFunction().hasFnAttribute("lggpu-opencl-geometry")) {
