@@ -649,6 +649,15 @@ SDValue LGGPUTargetLowering::LowerSintToFpI64(SDValue Op,
 SDValue LGGPUTargetLowering::PerformDAGCombine(SDNode *N,
                                                DAGCombinerInfo &DCI) const {
   SelectionDAG &DAG = DCI.DAG;
+  // The shifted-bit test (`(and (srl w, i), 1) == 0` -> s_bitcmp0_b32/s_bitcmp1_b32)
+  // is NOT handled here.  A 2026-11-08 attempt rewrote that shape into the
+  // `(and w, shl 1, i)` form this file's sibling selector matches, with and without
+  // the isAfterLegalizeDAG guard and with ISD::SETCC registered through
+  // setTargetDAGCombine; llc's output for test/Phase2/i32_scalar_bitcmp0.ll never
+  // changed, so the shape is not present when this hook runs -- `-debug-only=isel`
+  // shows the S_SRL_B32/V_AND_IMM_B32 pair only as *machine* nodes, i.e. it is built
+  // during selection.  Reaching the bit-test rows therefore needs work inside the
+  // selection of that chain, not a pre-selection combine (journal sections 293/309).
   if (N->getOpcode() == ISD::SINT_TO_FP && N->getValueType(0) == MVT::f32 &&
       N->getOperand(0).getValueType() == MVT::i64)
     return LowerSintToFpI64(SDValue(N, 0), DAG);
@@ -759,6 +768,19 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
     SDLoc DL(Op);
     SDValue A = Op.getOperand(0);
     SDValue B = Op.getOperand(1);
+    // nnan+nsz makes the row itself correct: there is no NaN to suppress and the
+    // sign of a zero result is unobservable, which is exactly what the row
+    // (FMINIMUM/FMAXIMUM semantics) provides.  Without this fast path every
+    // `llvm.maxnum(a, b)` written with those two flags -- the common shape, see
+    // test/Phase2/f32_alu.ll's f32_max -- still paid the two compares and two
+    // selects below, so the same function cost five instructions instead of one and
+    // the coverage report's per-case slot bound could no longer find the row
+    // (journal section 291).
+    if (Op.getNode()->getFlags().hasNoNaNs() &&
+        Op.getNode()->getFlags().hasNoSignedZeros())
+      return DAG.getNode(Op.getOpcode() == ISD::FMINNUM ? ISD::FMINIMUM
+                                                       : ISD::FMAXIMUM,
+                         DL, MVT::f32, A, B, Op.getNode()->getFlags());
     SDValue Row = DAG.getNode(Op.getOpcode() == ISD::FMINNUM ? ISD::FMINIMUM
                                                              : ISD::FMAXIMUM,
                               DL, MVT::f32, A, B);

@@ -528,7 +528,13 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         continue;
       }
       if (auto *SV = dyn_cast<ShuffleVectorInst>(&I)) {
-        if (!scalarize(SV->getType()))
+        // A 4-lane result is a "wide memory vector" (it could be one 16-byte load),
+        // so scalarize() says no -- but this one is not a load: clang's SLP merges R
+        // row loads into one <R*C x float> load and then shuffles 4-lane groups out of
+        // it.  The source is already expanded into lanes here, so the shuffle can be
+        // expanded the same way; skipping it leaves the value out of the lane map and
+        // the FMA consumer aborts with "narrow vector operand" (journal section 695).
+        if (!scalarize(SV->getType()) && !isWideMemoryVector(SV->getType()))
           continue;
         LaneVec &A = lanesOf(SV->getOperand(0));
         LaneVec &B = lanesOf(SV->getOperand(1));

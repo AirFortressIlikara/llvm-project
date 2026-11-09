@@ -213,6 +213,67 @@ bool isFusableLoad(const MachineInstr &MI) {
 /// (k, vm, vs, sm) but does not say which opcode family feeds which class, so
 /// this mapping is the part most likely to be wrong; that is why auto-mask is
 /// off by default and why tools/mask_sweep.sh is the experiment that decides.
+/// Completion class a single load's own fence has to wait for.
+///
+/// The vendor's streams never drain all four classes at a load fence: in the
+/// dispatched fp32 kernel the 226 CHECK rows split 111 x 0xb, 58 x 0xa, 32 x 0x8,
+/// 24 x 0x4 and 1 x 0x2 (journal section 103), i.e. every wait names exactly the
+/// classes that can feed the consumer in front of it.  This backend emitted 0xf
+/// at every site, which is a strictly stronger and slower wait -- 11 of them per
+/// 64-FMA iteration of the staged kernel, against 4.6 in theirs.
+///
+/// Unknown opcodes still return 15: a wrong narrow mask is a data race, while a
+/// wide one is only slow.
+static unsigned loadClassMask(unsigned Opcode) {
+  switch (Opcode) {
+  case LGGPU::LOAD_V_FLAT_B32:
+  case LGGPU::LOAD_V_FLAT_B64:
+  case LGGPU::LOAD_V_FLAT_B96:
+  case LGGPU::LOAD_V_FLAT_B128:
+  case LGGPU::LOAD_V_FLAT_I8:
+  case LGGPU::LOAD_V_FLAT_I16:
+  case LGGPU::LOAD_V_FLAT_U8:
+  case LGGPU::LOAD_V_FLAT_U16:
+  case LGGPU::LOAD_V_BUFF_B32:
+  case LGGPU::LOAD_V_BUFF_B64:
+  case LGGPU::LOAD_V_BUFF_B96:
+  case LGGPU::LOAD_V_BUFF_B128:
+    return 2; // vm: vector memory
+  case LGGPU::LOAD_SM_B32:
+  case LGGPU::LOAD_SM_B64:
+  case LGGPU::LOAD_SM_I8:
+  case LGGPU::LOAD_SM_I16:
+  case LGGPU::LOAD_SM_U8:
+  case LGGPU::LOAD_SM_U16:
+  case LGGPU::LOAD_SM_SWIZZLE_B64:
+  case LGGPU::LOAD_SM_MATRIX_X1:
+  case LGGPU::LOAD_SM_MATRIX_X2:
+  case LGGPU::LOAD_SM_MATRIX_X4:
+    return 8; // sm: shared memory
+  case LGGPU::LOAD_S_FLAT_W1:
+  case LGGPU::LOAD_S_FLAT_W2:
+  case LGGPU::LOAD_S_FLAT_W4:
+  case LGGPU::LOAD_S_FLAT_W8:
+  case LGGPU::LOAD_S_FLAT_W16:
+  case LGGPU::LOAD_S_BUFF_W1:
+  case LGGPU::LOAD_S_BUFF_W2:
+  case LGGPU::LOAD_S_BUFF_W4:
+  case LGGPU::LOAD_S_BUFF_W8:
+  case LGGPU::LOAD_S_BUFF_W16:
+    return 1; // k: scalar memory
+  default:
+    return 15;
+  }
+}
+
+/// Fence each load for its own completion class instead of draining all four.
+/// Off by default: a narrow mask that does not cover the consumer is a data race,
+/// so this is opt-in until the fp32 kernel has been checked on hardware.
+static llvm::cl::opt<bool> FlatFenceSiteMask(
+    "lggpu-flat-fence-site-mask",
+    llvm::cl::desc("Fence a load for its own completion class instead of all four"),
+    llvm::cl::Hidden, llvm::cl::init(false));
+
 static unsigned classifyFunctionMask(const MachineFunction &MF) {
    bool SawLoad = false;
    unsigned Mask = 0;
@@ -398,9 +459,11 @@ public:
           }
         }
         const unsigned FenceMask =
-            FlatFenceAutoMask
-                ? FunctionMask
-                : (FlatFenceMask & 0xf ? FlatFenceMask & 0xf : 15);
+            FlatFenceSiteMask
+                ? loadClassMask(Last->getOpcode())
+                : (FlatFenceAutoMask
+                       ? FunctionMask
+                       : (FlatFenceMask & 0xf ? FlatFenceMask & 0xf : 15));
         BuildMI(MBB, InsertAt, Last->getDebugLoc(), TII->get(LGGPU::CHECK))
             .addImm(FenceMask);
         Changed = true;

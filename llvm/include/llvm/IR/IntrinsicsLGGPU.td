@@ -627,6 +627,25 @@ let TargetPrefix = "lggpu" in {
                                         [IntrNoMem, IntrWillReturn]>;
   def int_lggpu_cos_turns_f32 : Intrinsic<[llvm_float_ty], [llvm_float_ty],
                                         [IntrNoMem, IntrWillReturn]>;
+  // Three-input max/min in one row (v_max3_f32 / v_min3_f32).  These are the
+  // hardware rows, NOT a folding of two minnum/maxnum calls: the ISA records that
+  // the row flushes a denormal candidate to a signed zero before comparing, so a
+  // denormal can never win against an equally-signed normal zero.  A caller that
+  // asks for these accepts that behaviour; the selector must not synthesize them
+  // from maxnum chains it was not asked to replace (journal section 296).
+  def int_lggpu_max3_f32 : Intrinsic<[llvm_float_ty],
+      [llvm_float_ty, llvm_float_ty, llvm_float_ty],
+      [IntrNoMem, IntrSpeculatable, IntrWillReturn]>;
+  def int_lggpu_min3_f32 : Intrinsic<[llvm_float_ty],
+      [llvm_float_ty, llvm_float_ty, llvm_float_ty],
+      [IntrNoMem, IntrSpeculatable, IntrWillReturn]>;
+  // Middle of three (v_med3_f32).  Same row shape and the same denormal caveat as
+  // max3/min3 above.  It has no LLVM IR spelling at all -- a median is not
+  // expressible with cmp/select without either duplicating a comparison or changing
+  // the denormal behaviour -- so an explicit intrinsic is the only route to it.
+  def int_lggpu_med3_f32 : Intrinsic<[llvm_float_ty],
+      [llvm_float_ty, llvm_float_ty, llvm_float_ty],
+      [IntrNoMem, IntrSpeculatable, IntrWillReturn]>;
   // Native cube-map terms, with coordinates in x,y,z order. Each operation
   // directly selects its native instruction; no generic IEEE expansion is
   // assumed. Finite-input KCD tests pin ties, signed zero and subnormals.

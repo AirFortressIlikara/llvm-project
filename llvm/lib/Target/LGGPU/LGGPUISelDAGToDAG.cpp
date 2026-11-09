@@ -1015,7 +1015,21 @@ static SDValue normalized16Source(SDValue Value, bool Signed = false) {
       Wide.getOperand(0).getValueType() != MVT::f32)
     return SDValue();
   auto Bound = [](SDValue V, unsigned Opcode, double Limit) -> SDValue {
-    if (V.getOpcode() != Opcode || !V.getNode()->getFlags().hasNoNaNs() ||
+    // Accept FMINIMUM/FMAXIMUM as well as FMINNUM/FMAXNUM.  A float clamp written
+    // with nnan+ninf (the shape a saturating unorm/snorm conversion produces) never
+    // reaches the selector as FMINNUM: the custom lowering either expands it into a
+    // NaN-fixup select chain or, with nsz, rewrites it into FMINIMUM.  Matching only
+    // FMINNUM therefore made the non-immediate V_PACK_UNORM16_F32 / _SNORM16_F32
+    // patterns unreachable (journal section 300).  With nnan there is no NaN to
+    // suppress, so minimum/maximum and minnum/maxnum agree on the surviving value.
+    const bool Min = Opcode == ISD::FMINNUM;
+    const bool Max = Opcode == ISD::FMAXNUM;
+    if (Min ? (V.getOpcode() != ISD::FMINNUM && V.getOpcode() != ISD::FMINIMUM)
+            : Max ? (V.getOpcode() != ISD::FMAXNUM &&
+                     V.getOpcode() != ISD::FMAXIMUM)
+                  : V.getOpcode() != Opcode)
+      return SDValue();
+    if (!V.getNode()->getFlags().hasNoNaNs() ||
         !V.getNode()->getFlags().hasNoInfs())
       return SDValue();
     for (unsigned I = 0; I != 2; ++I)
@@ -1080,6 +1094,14 @@ bool LGGPUDAGToDAGISel::selectScalarCompare(
           selectScalarBitCompare(N, Word, Shift.getOperand(1), CC == ISD::SETEQ))
         return true;
     }
+    // The (and (srl W, I), 1) shape cannot be recognized here: by the time this
+    // matcher runs the shift is already a selected S_SRL_B32 machine node
+    // (`-debug-only=isel` shows `V_AND_IMM_B32 (S_SRL_B32 w, i), 1`), so neither the
+    // ISD::SHL form above nor an ISD::SRL form can match.  Wiring the native
+    // s_bitcmp0/1 rows for the read.first.lane shape therefore needs a combine before
+    // selection, not another branch in the selector; without it
+    // test/Phase2/i32_scalar_bitcmp0.ll keeps taking the ten-instruction vector path
+    // (journal section 293).
   }
   auto *Literal = dyn_cast<ConstantSDNode>(RHS);
   if (N->getValueType(0) != MVT::i32 || LHS.getValueType() != MVT::i32 ||
@@ -2291,6 +2313,14 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   // pretending to be ordinary arithmetic or a software function call.
   if (N->getOpcode() == ISD::INTRINSIC_WO_CHAIN) {
     auto *ID = dyn_cast<ConstantSDNode>(N->getOperand(0));
+    // No case for lggpu_cvt_f16_i16 / u16 on purpose.  Their intrinsic declarations
+    // exist, but the ISA table records for v_fcvt_f16_i16 that on this silicon the
+    // destination register is NOT written ("A pre-loaded 0xa5a5a5a5 survives every
+    // vector of this row on both pipes"), so a native row for them would expose an
+    // instruction measured to do nothing.  Generic casts keep using the f32
+    // expansion, and test/Phase2/unsupported/native_half_{i16,u16}.ll pin the
+    // refusal.  I wired these two up on 2026-11-08 without reading that row and had
+    // to revert it the same day; the reservation is in the ISA row, not the .td.
     if (ID && ID->getZExtValue() == Intrinsic::lggpu_opencl_geometry) {
       auto *Slot = dyn_cast<ConstantSDNode>(N->getOperand(1));
       MachineFunction &MF = CurDAG->getMachineFunction();
@@ -2652,6 +2682,27 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
                       CurDAG->getTargetConstant(0, DL, MVT::i32)};
       unsigned Opcode = ID->getZExtValue() == Intrinsic::lggpu_sin_turns_f32
                             ? LGGPU::V_SIN_F32 : LGGPU::V_COS_F32;
+      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::f32, Ops));
+      return;
+    }
+    if (ID && (ID->getZExtValue() == Intrinsic::lggpu_max3_f32 ||
+               ID->getZExtValue() == Intrinsic::lggpu_min3_f32 ||
+               ID->getZExtValue() == Intrinsic::lggpu_med3_f32)) {
+      SDLoc DL(N);
+      // Three-input max/min/median: (predicate, a, b, c, mod, clmp).  Only the
+      // explicit intrinsic reaches these rows.  The ISA records that they flush a
+      // denormal candidate to a signed zero before comparing, so synthesizing one
+      // from a maxnum chain would change results on denormals; a caller that wants
+      // the row must ask for it (journal section 296/298).
+      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
+                       N->getOperand(2), N->getOperand(3),
+                       CurDAG->getTargetConstant(0, DL, MVT::i32),
+                       CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      const uint64_t IDv = ID->getZExtValue();
+      unsigned Opcode = IDv == Intrinsic::lggpu_max3_f32 ? LGGPU::V_MAX3_F32
+                            : IDv == Intrinsic::lggpu_min3_f32
+                                  ? LGGPU::V_MIN3_F32
+                                  : LGGPU::V_MED3_F32;
       ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::f32, Ops));
       return;
     }
@@ -3967,7 +4018,20 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
             Converted.getNode()->hasOneUse()) {
           auto FloatBound = [](SDValue V, unsigned Opcode,
                                double Bound) -> SDValue {
-            if (V.getOpcode() != Opcode || !V.getNode()->hasOneUse() ||
+            // FMINIMUM/FMAXIMUM as well as FMINNUM/FMAXNUM: the float clamp that
+            // precedes a saturating float->u8 conversion reaches the selector as the
+            // strict form (the custom lowering rewrites minnum under nnan+nsz), so
+            // accepting only FMINNUM left V_PACK_U8_F32 unreachable -- the last dead
+            // selection found by the corpus audit (journal section 302).
+            const bool Min = Opcode == ISD::FMINNUM;
+            const bool Max = Opcode == ISD::FMAXNUM;
+            const bool OpcodeOk =
+                Min ? (V.getOpcode() == ISD::FMINNUM ||
+                       V.getOpcode() == ISD::FMINIMUM)
+                    : Max ? (V.getOpcode() == ISD::FMAXNUM ||
+                             V.getOpcode() == ISD::FMAXIMUM)
+                          : V.getOpcode() == Opcode;
+            if (!OpcodeOk || !V.getNode()->hasOneUse() ||
                 !V.getNode()->getFlags().hasNoNaNs())
               return SDValue();
             for (unsigned J = 0; J != 2; ++J)
@@ -4448,7 +4512,16 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     }
     if (N->getOpcode() == ISD::SMIN || N->getOpcode() == ISD::SMAX ||
         N->getOpcode() == ISD::UMIN || N->getOpcode() == ISD::UMAX ||
-        N->getOpcode() == ISD::FMINNUM || N->getOpcode() == ISD::FMAXNUM) {
+        N->getOpcode() == ISD::FMINNUM || N->getOpcode() == ISD::FMAXNUM ||
+        // A float min/max with a constant operand never reaches the selector as
+        // FMINNUM: the custom lowering turns it into FMINIMUM/FMAXIMUM under
+        // nnan+nsz (and into a NaN-fixup select chain without them).  Matching only
+        // FMINNUM left v_min_imm_f32 / v_max_imm_f32 unreachable, so
+        // `minnum(x, 0.5)` cost a v_mov_imm_b32 plus the register row instead of the
+        // single immediate row (journal section 301).  Admit the strict forms only
+        // with nnan+nsz, where minimum/maximum and minnum/maxnum agree.
+        ((N->getOpcode() == ISD::FMINIMUM || N->getOpcode() == ISD::FMAXIMUM) &&
+         N->getFlags().hasNoNaNs() && N->getFlags().hasNoSignedZeros())) {
       // Min/max are symmetric.  One constant source can live in the IK32
       // field, leaving the other source in a VGPR.  The f32 fast-math guard
       // above still applies: it is not safe to fold strict NaN/zero semantics.
@@ -4476,8 +4549,10 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
         case ISD::SMAX:    Opcode = LGGPU::V_MAX_IMM_I32; break;
         case ISD::UMIN:    Opcode = LGGPU::V_MIN_IMM_U32; break;
         case ISD::UMAX:    Opcode = LGGPU::V_MAX_IMM_U32; break;
-        case ISD::FMINNUM: Opcode = LGGPU::V_MIN_IMM_F32; break;
-        case ISD::FMAXNUM: Opcode = LGGPU::V_MAX_IMM_F32; break;
+        case ISD::FMINNUM:
+        case ISD::FMINIMUM: Opcode = LGGPU::V_MIN_IMM_F32; break;
+        case ISD::FMAXNUM:
+        case ISD::FMAXIMUM: Opcode = LGGPU::V_MAX_IMM_F32; break;
         default: llvm_unreachable("min/max opcode checked above");
         }
         uint32_t Bits = IntLit

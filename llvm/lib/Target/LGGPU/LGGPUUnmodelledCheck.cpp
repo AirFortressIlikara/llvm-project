@@ -816,6 +816,12 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_quadmask_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_wqm_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_sin_turns_f32 &&
+              // Three-input max/min: modelled rows (V_MAX3_F32 / V_MIN3_F32).  The row
+              // flushes denormal candidates to signed zero, which is why only the
+              // explicit intrinsic is admitted -- see the declaration comment.
+              Callee->getIntrinsicID() != Intrinsic::lggpu_max3_f32 &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_min3_f32 &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_med3_f32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_cos_turns_f32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_cubema_f32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_cubeface_f32 &&
