@@ -25,6 +25,15 @@ let TargetPrefix = "lggpu" in {
   // Metadata window matches the owned 64-byte wide-read test buffer.
   def int_lggpu_buffer_descriptor64 : Intrinsic<[llvm_v4i32_ty], [llvm_i64_ty],
       [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  // One descriptor per operand row, so the row's whole K span is reachable through the
+  // instruction's own 12-bit immediate offset (uo12, 0..4095 bytes).  descriptor64 caps the
+  // extent at 64 bytes and descriptor at 8, which is why our kernels could not use the immediate
+  // form and recomputed a 64-bit address for every access (journal section 786).  The extent
+  // here is 4096 bytes because that is exactly one A row at KMAX=1024 and exactly the range uo12
+  // can name; it was measured that the bound is not what breaks an access with the offset enable
+  // set (LGGPUISelDAGToDAG notes journal 155/156: 64 and 4096 both gave bad=0).
+  def int_lggpu_buffer_descriptor_row : Intrinsic<[llvm_v4i32_ty], [llvm_i64_ty],
+      [IntrNoMem, IntrConvergent, IntrWillReturn]>;
   def int_lggpu_load_scalar_buffer_w4 : Intrinsic<[llvm_v4i32_ty], [llvm_v4i32_ty],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   def int_lggpu_load_scalar_buffer_w1 : Intrinsic<[llvm_i32_ty], [llvm_v4i32_ty],

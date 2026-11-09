@@ -93,6 +93,7 @@ static llvm::cl::opt<bool> LGGPUNondestructiveFma(
 static bool isBufferDescriptorID(unsigned ID) {
   return ID == Intrinsic::lggpu_buffer_descriptor ||         ID == Intrinsic::lggpu_buffer_descriptor16 ||
          ID == Intrinsic::lggpu_buffer_descriptor64 ||
+         ID == Intrinsic::lggpu_buffer_descriptor_row ||
          ID == Intrinsic::lggpu_buffer_descriptor_f32;
 }
 
@@ -2470,7 +2471,11 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       // offset enable set this bound was measured to be correct (journal section
       // 155/156: a 512^3 GEMM came back bad=0 with 64 and with 4096, so the bound
       // was never the defect -- offen was).
-      unsigned Extent = ID->getZExtValue() == Intrinsic::lggpu_buffer_descriptor64 ? 64 :
+      // descriptor_row: one A row at KMAX=1024 is exactly 4096 bytes, which is also the largest
+      // span the instruction's 12-bit immediate offset can name, so a row descriptor plus
+      // immediate offsets replaces the per-access 64-bit address computation (journal 786).
+      unsigned Extent = ID->getZExtValue() == Intrinsic::lggpu_buffer_descriptor_row ? 4096 :
+                        ID->getZExtValue() == Intrinsic::lggpu_buffer_descriptor64 ? 64 :
                         ID->getZExtValue() == Intrinsic::lggpu_buffer_descriptor16 ? 16 : 8;
       unsigned ControlBits = 0x27fac;
       if (ID->getZExtValue() == Intrinsic::lggpu_buffer_descriptor_f32) {
