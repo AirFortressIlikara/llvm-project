@@ -31,6 +31,7 @@
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/IntrinsicsLGGPU.h"
 #include "llvm/IR/IntrinsicsX86.h"
 #include "llvm/IR/MatrixBuilder.h"
 #include "llvm/Support/ConvertUTF.h"
@@ -3970,22 +3971,36 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
     return RValue::get(Result);
   }
 
+  // These eight live in the generator's per-target enum (IntrinsicsLGGPU.h), whose
+  // values continue the global intrinsic numbering (the first is 6388, right after the
+  // generic set), so they are valid Intrinsic::IDs -- they just are not members of the
+  // generic `ID` enum that llvm/IR/Intrinsics.h exposes.  Include the target header and
+  // convert explicitly; without the header clang failed with "'lggpu_mma_8816_i8_i8_zero'
+  // is not a member of 'llvm::Intrinsic'" (journal section 692).
   case Builtin::BI__builtin_lggpu_mma_8816_i8_i8_zero:
-    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_8816_i8_i8_zero);
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_8816_i8_i8_zero));
   case Builtin::BI__builtin_lggpu_mma_8816_i8_u8_zero:
-    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_8816_i8_u8_zero);
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_8816_i8_u8_zero));
   case Builtin::BI__builtin_lggpu_mma_8816_u8_i8_zero:
-    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_8816_u8_i8_zero);
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_8816_u8_i8_zero));
   case Builtin::BI__builtin_lggpu_mma_8816_u8_u8_zero:
-    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_8816_u8_u8_zero);
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_8816_u8_u8_zero));
   case Builtin::BI__builtin_lggpu_mma_323216_i8_i8_acc:
-    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_323216_i8_i8_acc);
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_i8_i8_acc));
   case Builtin::BI__builtin_lggpu_mma_323216_i8_u8_acc:
-    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_323216_i8_u8_acc);
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_i8_u8_acc));
   case Builtin::BI__builtin_lggpu_mma_323216_u8_i8_acc:
-    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_323216_u8_i8_acc);
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_u8_i8_acc));
   case Builtin::BI__builtin_lggpu_mma_323216_u8_u8_acc:
-    return EmitLGGPUMma(*this, E, Intrinsic::lggpu_mma_323216_u8_u8_acc);
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_u8_u8_acc));
   case Builtin::BI__builtin_elementwise_abs: {
     Value *Result;
     QualType QT = E->getArg(0)->getType();
