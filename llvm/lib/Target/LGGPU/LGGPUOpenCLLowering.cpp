@@ -336,6 +336,20 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         if (auto *LI = dyn_cast<LoadInst>(SI->getValueOperand()))
           ForceScalarLoads.insert(LI);
     }
+    // A wide row read by a shufflevector has to be expanded as well.  clang's SLP turns R
+    // row loads into one <R*C x float> load and then shuffles 4-lane groups out of it; the
+    // shuffle below is expanded lane by lane, and lanesOf() aborts with "narrow vector
+    // operand" if the row it reads was left in the wide-memory set instead.  Deciding here
+    // is what makes the order work: the load is visited before the shuffle that uses it.
+    for (Instruction &I : instructions(F)) {
+      auto *SV = dyn_cast<ShuffleVectorInst>(&I);
+      if (!SV)
+        continue;
+      for (Value *Op : SV->operands())
+        if (auto *LI = dyn_cast<LoadInst>(Op))
+          if (isWideMemoryVector(LI->getType()))
+            ForceScalarLoads.insert(LI);
+    }
     // A 96/128-bit memory row is one register, and the lanes read out of it are
     // subregister renames, so the load and the extracts that view it must both
     // survive this pass: instruction selection already has the width rows
