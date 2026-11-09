@@ -509,12 +509,20 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       // with "narrow vector operand" while everything in the set looked correct (journal 787).
       // Returning undefined lanes keeps the pass going; nothing consumes them.
       if (auto *WI = dyn_cast<Instruction>(V); WI && WideMem.count(WI)) {
-        LaneVec Undef;
-        for (unsigned L = 0, N = cast<VectorType>(V->getType())
-                                   ->getElementCount().getKnownMinValue();
-             L < N; ++L)
-          Undef.push_back(UndefValue::get(laneType(V->getType())));
-        return Undef;
+        // A wide-memory value has no lane mapping of its own, but something outside the set may
+        // still consume it: clang's SLP turns `a.x + b.x` over two loaded rows into a
+        // `fadd <4 x float>`, and that instruction does need lanes.  Producing one
+        // extractelement per lane right after the value gives it exactly what scalarising a
+        // narrow vector expects, and the extracts are the same renames instruction selection
+        // already does.  Returning undefined lanes instead made the pass continue and crash
+        // inside lggpuScalarizeVectorValues (journal 788).
+        LaneVec Produced;
+        IRBuilder<> B(WI->getNextNode());
+        auto *VecTy = cast<VectorType>(V->getType());
+        for (unsigned L = 0, N = VecTy->getElementCount().getKnownMinValue(); L < N; ++L)
+          Produced.push_back(B.CreateExtractElement(WI, B.getInt32(L)));
+        auto Ins = Lanes.try_emplace(V, Produced);
+        return Ins.first->second;
       }
       if (auto *VI = dyn_cast<Instruction>(V)) {
         std::string Text;
