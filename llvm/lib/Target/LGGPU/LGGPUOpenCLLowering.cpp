@@ -368,10 +368,15 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       bool IsBufferRow = false;
       if (auto *CB = dyn_cast<CallInst>(&I))
         if (const Function *Callee = CB->getCalledFunction()) {
+          // Match the whole buffer family by name rather than listing rows: the list had grown
+          // one entry per new descriptor form, and a form the pass did not know about fell
+          // through to the lane machinery and aborted with "narrow vector operand" even though
+          // the row itself lowered fine (the shipped extent-64 descriptor and the b128 offset
+          // load were both in the list, and work/tmp/sweep/mini_buff.cl still failed).  Anything
+          // that reads or writes through a buffer descriptor is a wide memory operation the
+          // instruction selects directly, so none of it belongs in the lane rewrite.
           StringRef N = Callee->getName();
-          IsBufferRow = N == "llvm.lggpu.load.buffer.b128.off" ||
-                        N == "llvm.lggpu.buffer.descriptor" ||
-                        N == "llvm.lggpu.buffer.descriptor64";
+          IsBufferRow = N.contains(".buffer.") || N.contains("buffer.descriptor");
         }
       auto *LI = dyn_cast<LoadInst>(&I);
       if (IsBufferRow && isWideMemoryVector(I.getType())) {
@@ -494,8 +499,30 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         return It->second;
       }
       auto It = Lanes.find(V);
-      if (It == Lanes.end())
-        rejectNarrow("operand");
+      if (It != Lanes.end())
+        return It->second;
+      // A value the wide-memory set already claimed does not need a lane mapping: every use of
+      // it is an instruction this pass skips on purpose, and instruction selection turns the row
+      // into one load plus register renames.  The bitcast that retypes a loaded row
+      // (`bitcast <4 x i32> %9 to <4 x float>`) is reached here even though the traversal below
+      // adds it to the set, which is why the offset-carrying buffer kernels stopped compiling
+      // with "narrow vector operand" while everything in the set looked correct (journal 787).
+      // Returning undefined lanes keeps the pass going; nothing consumes them.
+      if (auto *WI = dyn_cast<Instruction>(V); WI && WideMem.count(WI)) {
+        LaneVec Undef;
+        for (unsigned L = 0, N = cast<VectorType>(V->getType())
+                                   ->getElementCount().getKnownMinValue();
+             L < N; ++L)
+          Undef.push_back(UndefValue::get(laneType(V->getType())));
+        return Undef;
+      }
+      if (auto *VI = dyn_cast<Instruction>(V)) {
+        std::string Text;
+        raw_string_ostream OS(Text);
+        VI->print(OS);
+        errs() << "LGGPU narrow vector operand: " << OS.str() << "\n";
+      }
+      rejectNarrow("operand");
       return It->second;
     };
 
