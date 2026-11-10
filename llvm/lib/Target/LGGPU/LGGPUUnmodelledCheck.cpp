@@ -659,6 +659,7 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_sm_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_sm_matrix_x1 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_sm_matrix_x2 &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_load_sm_matrix_x4 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_sm_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_subb_imm_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_subbrev_imm_i32 &&

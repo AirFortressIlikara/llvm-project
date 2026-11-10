@@ -376,7 +376,12 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           // that reads or writes through a buffer descriptor is a wide memory operation the
           // instruction selects directly, so none of it belongs in the lane rewrite.
           StringRef N = Callee->getName();
-          IsBufferRow = N.contains(".buffer.") || N.contains("buffer.descriptor");
+          // The four-plane matrix read joins the wide memory rows: it returns <4 x i32>, its result
+          // is consumed by constant-index extracts, and instruction selection already knows how to
+          // turn that pair into one load_sm_matrix_x4.  Leaving it out of this set is what made the
+          // lowering abort with "narrow vector ... call is not implemented" (journal 910.5).
+          IsBufferRow = N.contains(".buffer.") || N.contains("buffer.descriptor") ||
+                        N.contains("load.sm.matrix.x4");
         }
       auto *LI = dyn_cast<LoadInst>(&I);
       if (IsBufferRow && isWideMemoryVector(I.getType())) {
