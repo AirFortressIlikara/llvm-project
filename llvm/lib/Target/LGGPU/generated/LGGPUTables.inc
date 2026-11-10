@@ -3233,8 +3233,6 @@ static const GenRule kRules174[] = {
   {"VD8", static_cast<RuleSem>(1), 1, nullptr, true, false},
   {"VJ8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RK8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields175[] = {
   {"RK8x2", 8, 8, 0, 0},
@@ -3249,8 +3247,6 @@ static const GenRule kRules175[] = {
   {"VD8", static_cast<RuleSem>(1), 1, nullptr, true, false},
   {"VJ8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RK8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields176[] = {
   {"RK8x2", 8, 8, 0, 0},
@@ -3265,8 +3261,6 @@ static const GenRule kRules176[] = {
   {"VD8", static_cast<RuleSem>(1), 1, nullptr, true, false},
   {"VJ8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RK8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields177[] = {
   {"RK8x2", 8, 8, 0, 0},
@@ -3281,8 +3275,6 @@ static const GenRule kRules177[] = {
   {"VD8", static_cast<RuleSem>(1), 1, nullptr, true, false},
   {"VJ8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RK8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields178[] = {
   {"RK8x2", 8, 8, 0, 0},
@@ -3297,8 +3289,6 @@ static const GenRule kRules178[] = {
   {"VD8", static_cast<RuleSem>(1), 1, nullptr, true, false},
   {"VJ8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RK8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields179[] = {
   {"RK8x2", 8, 8, 0, 0},
@@ -3313,8 +3303,6 @@ static const GenRule kRules179[] = {
   {"VD8", static_cast<RuleSem>(1), 1, nullptr, true, false},
   {"VJ8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RK8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields180[] = {
   {"RK8x2", 8, 8, 0, 0},
@@ -3329,8 +3317,6 @@ static const GenRule kRules180[] = {
   {"VD8", static_cast<RuleSem>(1), 1, nullptr, true, false},
   {"VJ8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RK8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields181[] = {
   {"RK8x2", 8, 8, 0, 0},
@@ -3345,8 +3331,6 @@ static const GenRule kRules181[] = {
   {"VD8", static_cast<RuleSem>(1), 1, nullptr, true, false},
   {"VJ8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RK8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields182[] = {
   {"RK8x8", 8, 8, 0, 0},
@@ -6144,8 +6128,6 @@ static const GenRule kRules380[] = {
   {"VJ8", static_cast<RuleSem>(2), 1, nullptr, false, false},
   {"VK8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RA8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields381[] = {
   {"VJ8", 0, 8, 0, 0},
@@ -6160,8 +6142,6 @@ static const GenRule kRules381[] = {
   {"VJ8", static_cast<RuleSem>(2), 1, nullptr, false, false},
   {"VK8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RA8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields382[] = {
   {"VJ8", 0, 8, 0, 0},
@@ -6176,8 +6156,6 @@ static const GenRule kRules382[] = {
   {"VJ8", static_cast<RuleSem>(2), 1, nullptr, false, false},
   {"VK8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RA8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields383[] = {
   {"VJ8x2", 0, 8, 0, 0},
@@ -6192,8 +6170,6 @@ static const GenRule kRules383[] = {
   {"VJ8", static_cast<RuleSem>(2), 1, nullptr, false, false},
   {"VK8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RA8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields384[] = {
   {"VJ8", 0, 8, 0, 0},
@@ -6208,8 +6184,6 @@ static const GenRule kRules384[] = {
   {"VJ8", static_cast<RuleSem>(2), 1, nullptr, false, false},
   {"VK8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RA8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields385[] = {
   {"VJ8x3", 0, 8, 0, 0},
@@ -6224,8 +6198,6 @@ static const GenRule kRules385[] = {
   {"VJ8", static_cast<RuleSem>(2), 1, nullptr, false, false},
   {"VK8x2", static_cast<RuleSem>(2), 2, nullptr, false, false},
   {"RA8x2", static_cast<RuleSem>(5), 2, nullptr, false, false},
-  {"M.bl11", static_cast<RuleSem>(21), 1, "bl1", false, true},
-  {"M.bl21", static_cast<RuleSem>(21), 1, "bl2", false, true},
 };
 static const GenField kFields386[] = {
   {"RA8x8", 8, 8, 0, 0},
@@ -12071,14 +12043,14 @@ static const GenRow kGenRows[] = {
   {"load_v_buff_i8", "", "", 0, 0u, 699400192u, 0u, 3220963328u, 0u, 699400192u, kFields171, 9, kRules171, 9},
   {"load_v_buff_u16", "", "", 0, 0u, 699662336u, 0u, 3220963328u, 0u, 699662336u, kFields172, 10, kRules172, 10},
   {"load_v_buff_u8", "", "", 0, 0u, 699138048u, 0u, 3220963328u, 0u, 699138048u, kFields173, 9, kRules173, 9},
-  {"load_v_flat_b128", "", "", 0, 1073741824u, 1887698944u, 1073741824u, 4294705152u, 1073741824u, 1887698944u, kFields174, 6, kRules174, 6},
-  {"load_v_flat_b32", "", "", 0, 1073741824u, 1886912512u, 1073741824u, 4294705152u, 1073741824u, 1886912512u, kFields175, 6, kRules175, 6},
-  {"load_v_flat_b64", "", "", 0, 1073741824u, 1887174656u, 1073741824u, 4294705152u, 1073741824u, 1887174656u, kFields176, 6, kRules176, 6},
-  {"load_v_flat_b96", "", "", 0, 1073741824u, 1887436800u, 1073741824u, 4294705152u, 1073741824u, 1887436800u, kFields177, 6, kRules177, 6},
-  {"load_v_flat_i16", "", "", 0, 1073741824u, 1886650368u, 1073741824u, 4294705152u, 1073741824u, 1886650368u, kFields178, 6, kRules178, 6},
-  {"load_v_flat_i8", "", "", 0, 1073741824u, 1886126080u, 1073741824u, 4294705152u, 1073741824u, 1886126080u, kFields179, 6, kRules179, 6},
-  {"load_v_flat_u16", "", "", 0, 1073741824u, 1886388224u, 1073741824u, 4294705152u, 1073741824u, 1886388224u, kFields180, 6, kRules180, 6},
-  {"load_v_flat_u8", "", "", 0, 1073741824u, 1885863936u, 1073741824u, 4294705152u, 1073741824u, 1885863936u, kFields181, 6, kRules181, 6},
+  {"load_v_flat_b128", "", "", 0, 1073741824u, 1887698944u, 1073741824u, 4294705152u, 1073741824u, 1887698944u, kFields174, 6, kRules174, 4},
+  {"load_v_flat_b32", "", "", 0, 1073741824u, 1886912512u, 1073741824u, 4294705152u, 1073741824u, 1886912512u, kFields175, 6, kRules175, 4},
+  {"load_v_flat_b64", "", "", 0, 1073741824u, 1887174656u, 1073741824u, 4294705152u, 1073741824u, 1887174656u, kFields176, 6, kRules176, 4},
+  {"load_v_flat_b96", "", "", 0, 1073741824u, 1887436800u, 1073741824u, 4294705152u, 1073741824u, 1887436800u, kFields177, 6, kRules177, 4},
+  {"load_v_flat_i16", "", "", 0, 1073741824u, 1886650368u, 1073741824u, 4294705152u, 1073741824u, 1886650368u, kFields178, 6, kRules178, 4},
+  {"load_v_flat_i8", "", "", 0, 1073741824u, 1886126080u, 1073741824u, 4294705152u, 1073741824u, 1886126080u, kFields179, 6, kRules179, 4},
+  {"load_v_flat_u16", "", "", 0, 1073741824u, 1886388224u, 1073741824u, 4294705152u, 1073741824u, 1886388224u, kFields180, 6, kRules180, 4},
+  {"load_v_flat_u8", "", "", 0, 1073741824u, 1885863936u, 1073741824u, 4294705152u, 1073741824u, 1885863936u, kFields181, 6, kRules181, 4},
   {"load_v_tex", "", "", 0, 0u, 689700864u, 0u, 3220963328u, 0u, 689700864u, kFields182, 10, kRules182, 10},
   {"load_v_tex_mip", "", "", 0, 0u, 689963008u, 0u, 3220963328u, 0u, 689964047u, kFields183, 9, kRules183, 9},
   {"load_v_tex_mip_pck", "", "", 0, 0u, 690749440u, 0u, 3220963328u, 0u, 690749440u, kFields184, 10, kRules184, 10},
@@ -12277,12 +12249,12 @@ static const GenRow kGenRows[] = {
   {"store_v_buff_fmtinst_c2", "", "", 0, 0u, 706215936u, 0u, 3220963328u, 0u, 706215936u, kFields377, 9, kRules377, 9},
   {"store_v_buff_fmtinst_c3", "", "", 0, 0u, 706478080u, 0u, 3220963328u, 0u, 706478080u, kFields378, 9, kRules378, 9},
   {"store_v_buff_fmtinst_c4", "", "", 0, 0u, 706740224u, 0u, 3220963328u, 0u, 706740224u, kFields379, 9, kRules379, 9},
-  {"store_v_flat_b128", "", "", 0, 1073741824u, 1889271808u, 1073741824u, 4294705152u, 1073741824u, 1889271808u, kFields380, 6, kRules380, 6},
-  {"store_v_flat_b16", "", "", 0, 1073741824u, 1888223232u, 1073741824u, 4294705152u, 1073741824u, 1888223232u, kFields381, 6, kRules381, 6},
-  {"store_v_flat_b32", "", "", 0, 1073741824u, 1888485376u, 1073741824u, 4294705152u, 1073741824u, 1888485376u, kFields382, 6, kRules382, 6},
-  {"store_v_flat_b64", "", "", 0, 1073741824u, 1888747520u, 1073741824u, 4294705152u, 1073741824u, 1888747520u, kFields383, 6, kRules383, 6},
-  {"store_v_flat_b8", "", "", 0, 1073741824u, 1887961088u, 1073741824u, 4294705152u, 1073741824u, 1887961088u, kFields384, 6, kRules384, 6},
-  {"store_v_flat_b96", "", "", 0, 1073741824u, 1889009664u, 1073741824u, 4294705152u, 1073741824u, 1889009664u, kFields385, 6, kRules385, 6},
+  {"store_v_flat_b128", "", "", 0, 1073741824u, 1889271808u, 1073741824u, 4294705152u, 1073741824u, 1889271808u, kFields380, 6, kRules380, 4},
+  {"store_v_flat_b16", "", "", 0, 1073741824u, 1888223232u, 1073741824u, 4294705152u, 1073741824u, 1888223232u, kFields381, 6, kRules381, 4},
+  {"store_v_flat_b32", "", "", 0, 1073741824u, 1888485376u, 1073741824u, 4294705152u, 1073741824u, 1888485376u, kFields382, 6, kRules382, 4},
+  {"store_v_flat_b64", "", "", 0, 1073741824u, 1888747520u, 1073741824u, 4294705152u, 1073741824u, 1888747520u, kFields383, 6, kRules383, 4},
+  {"store_v_flat_b8", "", "", 0, 1073741824u, 1887961088u, 1073741824u, 4294705152u, 1073741824u, 1887961088u, kFields384, 6, kRules384, 4},
+  {"store_v_flat_b96", "", "", 0, 1073741824u, 1889009664u, 1073741824u, 4294705152u, 1073741824u, 1889009664u, kFields385, 6, kRules385, 4},
   {"store_v_tex", "", "", 0, 0u, 691273728u, 0u, 3220963328u, 0u, 691273728u, kFields386, 10, kRules386, 10},
   {"store_v_tex_mip", "", "", 0, 0u, 691535872u, 0u, 3220963328u, 0u, 691535872u, kFields387, 10, kRules387, 10},
   {"store_v_tex_mip_pck", "", "", 0, 0u, 692060160u, 0u, 3220963328u, 0u, 692060160u, kFields388, 10, kRules388, 10},

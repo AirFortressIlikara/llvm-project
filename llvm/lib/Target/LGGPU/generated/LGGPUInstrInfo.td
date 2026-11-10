@@ -1010,42 +1010,42 @@ def LOAD_V_BUFF_U8 : LGGPUInst<"load_v_buff_u8"> {
 def LOAD_V_FLAT_B128 : LGGPUInst<"load_v_flat_b128"> {
   let mayLoad = 1;
   let OutOperandList = (outs VGPR128Op:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2);
 }
 def LOAD_V_FLAT_B32 : LGGPUInst<"load_v_flat_b32"> {
   let mayLoad = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2);
 }
 def LOAD_V_FLAT_B64 : LGGPUInst<"load_v_flat_b64"> {
   let mayLoad = 1;
   let OutOperandList = (outs VGPR64Op:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2);
 }
 def LOAD_V_FLAT_B96 : LGGPUInst<"load_v_flat_b96"> {
   let mayLoad = 1;
   let OutOperandList = (outs VGPR96Op:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2);
 }
 def LOAD_V_FLAT_I16 : LGGPUInst<"load_v_flat_i16"> {
   let mayLoad = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2);
 }
 def LOAD_V_FLAT_I8 : LGGPUInst<"load_v_flat_i8"> {
   let mayLoad = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2);
 }
 def LOAD_V_FLAT_U16 : LGGPUInst<"load_v_flat_u16"> {
   let mayLoad = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2);
 }
 def LOAD_V_FLAT_U8 : LGGPUInst<"load_v_flat_u8"> {
   let mayLoad = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2);
 }
 def LOAD_V_TEX : LGGPUInst<"load_v_tex"> {
   let mayLoad = 1;
@@ -1986,32 +1986,32 @@ def STORE_V_BUFF_FMTINST_C4 : LGGPUInst<"store_v_buff_fmtinst_c4"> {
 def STORE_V_FLAT_B128 : LGGPUInst<"store_v_flat_b128"> {
   let mayStore = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins PREDOp:$pj2, VGPR128Op:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR128Op:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2);
 }
 def STORE_V_FLAT_B16 : LGGPUInst<"store_v_flat_b16"> {
   let mayStore = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2);
 }
 def STORE_V_FLAT_B32 : LGGPUInst<"store_v_flat_b32"> {
   let mayStore = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2);
 }
 def STORE_V_FLAT_B64 : LGGPUInst<"store_v_flat_b64"> {
   let mayStore = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2);
 }
 def STORE_V_FLAT_B8 : LGGPUInst<"store_v_flat_b8"> {
   let mayStore = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2);
 }
 def STORE_V_FLAT_B96 : LGGPUInst<"store_v_flat_b96"> {
   let mayStore = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins PREDOp:$pj2, VGPR96Op:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR96Op:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2);
 }
 def STORE_V_TEX : LGGPUInst<"store_v_tex"> {
   let mayStore = 1;
