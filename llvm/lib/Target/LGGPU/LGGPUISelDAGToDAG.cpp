@@ -1466,8 +1466,12 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       auto *Sel = dyn_cast<ConstantSDNode>(N->getOperand(2));
       if (!Sel)
         report_fatal_error("LGGPU user SGPR read requires a literal index");
-      if (Sel->getZExtValue() > 31)
-        report_fatal_error("LGGPU user SGPR read covers s0-s31 only");
+      // The field is six bits wide -- the assembler encodes s40 and s63 without complaint -- so
+      // the old s0-s31 limit was guessing, not encoding.  The vendor's kernel reads s40-s43
+      // before writing them, which is above that limit and out of reach because of it
+      // (journal 842).
+      if (Sel->getZExtValue() > 63)
+        report_fatal_error("LGGPU user SGPR read covers s0-s63 only");
       SDValue Ops[] = {CurDAG->getTargetConstant(uint32_t(Sel->getZExtValue()), DL,
                                                  MVT::i32),
                        N->getOperand(0)};

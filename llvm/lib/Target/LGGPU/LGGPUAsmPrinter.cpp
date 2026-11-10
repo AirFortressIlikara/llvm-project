@@ -49,15 +49,22 @@ void LGGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
   if (MI->getOpcode() == LGGPU::READ_SGPR) {
     // One instruction: the dispatch packet wrote this scalar before the shader
     // started, so reading it is a plain register move, not a memory access.
-    static const MCRegister kUserSGPR[32] = {
+    // s0-s63: the field is six bits wide, and the vendor's kernel reads s40-s43 before
+    // writing them, so stopping at s31 put the values it uses out of reach (journal 842).
+    static const MCRegister kUserSGPR[64] = {
         LGGPU::S0,  LGGPU::S1,  LGGPU::S2,  LGGPU::S3,  LGGPU::S4,  LGGPU::S5,
         LGGPU::S6,  LGGPU::S7,  LGGPU::S8,  LGGPU::S9,  LGGPU::S10, LGGPU::S11,
         LGGPU::S12, LGGPU::S13, LGGPU::S14, LGGPU::S15, LGGPU::S16, LGGPU::S17,
         LGGPU::S18, LGGPU::S19, LGGPU::S20, LGGPU::S21, LGGPU::S22, LGGPU::S23,
         LGGPU::S24, LGGPU::S25, LGGPU::S26, LGGPU::S27, LGGPU::S28, LGGPU::S29,
-        LGGPU::S30, LGGPU::S31};
+        LGGPU::S30, LGGPU::S31, LGGPU::S32, LGGPU::S33, LGGPU::S34, LGGPU::S35,
+        LGGPU::S36, LGGPU::S37, LGGPU::S38, LGGPU::S39, LGGPU::S40, LGGPU::S41,
+        LGGPU::S42, LGGPU::S43, LGGPU::S44, LGGPU::S45, LGGPU::S46, LGGPU::S47,
+        LGGPU::S48, LGGPU::S49, LGGPU::S50, LGGPU::S51, LGGPU::S52, LGGPU::S53,
+        LGGPU::S54, LGGPU::S55, LGGPU::S56, LGGPU::S57, LGGPU::S58, LGGPU::S59,
+        LGGPU::S60, LGGPU::S61, LGGPU::S62, LGGPU::S63};
     unsigned Idx = MI->getOperand(1).getImm();
-    assert(Idx < 32 && "index range checked during selection");
+    assert(Idx < 64 && "index range checked during selection");
     EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::V_MOV_B32)
         .addReg(MI->getOperand(0).getReg()).addReg(LGGPU::P0)
         .addReg(kUserSGPR[Idx]).addImm(0).addImm(0));
