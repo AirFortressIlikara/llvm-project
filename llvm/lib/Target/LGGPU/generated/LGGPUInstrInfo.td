@@ -392,132 +392,158 @@ def ATOMIC_V_BUFF_XOR_B64 : LGGPUInst<"atomic_v_buff_xor_b64"> {
 def ATOMIC_V_FLAT_ADD_I32 : LGGPUInst<"atomic_v_flat_add_i32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_ADD_I64 : LGGPUInst<"atomic_v_flat_add_i64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_AND_B32 : LGGPUInst<"atomic_v_flat_and_b32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_AND_B64 : LGGPUInst<"atomic_v_flat_and_b64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_CMPSWAP_B32 : LGGPUInst<"atomic_v_flat_cmpswap_b32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_CMPSWAP_B64 : LGGPUInst<"atomic_v_flat_cmpswap_b64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR128Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR128Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_DEC_U32 : LGGPUInst<"atomic_v_flat_dec_u32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_DEC_U64 : LGGPUInst<"atomic_v_flat_dec_u64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_INC_U32 : LGGPUInst<"atomic_v_flat_inc_u32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_INC_U64 : LGGPUInst<"atomic_v_flat_inc_u64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_MAX_I32 : LGGPUInst<"atomic_v_flat_max_i32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_MAX_I64 : LGGPUInst<"atomic_v_flat_max_i64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_MAX_U32 : LGGPUInst<"atomic_v_flat_max_u32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_MAX_U64 : LGGPUInst<"atomic_v_flat_max_u64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_MIN_I32 : LGGPUInst<"atomic_v_flat_min_i32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_MIN_I64 : LGGPUInst<"atomic_v_flat_min_i64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_MIN_U32 : LGGPUInst<"atomic_v_flat_min_u32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_MIN_U64 : LGGPUInst<"atomic_v_flat_min_u64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_OR_B32 : LGGPUInst<"atomic_v_flat_or_b32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_OR_B64 : LGGPUInst<"atomic_v_flat_or_b64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_SUB_I32 : LGGPUInst<"atomic_v_flat_sub_i32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_SUB_I64 : LGGPUInst<"atomic_v_flat_sub_i64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_SWAP_B32 : LGGPUInst<"atomic_v_flat_swap_b32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_SWAP_B64 : LGGPUInst<"atomic_v_flat_swap_b64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_FLAT_XOR_B32 : LGGPUInst<"atomic_v_flat_xor_b32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPROp:$va8);
+  let Constraints = "$vd8 = $va8";
 }
 def ATOMIC_V_FLAT_XOR_B64 : LGGPUInst<"atomic_v_flat_xor_b64"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs VGPR64Op:$vd8x2);
-  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8, i32imm:$bl11, i32imm:$bl21);
+  let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, VGPR64Op:$va8);
+  let Constraints = "$vd8x2 = $va8";
 }
 def ATOMIC_V_TEX_ADD_I32 : LGGPUInst<"atomic_v_tex_add_i32"> {
   let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
@@ -589,7 +615,7 @@ def B : LGGPUInst<"b"> {
   let isTerminator = 1;
   let isBarrier = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins brtarget:$x0_32);
+  let InOperandList = (ins brtarget:$io32);
 }
 def BARRIER : LGGPUInst<"barrier"> {
   let isConvergent = 1;
@@ -599,7 +625,7 @@ def CB : LGGPUInst<"cb"> {
   let isBranch = 1;
   let isTerminator = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins SGPRPredOp:$gj8, brtarget:$x0_32);
+  let InOperandList = (ins SGPRPredOp:$gj8, brtarget:$io32);
 }
 def CHECK : LGGPUInst<"check"> {
   let hasSideEffects = 1;
@@ -617,7 +643,7 @@ def CZB : LGGPUInst<"czb"> {
   let isBranch = 1;
   let isTerminator = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins SGPRPredOp:$gj8, brtarget:$x0_32);
+  let InOperandList = (ins SGPRPredOp:$gj8, brtarget:$io32);
 }
 def EXIT : LGGPUInst<"exit"> {
   let isTerminator = 1;
@@ -745,75 +771,75 @@ def GETRESINFO : LGGPUInst<"getresinfo"> {
 }
 def JIRL : LGGPUInst<"jirl"> {
   let OutOperandList = (outs SGPR64Op:$rd8);
-  let InOperandList = (ins SGPR64Op:$rj8, i32imm:$x0_32);
+  let InOperandList = (ins SGPR64Op:$rj8, i32imm:$io32);
 }
 def JPOP : LGGPUInst<"jpop"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins PREDOp:$pj2, SGPRPredOp:$ra8, SGPRPredOp:$x1_8, i32imm:$x2_23);
+  let InOperandList = (ins PREDOp:$pj2, SGPRPredOp:$ra8, SGPRPredOp:$x1_8, i32imm:$x2_23, i32imm:$x0_1);
 }
 def JPUSH : LGGPUInst<"jpush"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins PREDOp:$pj2, SGPRPredOp:$ra8, SGPRPredOp:$x1_8, i32imm:$x2_23);
+  let InOperandList = (ins PREDOp:$pj2, SGPRPredOp:$ra8, SGPRPredOp:$x1_8, i32imm:$x2_23, i32imm:$x0_1);
 }
 def LOAD_S_BUFF_W1 : LGGPUInst<"load_s_buff_w1"> {
   let isConvergent = 1;
   let mayLoad = 1;
   let OutOperandList = (outs SGPROp:$rd8);
-  let InOperandList = (ins SGPR128Op:$rj8x4, AnyRegOp:$gk8, i32imm:$uo20);
+  let InOperandList = (ins SGPR128Op:$rj8, AnyRegOp:$gk8, i32imm:$uo20, i32imm:$x0_1);
 }
 def LOAD_S_BUFF_W16 : LGGPUInst<"load_s_buff_w16"> {
   let isConvergent = 1;
   let mayLoad = 1;
-  let OutOperandList = (outs SGPR512Op:$rd8x16);
-  let InOperandList = (ins SGPR128Op:$rj8x4, AnyRegOp:$gk8, i32imm:$uo20);
+  let OutOperandList = (outs SGPR512Op:$rd8);
+  let InOperandList = (ins SGPR128Op:$rj8, AnyRegOp:$gk8, i32imm:$uo20, i32imm:$x0_1);
 }
 def LOAD_S_BUFF_W2 : LGGPUInst<"load_s_buff_w2"> {
   let isConvergent = 1;
   let mayLoad = 1;
-  let OutOperandList = (outs SGPR64Op:$rd8x2);
-  let InOperandList = (ins SGPR128Op:$rj8x4, AnyRegOp:$gk8, i32imm:$uo20);
+  let OutOperandList = (outs SGPR64Op:$rd8);
+  let InOperandList = (ins SGPR128Op:$rj8, AnyRegOp:$gk8, i32imm:$uo20, i32imm:$x0_1);
 }
 def LOAD_S_BUFF_W4 : LGGPUInst<"load_s_buff_w4"> {
   let isConvergent = 1;
   let mayLoad = 1;
-  let OutOperandList = (outs SGPR128Op:$rd8x4);
-  let InOperandList = (ins SGPR128Op:$rj8x4, AnyRegOp:$gk8, i32imm:$uo20);
+  let OutOperandList = (outs SGPR128Op:$rd8);
+  let InOperandList = (ins SGPR128Op:$rj8, AnyRegOp:$gk8, i32imm:$uo20, i32imm:$x0_1);
 }
 def LOAD_S_BUFF_W8 : LGGPUInst<"load_s_buff_w8"> {
   let isConvergent = 1;
   let mayLoad = 1;
-  let OutOperandList = (outs SGPR256Op:$rd8x8);
-  let InOperandList = (ins SGPR128Op:$rj8x4, AnyRegOp:$gk8, i32imm:$uo20);
+  let OutOperandList = (outs SGPR256Op:$rd8);
+  let InOperandList = (ins SGPR128Op:$rj8, AnyRegOp:$gk8, i32imm:$uo20, i32imm:$x0_1);
 }
 def LOAD_S_FLAT_W1 : LGGPUInst<"load_s_flat_w1"> {
   let isConvergent = 1;
   let mayLoad = 1;
   let OutOperandList = (outs SGPROp:$rd8);
-  let InOperandList = (ins SGPR64Op:$rj8x2, AnyRegOp:$gk8, i32imm:$uo20);
+  let InOperandList = (ins SGPR64Op:$rj8, AnyRegOp:$gk8, i32imm:$uo20, i32imm:$x0_1);
 }
 def LOAD_S_FLAT_W16 : LGGPUInst<"load_s_flat_w16"> {
   let isConvergent = 1;
   let mayLoad = 1;
-  let OutOperandList = (outs SGPR512Op:$rd8x16);
-  let InOperandList = (ins SGPR64Op:$rj8x2, AnyRegOp:$gk8, i32imm:$uo20);
+  let OutOperandList = (outs SGPR512Op:$rd8);
+  let InOperandList = (ins SGPR64Op:$rj8, AnyRegOp:$gk8, i32imm:$uo20, i32imm:$x0_1);
 }
 def LOAD_S_FLAT_W2 : LGGPUInst<"load_s_flat_w2"> {
   let isConvergent = 1;
   let mayLoad = 1;
-  let OutOperandList = (outs SGPR64Op:$rd8x2);
-  let InOperandList = (ins SGPR64Op:$rj8x2, AnyRegOp:$gk8, i32imm:$uo20);
+  let OutOperandList = (outs SGPR64Op:$rd8);
+  let InOperandList = (ins SGPR64Op:$rj8, AnyRegOp:$gk8, i32imm:$uo20, i32imm:$x0_1);
 }
 def LOAD_S_FLAT_W4 : LGGPUInst<"load_s_flat_w4"> {
   let isConvergent = 1;
   let mayLoad = 1;
-  let OutOperandList = (outs SGPR128Op:$rd8x4);
-  let InOperandList = (ins SGPR64Op:$rj8x2, AnyRegOp:$gk8, i32imm:$uo20);
+  let OutOperandList = (outs SGPR128Op:$rd8);
+  let InOperandList = (ins SGPR64Op:$rj8, AnyRegOp:$gk8, i32imm:$uo20, i32imm:$x0_1);
 }
 def LOAD_S_FLAT_W8 : LGGPUInst<"load_s_flat_w8"> {
   let isConvergent = 1;
   let mayLoad = 1;
-  let OutOperandList = (outs SGPR256Op:$rd8x8);
-  let InOperandList = (ins SGPR64Op:$rj8x2, AnyRegOp:$gk8, i32imm:$uo20);
+  let OutOperandList = (outs SGPR256Op:$rd8);
+  let InOperandList = (ins SGPR64Op:$rj8, AnyRegOp:$gk8, i32imm:$uo20, i32imm:$x0_1);
 }
 def LOAD_SM_B32 : LGGPUInst<"load_sm_b32"> {
   let isConvergent = 1;
@@ -858,10 +884,6 @@ def LOAD_SM_MATRIX_X2 : LGGPUInst<"load_sm_matrix_x2"> {
 }
 def LOAD_SM_MATRIX_X4 : LGGPUInst<"load_sm_matrix_x4"> {
   let mayLoad = 1;
-  // TEMPORARY hand edit, pending regeneration: gen_td.py refuses to write while the 242
-  // pre-existing cross-check problems stand, and this line is what makes the form reachable at
-  // all.  The rule that belongs in the generator is `mnem == "load_sm_matrix_x4" and
-  // rule["field"] == "VD8x4" -> VGPR128Op`, and it is already there (journal 909.4).
   let OutOperandList = (outs VGPR128Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8);
 }
@@ -1072,7 +1094,7 @@ def PREFIX_TP8 : LGGPUInst<"prefix_tp8"> {
 }
 def RFE : LGGPUInst<"rfe"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins SGPRPredOp:$gj8, i32imm:$x0_32);
+  let InOperandList = (ins SGPRPredOp:$gj8, i32imm:$io32);
 }
 def S_ABS_I32 : LGGPUInst<"s_abs_i32"> {
   let Defs = [SCC];
@@ -1218,7 +1240,6 @@ def S_BITSET1_B32 : LGGPUInst<"s_bitset1_b32"> {
   let InOperandList = (ins AnyRegOp:$gj8, SGPRPredOp:$base);
   let Constraints = "$rd8 = $base";
 }
-def S_CLAUSE : LGGPUInst<"s_clause">;
 def S_CLB_B32 : LGGPUInst<"s_clb_b32"> {
   let Defs = [SCC];
   let OutOperandList = (outs SGPRPredOp:$rd8);
@@ -1784,63 +1805,62 @@ def SAMP_O : LGGPUInst<"samp_o"> {
   let OutOperandList = (outs VGPROp:$vd8x4);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8x8, SGPRPredOp:$rk8x8, SGPROp:$ra8x4, i32imm:$un1, i32imm:$na1, i32imm:$rsz1, i32imm:$dmask4, i32imm:$bl11, i32imm:$bl21);
 }
-def SETREG : LGGPUInst<"setreg">;
 def SIOEXPORT : LGGPUInst<"sioexport">;
 def SIORDROT : LGGPUInst<"siordrot"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8, i32imm:$x0_12, i32imm:$ia16);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8, i32imm:$channum12, i32imm:$ia16);
 }
 def SIORDROT_C4 : LGGPUInst<"siordrot_c4"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8, i32imm:$x0_12, i32imm:$ia16);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8, i32imm:$channum12, i32imm:$ia16);
 }
 def SIORDROT_ID : LGGPUInst<"siordrot_id"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$va8, VGPROp:$vk8, i32imm:$x0_12, i32imm:$x2_16);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$va8, VGPROp:$vk8, i32imm:$channum12, i32imm:$ia16);
 }
 def SIORDROT_ID_C4 : LGGPUInst<"siordrot_id_c4"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$va8, VGPROp:$vk8, i32imm:$x0_12, i32imm:$x2_16);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$va8, VGPROp:$vk8, i32imm:$channum12, i32imm:$ia16);
 }
 def SIORDROT_IMM : LGGPUInst<"siordrot_imm"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, i32imm:$x0_12, i32imm:$ik16, i32imm:$x2_12);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, i32imm:$channum12, i32imm:$ik16, i32imm:$chan12);
 }
 def SIORDROT_IMM_C4 : LGGPUInst<"siordrot_imm_c4"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, i32imm:$x0_12, i32imm:$ik16, i32imm:$x2_12);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, i32imm:$channum12, i32imm:$ik16, i32imm:$chan12);
 }
 def SIOREAD : LGGPUInst<"sioread"> {
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, i32imm:$x0_12, i32imm:$ik16);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, i32imm:$channum12, i32imm:$ik16);
 }
 def SIOREAD_IMM : LGGPUInst<"sioread_imm"> {
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, i32imm:$x0_12, i32imm:$ij16, i32imm:$x2_12);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, i32imm:$channum12, i32imm:$ij16, i32imm:$chan12);
 }
 def SIOWRITE : LGGPUInst<"siowrite"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8, i32imm:$x0_12, i32imm:$ia16);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8, i32imm:$channum12, i32imm:$ia16);
 }
 def SIOWRITE_IMM : LGGPUInst<"siowrite_imm"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, i32imm:$x0_12, i32imm:$ik16, i32imm:$x2_12);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, i32imm:$channum12, i32imm:$ik16, i32imm:$chan12);
 }
 def SIOWRROT : LGGPUInst<"siowrrot"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8, i32imm:$x0_12, i32imm:$ia16);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8, i32imm:$channum12, i32imm:$ia16);
 }
 def SIOWRROT_C4 : LGGPUInst<"siowrrot_c4"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8, i32imm:$x0_12, i32imm:$ia16);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8, i32imm:$channum12, i32imm:$ia16);
 }
 def SIOWRROT_ID : LGGPUInst<"siowrrot_id"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$va8, VGPROp:$vk8, i32imm:$x0_12, i32imm:$x2_16);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$va8, VGPROp:$vk8, i32imm:$channum12, i32imm:$ia16);
 }
 def SIOWRROT_ID_C4 : LGGPUInst<"siowrrot_id_c4"> {
   let OutOperandList = (outs );
-  let InOperandList = (ins i32imm:$x1_1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$va8, VGPROp:$vk8, i32imm:$x0_12, i32imm:$x2_16);
+  let InOperandList = (ins i32imm:$sioid1, PREDOp:$pj2, VGPROp:$vj8, VGPROp:$va8, VGPROp:$vk8, i32imm:$channum12, i32imm:$ia16);
 }
 def SIOWRROT_IMM : LGGPUInst<"siowrrot_imm">;
 def SIOWRROT_IMM_C4 : LGGPUInst<"siowrrot_imm_c4"> {
@@ -2015,7 +2035,7 @@ def STORE_V_TEX_PCK : LGGPUInst<"store_v_tex_pck"> {
 }
 def TRAP : LGGPUInst<"trap"> {
   let OutOperandList = (outs SGPRPredOp:$rd8);
-  let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$x0_32);
+  let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$io32);
 }
 def V_ABS_F32 : LGGPUInst<"v_abs_f32"> {
   let OutOperandList = (outs VGPROp:$vd8);
@@ -2066,8 +2086,8 @@ def V_ADD_IMM_U32 : LGGPUInst<"v_add_imm_u32"> {
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_ADD_U32 : LGGPUInst<"v_add_u32"> {
-  let OutOperandList = (outs VGPROp:$vd8, VCCBaseOp:$rd8);
-  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
+  let OutOperandList = (outs VGPROp:$vd8);
+  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, VCCBaseOp:$rd8, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ADDC_U32 : LGGPUInst<"v_addc_u32"> {
   let OutOperandList = (outs VGPROp:$vd8);
@@ -2837,19 +2857,19 @@ def V_CUBET_F32 : LGGPUInst<"v_cubet_f32"> {
 }
 def V_DP4A_I8_I8_I32 : LGGPUInst<"v_dp4a_i8_i8_i32"> {
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
+  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_DP4A_I8_U8_I32 : LGGPUInst<"v_dp4a_i8_u8_i32"> {
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
+  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_DP4A_U8_I8_I32 : LGGPUInst<"v_dp4a_u8_i8_i32"> {
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
+  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_DP4A_U8_U8_I32 : LGGPUInst<"v_dp4a_u8_u8_i32"> {
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
+  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_EMIT2 : LGGPUInst<"v_emit2"> {
   let OutOperandList = (outs );
@@ -3479,8 +3499,8 @@ def V_SUB_IMM_U32 : LGGPUInst<"v_sub_imm_u32"> {
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_SUB_U32 : LGGPUInst<"v_sub_u32"> {
-  let OutOperandList = (outs VGPROp:$vd8, VCCBaseOp:$rd8);
-  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
+  let OutOperandList = (outs VGPROp:$vd8);
+  let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, VCCBaseOp:$rd8, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SUBB_U32 : LGGPUInst<"v_subb_u32"> {
   let OutOperandList = (outs VGPROp:$vd8);
@@ -3510,7 +3530,7 @@ def V_THREADID_U32 : LGGPUInst<"v_threadid_u32"> {
   let isConvergent = 1;
   let hasSideEffects = 1;
   let OutOperandList = (outs VGPROp:$vd8);
-  let InOperandList = (ins PREDOp:$pj2);
+  let InOperandList = (ins PREDOp:$pj2, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_TRUNC_F32 : LGGPUInst<"v_trunc_f32"> {
   let OutOperandList = (outs VGPROp:$vd8);
