@@ -2300,6 +2300,12 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
         // The shared path preserves the address word, predicate and chain.
         LoadOpcode = LGGPU::LOAD_SM_MATRIX_X2;
         break;
+      case Intrinsic::lggpu_load_sm_matrix_x4:
+        // Four consecutive planes into one 128-bit tuple.  The destination class is what makes it
+        // selectable at all -- a single VGPR cannot hold v4i32 -- so this case only became
+        // expressible once LOAD_SM_MATRIX_X4 declared VGPR128 (journal 909.4).
+        LoadOpcode = LGGPU::LOAD_SM_MATRIX_X4;
+        break;
       case Intrinsic::lggpu_load_sm_matrix_x1:
         // Native address word, not an LLVM pointer. Keep the incoming memory
         // chain and predicate; the completion pass waits before consumers.
