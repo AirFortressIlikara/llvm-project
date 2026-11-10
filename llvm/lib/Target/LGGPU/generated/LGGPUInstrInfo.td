@@ -858,7 +858,11 @@ def LOAD_SM_MATRIX_X2 : LGGPUInst<"load_sm_matrix_x2"> {
 }
 def LOAD_SM_MATRIX_X4 : LGGPUInst<"load_sm_matrix_x4"> {
   let mayLoad = 1;
-  let OutOperandList = (outs VGPROp:$vd8);
+  // TEMPORARY hand edit, pending regeneration: gen_td.py refuses to write while the 242
+  // pre-existing cross-check problems stand, and this line is what makes the form reachable at
+  // all.  The rule that belongs in the generator is `mnem == "load_sm_matrix_x4" and
+  // rule["field"] == "VD8x4" -> VGPR128Op`, and it is already there (journal 909.4).
+  let OutOperandList = (outs VGPR128Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8);
 }
 def LOAD_SM_SWIZZLE_B64 : LGGPUInst<"load_sm_swizzle_b64"> {
