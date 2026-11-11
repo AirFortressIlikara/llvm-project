@@ -35,6 +35,11 @@ public:
 
   void ParseSubtargetFeatures(StringRef CPU, StringRef TuneCPU, StringRef FS);
 
+  // The base class returns false and this target never overrode it, so the machine scheduler's
+  // runOnMachineFunction returned immediately and the scheduling model was never consulted.  With this the pass
+  // runs; whether the model then changes the schedule is a separate question (see LGGPUSchedule.td).
+  bool enableMachineScheduler() const override { return true; }
+
   const LGGPUInstrInfo *getInstrInfo() const override { return &InstrInfo; }
   const LGGPURegisterInfo *getRegisterInfo() const override {
     return &RegInfo;
