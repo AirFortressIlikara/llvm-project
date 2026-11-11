@@ -21,8 +21,25 @@ def FeatureLG200 : SubtargetFeature<"lg200", "HasLG200", "true",
 def FeatureLG210 : SubtargetFeature<"lg210", "HasLG210", "true",
                                     "LG210 ISA version 210">;
 
-def : ProcessorModel<"lg200", NoSchedModel, [FeatureLG200]>;
-def : ProcessorModel<"lg210", NoSchedModel, [FeatureLG210]>;
+// The scheduling model is the measured one (see the include below).  It was NoSchedModel until the per-
+// instruction costs were measured, which meant every instruction looked like one cycle to the machine
+// scheduler and there was no reason to interleave a dependent chain.
+//
+// The machine model is declared here rather than in LGGPUSchedule.td because ProcessorModel names it, and
+// TableGen needs the definition first; that file holds the per-instruction resources, which have to follow the
+// instruction definitions instead.
+def LGGPUSchedModel : SchedMachineModel {
+  // One instruction issues per cycle.  Four waves share a SIMD, and this model is written from the point of
+  // view of one wave, which is what every measurement used (one work-group).
+  let IssueWidth = 1;
+  // In-order: the measured behaviour is a stall on a dependent read, not reordering around it.
+  let MicroOpBufferSize = 0;
+  // Partial by design: only the 248 instructions with a measured latency are described.
+  let CompleteModel = 0;
+}
+
+def : ProcessorModel<"lg200", LGGPUSchedModel, [FeatureLG200]>;
+def : ProcessorModel<"lg210", LGGPUSchedModel, [FeatureLG210]>;
 
 // ---- registers + instructions (generated) ---------------------------------
 include "generated/LGGPURegisterInfo.td"
@@ -37,3 +54,8 @@ include "LGGPUCallingConv.td"
 
 // ---- compiler-only pseudos and return DAG node ----------------------------
 include "LGGPUInstructions.td"
+
+// ---- scheduling model -----------------------------------------------------
+// Generated from work/bench/isa.tsv by work/ort-ep/gen_schedmodel.py, so the numbers in it are the measured
+// ones rather than estimates.  It has to come after the instruction defs because its InstRW records name them.
+include "LGGPUSchedule.td"
