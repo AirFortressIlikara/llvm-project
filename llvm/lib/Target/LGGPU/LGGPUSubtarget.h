@@ -40,6 +40,24 @@ public:
   // runs; whether the model then changes the schedule is a separate question (see LGGPUSchedule.td).
   bool enableMachineScheduler() const override { return true; }
 
+  // The selection scheduler asks for instruction itineraries and assigns every node latency 1 when there are none
+  // (ScheduleDAGSDNodes.cpp: "if (!InstrItins || InstrItins->isEmpty()) ... SU->Latency = 1").  This target had none,
+  // because it describes its instructions with a SchedModel and InstrItinData is a separate, itinerary-keyed table --
+  // which is why changing a measured latency never changed the emitted order.
+  //
+  // Rather than writing the numbers a second time, the itinerary is derived from the SchedModel at first use: one stage
+  // per scheduling class, whose cycle count is that class's latency as the model computes it.  The measured value
+  // therefore still has exactly one source (the generated model, which the generator fills from isa.tsv), and this only
+  // presents it through the interface that this consumer reads.
+  const InstrItineraryData *getInstrItineraryData() const override;
+
+  // The itinerary above is only consulted by a scheduler that computes latencies at all.  Returning true here (the base
+  // class default) makes SelectionDAGISel use the source-list scheduler, which exists to hand ordering to the machine
+  // scheduler and forces unit latencies; the machine scheduler then receives an order that instruction selection never
+  // tried to optimise.  False selects a real list scheduler, and with the itinerary in place that scheduler now sees the
+  // measured latencies instead of a constant.
+  bool enableMachineSchedDefaultSched() const override { return false; }
+
   const LGGPUInstrInfo *getInstrInfo() const override { return &InstrInfo; }
   const LGGPURegisterInfo *getRegisterInfo() const override {
     return &RegInfo;
@@ -58,6 +76,13 @@ public:
   bool hasLG210() const { return HasLG210; }
 
   const LGGPUTargetMachine &getTargetMachine() const { return TM; }
+
+private:
+  // Storage for the itinerary view of the scheduling model, built on first use.  Mutable because the accessor is const
+  // and the pipeline asks for it once per function.
+  mutable InstrItineraryData ItinData;
+  mutable SmallVector<InstrStage, 32> ItinStages;
+  mutable SmallVector<InstrItinerary, 32> ItinTable;
 };
 
 } // namespace llvm
