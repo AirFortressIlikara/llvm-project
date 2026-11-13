@@ -113,15 +113,14 @@ bool LGGPUScheduleDAGMILive::shouldRevert(unsigned Before, unsigned After) const
 }
 
 unsigned LGGPUScheduleDAGMILive::measurePeak() {
-  const unsigned PSet = vgprPressureSet(TRI);
-  if (PSet == ~0u)
-    return 0;
-  IntervalPressure Pressure;
-  RegPressureTracker Tracker(Pressure);
-  Tracker.init(&MF, RegClassInfo, LIS, BB, RegionEnd, ShouldTrackLaneMasks,
-               /*TrackUntiedDefs=*/false);
-  Tracker.closeRegion();
-  return PSet < Pressure.MaxSetPressure.size() ? Pressure.MaxSetPressure[PSet] : 0;
+  // Not implemented yet, and deliberately not guessed at.  The three numbers this target can read today are all wrong for
+  // the decision: getRegPressure() reports the region's *entry* pressure (25 for the 112-block kernel), a bare forward walk
+  // of RegPressureTracker asserts because it needs the live-through initialization AMDGPU's computeBlockPressure does, and
+  // the scheduled peak (209, from BotPressure) under-estimates what the allocator then needs (256 VGPR, 25 spill
+  // instructions) by 47 registers.  AMDGPU's stage does not use any of those: it calls DAG.getRealRegPressure()
+  // (GCNSchedStrategy.cpp:1483), which is per-block accounting of what allocation will actually take.  Until that exists
+  // here, the check returns "no measurement", which the caller turns into "no decision".
+  return 0;
 }
 
 void LGGPUScheduleDAGMILive::revertTo(MachineInstr *) {
@@ -139,9 +138,17 @@ void LGGPUScheduleDAGMILive::revertTo(MachineInstr *) {
 }
 
 void LGGPUScheduleDAGMILive::schedule() {
-  if (::getenv("LGGPU_SCHED_STAGE_TRACE"))
+  if (::getenv("LGGPU_SCHED_STAGE_TRACE")) {
     errs() << "LGGPU stage: entered schedule(), tracking=" << isTrackingPressure()
-           << " region=" << std::distance(begin(), end()) << "\n";
+           << " region=" << std::distance(begin(), end()) << " pset="
+           << vgprPressureSet(TRI) << "\n";
+    const auto &MaxP = getRegPressure().MaxSetPressure;
+    errs() << "  region MaxSetPressure:";
+    for (unsigned I = 0; I < MaxP.size(); ++I)
+      if (MaxP[I])
+        errs() << " [" << I << ":" << TRI->getRegPressureSetName(I) << "=" << MaxP[I] << "]";
+    errs() << "\n";
+  }
   if (!isTrackingPressure()) {
     ScheduleDAGMILive::schedule();
     return;
