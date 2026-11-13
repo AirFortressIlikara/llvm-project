@@ -3989,6 +3989,34 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
   case Builtin::BI__builtin_lggpu_mma_8816_u8_u8_zero:
     return EmitLGGPUMma(*this, E,
                         static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_8816_u8_u8_zero));
+  case Builtin::BI__builtin_lggpu_mma_8816_i8_i8_zero_to: {
+    // Store-through-pointer form: one word in for A, one for B, two words out.  The intrinsic's quads are
+    // wider than the hardware fragments (see the Builtins.td comment), so element 0 carries the operand
+    // word and elements 0..1 of the result are the two established accumulator words.
+    Function *F = CGM.getIntrinsic(
+        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_8816_i8_i8_zero));
+    llvm::FixedVectorType *Quad = llvm::FixedVectorType::get(Int32Ty, 4);
+    // Broadcast, not element 0 with undef elsewhere: the backend has no constant-pool form for a partly
+    // undefined vector ("Cannot select: ConstantPool<<3 x i32> <i32 0, i32 0, i32 undef>>") and the
+    // hardware reads only the first word of each quad anyway.
+    llvm::Value *ABroadcast = EmitScalarExpr(E->getArg(1));
+    llvm::Value *BBroadcast = EmitScalarExpr(E->getArg(2));
+    llvm::Value *A = llvm::UndefValue::get(Quad);
+    llvm::Value *B = llvm::UndefValue::get(Quad);
+    for (unsigned I = 0; I < 4; ++I) {
+      A = Builder.CreateInsertElement(A, ABroadcast, uint64_t{I});
+      B = Builder.CreateInsertElement(B, BBroadcast, uint64_t{I});
+    }
+    llvm::Value *R = Builder.CreateCall(F, {A, B});
+    llvm::Value *Out = EmitScalarExpr(E->getArg(0));
+    for (unsigned I = 0; I < 2; ++I) {
+      llvm::Value *Word = Builder.CreateExtractElement(R, I);
+      llvm::Value *Slot = Builder.CreateConstGEP1_32(Int32Ty, Out, I);
+      Address SlotAddr(Slot, Int32Ty, CharUnits::fromQuantity(4));
+      Builder.CreateStore(Word, SlotAddr);
+    }
+    return RValue::get(nullptr);
+  }
   case Builtin::BI__builtin_lggpu_mma_323216_i8_i8_acc:
     return EmitLGGPUMma(*this, E,
                         static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_i8_i8_acc));

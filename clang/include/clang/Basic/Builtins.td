@@ -1324,6 +1324,18 @@ def LGGPUMma8816I8I8Zero : Builtin {
   let Prototype = "void(...)";
 }
 
+// A and B are ONE word per lane (v4i8, four bytes) and the destination is TWO words (v2i32), per the
+// measured lane fragments in the ISA table's v_mma_8816_i8_i8_i32 row.  The LLVM intrinsic still takes
+// and returns four-word quads -- a conservative ABI, not the hardware width -- and Builtins.td has no
+// vector types, so this form hands the caller a two-word buffer and one word per operand:
+//
+//   int c[2];  __builtin_lggpu_mma_8816_i8_i8_zero_to(c, a_word, b_word);
+def LGGPUMma8816I8I8ZeroTo : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_8816_i8_i8_zero_to"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "void(int*, int, int)";
+}
+
 def LGGPUMma8816I8U8Zero : Builtin {
   let Spellings = ["__builtin_lggpu_mma_8816_i8_u8_zero"];
   let Attributes = [NoThrow, Const, CustomTypeChecking];
