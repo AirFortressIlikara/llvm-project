@@ -57,6 +57,32 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
       markSuperRegs(Reserved, Reg);
     }
   }
+  // A window-form MMA defines V64..V95 (or the window at V96/V128/V160) implicitly, and the tensor unit reads and writes those
+  // registers by virtue of the instruction rather than through operands the allocator can see.  If an ordinary value lands there
+  // its live range crosses a definition the selector inserted, and the machine verifier reports a COPY of a killed window
+  // register -- which is what an 8-block int4 kernel hit.  Reserving the whole window whenever the function uses a window MMA
+  // keeps ordinary values out; thirty-two registers is the price, and a kernel that uses the window could not use them anyway.
+  // The check goes through the instruction name because the opcode enums live in the generated instruction info, which this file
+  // does not include.
+  bool UsesWindow = false;
+  const MCInstrInfo &MCII = *MF.getSubtarget().getInstrInfo();
+  for (const MachineBasicBlock &MBB : MF) {
+    for (const MachineInstr &MI : MBB) {
+      StringRef Name = MCII.getName(MI.getOpcode());
+      if (Name.contains("mma_323216") && Name.contains("acc_win")) {
+        UsesWindow = true;
+        break;
+      }
+    }
+    if (UsesWindow)
+      break;
+  }
+  if (UsesWindow) {
+    for (unsigned Reg = LGGPU::V64; Reg <= LGGPU::V95; ++Reg) {
+      Reserved.set(Reg);
+      markSuperRegs(Reserved, Reg);
+    }
+  }
   return Reserved;
 }
 
