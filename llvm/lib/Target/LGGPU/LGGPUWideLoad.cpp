@@ -241,6 +241,10 @@ public:
         auto *LI = dyn_cast<LoadInst>(&I);
         if (!LI || !LI->isSimple() || !LI->getType()->isIntegerTy(32) ||
             LI->getType()->isVectorTy()) {
+          // Any memory operation breaks the run.  An AA-based version of this was written and measured on 2026-11-13:
+          // it changes nothing on the two shapes it was meant for (`w4a`, a store to another buffer between the loads,
+          // and `w4r`, a read between them), because a kernel-argument buffer carries no noalias fact for AA to use.  It
+          // was reverted rather than kept as an untested improvement.
           if (MemoryOp)
             Loads.clear();
           continue;
