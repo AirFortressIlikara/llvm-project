@@ -68,3 +68,106 @@ bool LGGPUSchedStrategy::tryCandidate(SchedCandidate &Cand,
 
   return GenericScheduler::tryCandidate(Cand, TryCand, Zone);
 }
+
+//===----------------------------------------------------------------------===//
+// The check: schedule, measure, and keep the schedule only if it did not cost anything.
+//
+// AMDGPU's version is GCNScheduleDAGMILive::schedule -> GCNSchedStage::apply, with the decision at
+// GCNSchedStrategy.cpp:1667 and the revert at :1778.  What is left out here is what is specific to that target -- the
+// SGPR/AGPR partition, dynamic VGPR blocks, and the pipeline of reschedule stages.  The three steps are the same, because
+// the failure they prevent is the same one: a schedule that shortens the critical path by using registers the wave does
+// not have.
+//===----------------------------------------------------------------------===//
+
+/// Peak pressure this target's wave register file sees in a region.
+unsigned LGGPUScheduleDAGMILive::peakVGPR(const IntervalPressure &Pressure) const {
+  const unsigned PSet = vgprPressureSet(TRI);
+  if (PSet == ~0u || PSet >= Pressure.MaxSetPressure.size())
+    return 0;
+  return Pressure.MaxSetPressure[PSet];
+}
+
+bool LGGPUScheduleDAGMILive::shouldRevert(unsigned Before, unsigned After) const {
+  // No measurement, no decision: leave the schedule alone rather than guess.
+  if (Before == 0 || After == 0)
+    return false;
+  // A schedule that does not raise the region's peak costs nothing, whatever order it chose.
+  if (After <= Before)
+    return false;
+
+  const unsigned NumVGPRs = LGGPU::VGPRRegClass.getNumRegs();
+  // The allocator needs registers of its own to address the spills it creates.  The line sits a fixed margin below the
+  // register class, and the margin is the one that separates the shipping kernel (215 VGPR, no spilling) from the same
+  // kernel scheduled without a check (256 VGPR, twenty-five spill instructions).
+  const unsigned Line = NumVGPRs > 16 ? NumVGPRs - 16 : NumVGPRs;
+  if (After > Line)
+    return true;
+
+  // Otherwise the only thing a raised peak can still cost is a resident wave.  Allocation granularity is 4 registers;
+  // below that the count does not change how many waves fit.
+  auto Waves = [NumVGPRs](unsigned Used) {
+    const unsigned Granule = (Used + 3) & ~3u;
+    return Granule ? NumVGPRs / Granule : NumVGPRs;
+  };
+  return Waves(After) < Waves(Before);
+}
+
+unsigned LGGPUScheduleDAGMILive::measurePeak() {
+  const unsigned PSet = vgprPressureSet(TRI);
+  if (PSet == ~0u)
+    return 0;
+  IntervalPressure Pressure;
+  RegPressureTracker Tracker(Pressure);
+  Tracker.init(&MF, RegClassInfo, LIS, BB, RegionEnd, ShouldTrackLaneMasks,
+               /*TrackUntiedDefs=*/false);
+  Tracker.closeRegion();
+  return PSet < Pressure.MaxSetPressure.size() ? Pressure.MaxSetPressure[PSet] : 0;
+}
+
+void LGGPUScheduleDAGMILive::revertTo(MachineInstr *) {
+  // Put the region back in the order it had.  Same mechanism as GCNSchedStage::revertScheduling (:1778): park the region
+  // cursor at the front and splice each saved instruction back in turn, advancing the cursor as we go so that
+  // RegionEnd is left pointing where the region really ends.
+  RegionEnd = RegionBegin;
+  for (MachineInstr *MI : SavedOrder) {
+    if (MI->isDebugInstr())
+      continue;
+    if (MI->getIterator() != RegionEnd)
+      BB->splice(RegionEnd, BB, MI);
+    ++RegionEnd;
+  }
+}
+
+void LGGPUScheduleDAGMILive::schedule() {
+  if (::getenv("LGGPU_SCHED_STAGE_TRACE"))
+    errs() << "LGGPU stage: entered schedule(), tracking=" << isTrackingPressure()
+           << " region=" << std::distance(begin(), end()) << "\n";
+  if (!isTrackingPressure()) {
+    ScheduleDAGMILive::schedule();
+    return;
+  }
+
+  const unsigned Before = measurePeak();
+
+  // Record what to go back to.
+  SavedOrder.clear();
+  for (auto I = begin(), E = end(); I != E; ++I)
+    SavedOrder.push_back(&*I);
+
+  ScheduleDAGMILive::schedule();
+
+  // A bottom-up schedule accumulates the pressure it creates in BotPressure and a top-down one in TopPressure; the
+  // larger of the two is what the allocator will see.
+  const unsigned After =
+      std::max(peakVGPR(getBotPressure()), peakVGPR(getTopPressure()));
+
+  if (::getenv("LGGPU_SCHED_STAGE_TRACE"))
+    errs() << "LGGPU stage: saved=" << SavedOrder.size()
+           << " before=" << Before << " after=" << After
+           << " revert=" << shouldRevert(Before, After) << "\n";
+
+  if (!shouldRevert(Before, After))
+    return;
+  revertTo(nullptr);
+  SavedOrder.clear();
+}

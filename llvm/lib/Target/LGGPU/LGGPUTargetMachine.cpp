@@ -72,13 +72,14 @@ MachineFunctionInfo *LGGPUTargetMachine::createMachineFunctionInfo(
 // per-chip or per-kernel difference has somewhere to be expressed when a measurement calls for one.  No processor name is
 // special-cased here on purpose -- neither of the two processors this backend defines has been measured to need a different
 // scheduler, and inventing that distinction ahead of evidence is what the note in LGGPUSubtarget.h warns against.
+//
+// 2026-11-13: this used to return nullptr unless the function carried lggpu-sched-strategy="occ", which meant that turning
+// the pass on gave the *generic* strategy and left LGGPUSchedStrategy -- the only one with the revert stage -- unreached.
+// The strategy is now the target's default for every function whose pass runs; the attribute remains as the explicit way
+// to ask for it, and is thereby redundant, but removing a knob that documents itself costs more than keeping it.
 ScheduleDAGInstrs *
 LGGPUTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
-  const Function &F = C->MF->getFunction();
-  if (F.getFnAttribute("lggpu-sched-strategy").getValueAsString() != "occ")
-    return nullptr;
-
-  return new ScheduleDAGMILive(C, std::make_unique<LGGPUSchedStrategy>(C));
+  return new LGGPUScheduleDAGMILive(C, std::make_unique<LGGPUSchedStrategy>(C));
 }
 
 namespace {
@@ -167,7 +168,7 @@ void LGGPUPassConfig::addPreEmitPass() {
 // Selected with -misched=lggpu-occ; the default remains the target's own choice, so nothing changes unless asked for.
 static ScheduleDAGInstrs *
 createLGGPUSchedStrategy(MachineSchedContext *C) {
-  return new ScheduleDAGMILive(C, std::make_unique<LGGPUSchedStrategy>(C));
+  return new LGGPUScheduleDAGMILive(C, std::make_unique<LGGPUSchedStrategy>(C));
 }
 
 static MachineSchedRegistry
