@@ -1,6 +1,7 @@
 //===-- LGGPUTargetMachine.cpp - Define TargetMachine for LGGPU -----------===//
 #include "LGGPUTargetMachine.h"
 #include "LGGPU.h"
+#include "LGGPUMachineFunctionInfo.h"
 #include "LGGPUSchedStrategy.h"
 #include "TargetInfo/LGGPUTargetInfo.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
@@ -51,6 +52,13 @@ LGGPUTargetMachine::LGGPUTargetMachine(
 TargetTransformInfo
 LGGPUTargetMachine::getTargetTransformInfo(const Function &F) const {
   return getLGGPUTargetTransformInfo(this, F);
+}
+
+MachineFunctionInfo *LGGPUTargetMachine::createMachineFunctionInfo(
+    BumpPtrAllocator &Allocator, const Function &F,
+    const TargetSubtargetInfo *STI) const {
+  return LGGPUMachineFunctionInfo::create<LGGPUMachineFunctionInfo>(Allocator,
+                                                                   F, STI);
 }
 
 namespace {

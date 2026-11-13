@@ -18,6 +18,7 @@ add_llvm_component_library(LLVMLGGPUCodeGen
   ../LGGPUMCInstLower.cpp
   ../LGGPURegisterInfo.cpp
   ../LGGPUSubtarget.cpp
+  ../LGGPUMachineFunctionInfo.cpp
   ../LGGPUSchedStrategy.cpp
   ../LGGPUTargetMachine.cpp
 

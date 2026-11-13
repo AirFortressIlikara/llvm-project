@@ -27,6 +27,12 @@ public:
 
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
 
+  /// Supplies the per-function register budget the scheduling strategy consults.  Returning nullptr would leave the
+  /// scheduler with no notion of how much a wave may use, which is the state this target was in before.
+  MachineFunctionInfo *
+  createMachineFunctionInfo(BumpPtrAllocator &Allocator, const Function &F,
+                            const TargetSubtargetInfo *STI) const override;
+
   TargetLoweringObjectFile *getObjFileLowering() const override {
     return TLOF.get();
   }
