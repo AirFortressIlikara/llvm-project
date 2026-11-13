@@ -38,6 +38,15 @@
 
 using namespace llvm;
 
+#define DEBUG_TYPE "lggpu-wide-load"
+
+/// Escape hatch for A/B measurement: `-lggpu-disable-wide-load` turns the merge off so the same kernel can be compiled with
+/// and without it.  It exists because a compiler change that alters the emitted instruction mix needs a control image, and
+/// the only honest control is the same source through the same pipeline with this one transformation removed.
+static cl::opt<bool> DisableWideLoad("lggpu-disable-wide-load", cl::Hidden,
+                                     cl::desc("Do not merge adjacent loads"),
+                                     cl::init(false));
+
 namespace {
 
 /// If V is a pointer derived from a base by a constant non-negative byte offset, report the base and the offset.
@@ -198,6 +207,8 @@ public:
   }
 
   bool runOnFunction(Function &F) override {
+    if (DisableWideLoad)
+      return false;
     const DataLayout &DL = F.getParent()->getDataLayout();
     AssumptionCache &AC =
         getAnalysis<AssumptionCacheTracker>().getAssumptionCache(F);
