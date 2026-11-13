@@ -4001,6 +4001,18 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
   case Builtin::BI__builtin_lggpu_mma_323216_u8_u8_acc:
     return EmitLGGPUMma(*this, E,
                         static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_u8_u8_acc));
+  case Builtin::BI__builtin_lggpu_mma_323216_u8_u8_acc_win:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_u8_u8_acc_win));
+  case Builtin::BI__builtin_lggpu_mma_323216_acc_fill:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_acc_fill));
+  case Builtin::BI__builtin_lggpu_set_exec_mask:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_set_exec_mask));
+  case Builtin::BI__builtin_lggpu_mma_323216_acc_win_word:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_acc_win_word));
   case Builtin::BI__builtin_elementwise_abs: {
     Value *Result;
     QualType QT = E->getArg(0)->getType();

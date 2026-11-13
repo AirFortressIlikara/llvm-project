@@ -887,12 +887,14 @@ public:
               ID == Intrinsic::lggpu_mma_323216_u8_u8_acc_win3 ||
               ID == Intrinsic::lggpu_mma_323216_i8_i8_acc_win4 ||
               ID == Intrinsic::lggpu_mma_323216_u8_u8_acc_win4) {
-            // Same evidence boundary as the C=A form: only constant
-            // repeated-word windows have a CPU-checked reference.
+            // Mixed-word A/B is admitted here: the window mapping was measured on 2026-11-13 (A word j, B word k lands in
+            // window words 8j+2k and 8j+2k+1, same value in both, value = quad sum of the byte products; four out-of-sample
+            // predictions exact -- work/bench/model/m323216_mixed_word_layout_measured.txt).  That is the same index rule
+            // encoding.md established for 8816.  What is still uncharacterised is the C operand, which this form does not
+            // take, and a run-time (non-constant) window, which stays behind the measurement switch.
             const auto *A = dyn_cast<Constant>(Call->getArgOperand(0));
             const auto *B = dyn_cast<Constant>(Call->getArgOperand(1));
-            if (!A || !B || !isa_and_nonnull<ConstantInt>(A->getSplatValue()) ||
-                !isa_and_nonnull<ConstantInt>(B->getSplatValue())) {
+            if (!A || !B) {
               if (AllowDynamicMmaWindow ||
                   std::getenv("LGGPU_ALLOW_DYNAMIC_MMA_WINDOW") != nullptr)
                 WithColor::warning()
@@ -900,7 +902,7 @@ public:
                        "window admitted; no CPU-checked reference covers the "
                        "result (D25 measurement only)\n";
               else
-                fail(I, F, "MMA323216 window form requires constant repeated-word A/B: ");
+                fail(I, F, "MMA323216 window form requires constant A/B: ");
             }
           }
         }

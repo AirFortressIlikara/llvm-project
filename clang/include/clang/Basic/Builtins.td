@@ -1366,6 +1366,40 @@ def LGGPUMma323216U8U8Acc : Builtin {
   let Prototype = "int(...)";
 }
 
+// The window form takes only A and B: it accumulates into the fixed 32-word window at V64..V95, which is what a GEMM needs
+// because the accumulator is not a value the caller can materialise.  Its mixed-word A/B mapping was measured on 2026-11-13
+// (A word j, B word k lands in window words 8j+2k and 8j+2k+1), which is why the admission check accepts arbitrary constants
+// for this form while the C-carrying form still requires C = A.
+def LGGPUMma323216U8U8AccWin : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_u8_u8_acc_win"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+
+// The window has to be given a defined value before a window-form MMA runs: the form declares uses of V64..V95, and
+// -verify-machineinstrs rejects the call when nothing defines them (D25).  This fills the whole window with one word using
+// ordinary register writes -- it is not a tensor operation.
+def LGGPUMma323216AccFill : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_acc_fill"];
+  let Attributes = [NoThrow, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+
+// The MMA is a wave-wide operation; the exec mask says which lanes participate.
+def LGGPUSetExecMask : Builtin {
+  let Spellings = ["__builtin_lggpu_set_exec_mask"];
+  let Attributes = [NoThrow, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+
+// Read one word of the accumulator window at a constant index; the window form returns only word zero, so the other 31 need
+// this.  The index must be a constant so the register is fixed at selection time.
+def LGGPUMma323216AccWinWord : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_acc_win_word"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+
 def ElementwiseAbs : Builtin {
   let Spellings = ["__builtin_elementwise_abs"];
   let Attributes = [NoThrow, Const, CustomTypeChecking, Constexpr];
