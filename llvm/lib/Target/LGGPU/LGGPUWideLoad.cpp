@@ -93,7 +93,20 @@ static bool isMultipleOfFour(Value *V) {
   if (auto *Phi = dyn_cast<PHINode>(V)) {
     bool SawStep = false;
     for (Value *In : Phi->incoming_values()) {
-      if (isMultipleOfFourConstant(In))
+      // The entry value need not be a literal: a column-block GEMV starts its index at
+      // `column * blocks`, which is a multiple of four whenever `blocks` is (56 = 4 * 14), and
+      // rejecting that kept the merge off the exact kernel this pass exists for.  Bounded on
+      // purpose -- recursing back into the phi is an infinite descent, measured as a compiler
+      // segfault before this was split out.
+      bool EntryOk = isMultipleOfFourConstant(In);
+      if (!EntryOk)
+        if (auto *Mul = dyn_cast<BinaryOperator>(In))
+          if (Mul->getOpcode() == Instruction::Mul && (Value *)Mul != (Value *)Phi)
+            for (unsigned k = 0; k != 2 && !EntryOk; ++k)
+              if (auto *CI = dyn_cast<ConstantInt>(Mul->getOperand(k)))
+                if (CI->getZExtValue() % 4 == 0)
+                  EntryOk = true;
+      if (EntryOk)
         continue;
       auto *BO = dyn_cast<BinaryOperator>(In);
       if (BO && BO->getOpcode() == Instruction::Add) {
