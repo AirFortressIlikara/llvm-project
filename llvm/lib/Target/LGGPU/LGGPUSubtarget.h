@@ -35,10 +35,21 @@ public:
 
   void ParseSubtargetFeatures(StringRef CPU, StringRef TuneCPU, StringRef FS);
 
-  // The base class returns false and this target never overrode it, so the machine scheduler's
-  // runOnMachineFunction returned immediately and the scheduling model was never consulted.  With this the pass
-  // runs; whether the model then changes the schedule is a separate question (see LGGPUSchedule.td).
-  bool enableMachineScheduler() const override { return true; }
+  // The machine scheduler is off by default and runs only with -lggpu-machine-sched.
+  //
+  // It was turned on unconditionally on 2026-11-11 so that the scheduling model would finally have a reader.  Measured
+  // 2026-11-13 on the 112-block int8 kernel (D28 in loonggpu-re/authority/lg200/experiments.md): with the pass on the
+  // image is 2878 instructions, 256 VGPR, 25 instructions of the shared-memory (spill) class; with it off the same source
+  // and the same flags give 2584 instructions, 200 VGPR and 6.  The spilling image runs at 6316.9 ms per dispatch against
+  // 2.98 ms for the shipped one, so the pass turned the one kernel whose speed is the goal into one that trips the
+  // watchdog.  On every smaller kernel measured so far its output is byte-identical to source order, so nothing is lost
+  // by leaving it off.
+  //
+  // It goes back on when it can hold the per-wave budget: the rule has to be "schedule, then keep the schedule only if the
+  // region still fits LGGPUMachineFunctionInfo's VGPRBudget".  AMDGPU's GCNSchedStage is that mechanism; this backend has
+  // no equivalent, and an ordering heuristic that compares pressure against the register-class limit (256) cannot stand
+  // in for it, because at 256 the allocator has already lost.
+  bool enableMachineScheduler() const override;
 
   // The selection scheduler asks for instruction itineraries and assigns every node latency 1 when there are none
   // (ScheduleDAGSDNodes.cpp: "if (!InstrItins || InstrItins->isEmpty()) ... SU->Latency = 1").  This target had none,

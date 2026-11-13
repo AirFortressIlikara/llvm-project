@@ -1,6 +1,7 @@
 //===-- LGGPUSubtarget.cpp - LGGPU Subtarget Information ------------------===//
 #include "LGGPUSubtarget.h"
 #include "LGGPUTargetMachine.h"
+#include "llvm/Support/CommandLine.h"
 
 #define DEBUG_TYPE "lggpu-subtarget"
 
@@ -10,6 +11,15 @@
 #include "LGGPUGenSubtargetInfo.inc"
 
 using namespace llvm;
+
+// Off by default.  See the comment on this override in LGGPUSubtarget.h: the pass costs the 112-block int8 kernel its
+// 200-VGPR, spill-free allocation (measured 2026-11-13, D28) and has not been shown to help any kernel yet.
+static cl::opt<bool> EnableMachineSched(
+    "lggpu-machine-sched",
+    cl::desc("Run the machine scheduler (off by default; it does not yet respect the per-wave VGPR budget)"),
+    cl::Hidden, cl::init(false));
+
+bool LGGPUSubtarget::enableMachineScheduler() const { return EnableMachineSched; }
 
 LGGPUSubtarget::LGGPUSubtarget(const Triple &TT, StringRef CPU, StringRef FS,
                                 const LGGPUTargetMachine &TM,
