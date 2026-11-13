@@ -131,10 +131,6 @@ void LGGPUPassConfig::addIRPasses() {
   addPass(createLGGPUIfConvertPass());
   addPass(createLGGPUSIMTControlPass());
   addPass(createLGGPUVectorScalarizePass());
-  // After the scalariser and after the OpenCL lowering: the scalariser would take a wide value apart, and the lowering is
-  // what records the buffer alignment the merge's 16-byte gate needs.  Both constraints are why it sits here rather than
-  // where a vectoriser would normally go.
-  addPass(createLGGPUWideLoadPass());
   // Those two lower narrow values by introducing fresh narrow arithmetic of
   // their own, so the promotion has to run again after them.
   addPass(createLGGPUNarrowIntOpsPass());
@@ -143,6 +139,10 @@ void LGGPUPassConfig::addIRPasses() {
   // still comes from the launch record, so single-group submissions are
   // unchanged apart from one taken branch.
   addPass(createLGGPUNativeGroupLoopPass());
+  // Must run after every pass that rebuilds the body -- the group-loop pass above wraps the kernel in a loop and the
+  // merged load did not survive it.  It also has to run after the OpenCL lowering, which is what records the buffer
+  // alignment the 16-byte gate needs, and after the vector scalariser, which would take a wide value apart.
+  addPass(createLGGPUWideLoadPass());
 }
 
 void LGGPUPassConfig::addPreEmitPass() {
