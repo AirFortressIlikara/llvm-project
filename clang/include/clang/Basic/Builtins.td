@@ -1419,6 +1419,31 @@ def LGGPUMma323216U8U8AccWin4 : Builtin {
   let Attributes = [NoThrow, Const, CustomTypeChecking];
   let Prototype = "int(...)";
 }
+// The signed forms of the four windows.  They are a separate instruction, not a reinterpretation:
+// the int8 GEMM's operands are two's-complement bytes, and building it with the unsigned form gives
+// the right answer only while no product is negative.  Measured 2026-11-13: with the unsigned
+// opcode the 64x64 model (a non-negative pattern) is exact and the 1024x1792x1024 model is wrong on
+// every one of 1048576 outputs; with these builtins both are exact (journal/lg200/d28-signed-mma-20261113.md).
+def LGGPUMma323216I8I8AccWin : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_i8_i8_acc_win"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+def LGGPUMma323216I8I8AccWin2 : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_i8_i8_acc_win2"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+def LGGPUMma323216I8I8AccWin3 : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_i8_i8_acc_win3"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+def LGGPUMma323216I8I8AccWin4 : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_i8_i8_acc_win4"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
 def LGGPUMma323216AccWin2Fill : Builtin {
   let Spellings = ["__builtin_lggpu_mma_323216_acc_win2_fill"];
   let Attributes = [NoThrow, CustomTypeChecking];

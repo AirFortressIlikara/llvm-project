@@ -83,6 +83,16 @@ static cl::opt<bool> OneGroup("lggpu-opencl-one-group", cl::Hidden,
 static cl::opt<bool> NativeGeometry("lggpu-opencl-native", cl::Hidden,
     cl::desc("OpenCL native ABI: groups with runtime-supplied geometry"));
 
+// Which instruction supplies get_local_id.  The default is the work-item id the dispatch preloads
+// into v0, read as a live-in copy; this switch takes v_threadid instead, which is what the shipped
+// int8 image does and is the one remaining semantic difference between it and ours (2026-11-13,
+// work/tmp/d28/report_align.md).  It exists to answer one question on hardware: does the preloaded
+// v0 hold the lane in the dispatch path we use, or does the kernel have to read it from the
+// hardware register itself?
+static cl::opt<bool> LocalIdFromThreadId(
+    "lggpu-local-id-from-threadid", cl::Hidden, cl::init(false),
+    cl::desc("Lower get_local_id through v_threadid instead of the preloaded v0"));
+
 // The launcher owns this GPU buffer. An explicit address keeps the compiler
 // independent of Mesa's allocation policy and leaves ordinary llc ABI intact.
 static cl::opt<bool> KernargIntrinsic(
@@ -2320,7 +2330,8 @@ public:
           // to v_threadid was made to clear an undefined-register error in SM kernels and cost the
           // fp32 GEMM 36% (journal 870).
           Function *ThreadID = Intrinsic::getOrInsertDeclaration(
-              F.getParent(), Intrinsic::lggpu_workitem_id);
+              F.getParent(), LocalIdFromThreadId ? Intrinsic::lggpu_thread_id
+                                                 : Intrinsic::lggpu_workitem_id);
           Value *Tid = B.CreateZExt(B.CreateCall(ThreadID), B.getInt32Ty());
           Value *Lx = Geometry(19), *Ly = Geometry(20);
           Value *Qx = DivideLane(Tid, Lx);

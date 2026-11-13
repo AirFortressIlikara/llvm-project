@@ -4022,6 +4022,20 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
   case Builtin::BI__builtin_lggpu_mma_323216_u8_u8_acc_win4:
     return EmitLGGPUMma(*this, E,
                         static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_u8_u8_acc_win4));
+  // The signed window forms exist because the int8 GEMM's operands are two's-complement bytes;
+  // the unsigned form is exact only while no product is negative (journal/lg200/d28-signed-mma-20261113.md).
+  case Builtin::BI__builtin_lggpu_mma_323216_i8_i8_acc_win:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_i8_i8_acc_win));
+  case Builtin::BI__builtin_lggpu_mma_323216_i8_i8_acc_win2:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_i8_i8_acc_win2));
+  case Builtin::BI__builtin_lggpu_mma_323216_i8_i8_acc_win3:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_i8_i8_acc_win3));
+  case Builtin::BI__builtin_lggpu_mma_323216_i8_i8_acc_win4:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_i8_i8_acc_win4));
   case Builtin::BI__builtin_lggpu_mma_323216_acc_win2_fill:
     return EmitLGGPUMma(*this, E,
                         static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_acc_win2_fill));
