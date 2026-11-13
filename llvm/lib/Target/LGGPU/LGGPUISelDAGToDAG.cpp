@@ -1439,8 +1439,16 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       // 0..255 for a 256-thread one.  Anchoring the copy at the entry node and marking v0
       // live-in is what keeps the allocator from treating it as free before this point.
       MachineFunction &MF = CurDAG->getMachineFunction();
-      if (!MF.front().isLiveIn(LGGPU::V0))
-        MF.front().addLiveIn(LGGPU::V0);
+      // v0 is preloaded by the dispatch for the whole wave, so it is genuinely available in every
+      // block -- and it has to be declared that way.  Declaring it live-in on the entry block alone
+      // is not enough: the COPY is a value node anchored to the entry chain, and the scheduler may
+      // sink it into a later block, where the verifier then rejects it as an undefined physical
+      // register.  That is D38: `for (i<256) acc += (int)(P[i] & 255u);` failed with
+      // "%N:vgpr = COPY $v0" in the .exit block while the float-accumulating version of the same
+      // loop compiled, because only the integer form's copy got sunk.
+      for (MachineBasicBlock &MBB : MF)
+        if (!MBB.isLiveIn(LGGPU::V0))
+          MBB.addLiveIn(LGGPU::V0);
       SDValue Value = CurDAG->getCopyFromReg(CurDAG->getEntryNode(), SDLoc(N),
                                              LGGPU::V0, MVT::i32);
       ReplaceNode(N, Value.getNode());
