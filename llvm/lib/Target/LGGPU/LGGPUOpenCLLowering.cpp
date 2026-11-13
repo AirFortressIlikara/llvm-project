@@ -1586,9 +1586,32 @@ public:
           Arg->replaceAllUsesWith(B.CreateIntToPtr(Address, Ty));
           continue;
         }
-        // The record aligns every argument to its ABI alignment; wide vector
-        // loads additionally require align 16 in this backend.
         Align LoadAlign = Layout.getABITypeAlign(Ty);
+        // A pointer argument becomes one value, materialised in the entry block, and every use shares it.
+        //
+        // Two facts depend on that.  LGGPUWideLoad merges four adjacent i32 loads only when they share a base with
+        // constant offsets, so a fresh reload per use makes every use a different base and the merge can never fire.  And
+        // its alignment gate reads the promise from an `llvm.assume` of the shape `(ptrtoint p & 15) == 0`
+        // (LGGPUWideLoad.cpp:170-193), which has to name the same value the loads use.  Both were lost when this path
+        // started reloading the pointer word per use (D29, journal/lg200/wide-load-dead-on-kernarg-path-20261113.md).
+        //
+        // The promise itself is the driver's: every buffer is page-aligned (lggpu_resource.c:61 asks for 4096), which is
+        // the same claim the align attribute above makes on the argument.
+        if (Ty->isPointerTy()) {
+          IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
+          Value *Address = ConstantInt::get(Type::getInt64Ty(F.getContext()),
+                                            KernelArgumentBase + Byte);
+          Value *Ptr = B.CreateIntToPtr(Address, Ty->getPointerTo());
+          LoadInst *Load = B.CreateLoad(Ty, Ptr);
+          Load->setAlignment(LoadAlign);
+          Value *AsInt = B.CreatePtrToInt(Load, B.getInt64Ty());
+          B.CreateAssumption(B.CreateICmpEQ(
+              B.CreateAnd(AsInt, B.getInt64(15)), B.getInt64(0)));
+          Arg->replaceAllUsesWith(Load);
+          continue;
+        }
+        // Scalar arguments keep the per-use reload: they are never a memory base, so nothing needs a shared value, and
+        // keeping their live ranges short is the reason this shape exists.
         while (!Arg->use_empty()) {
           Use &U = *Arg->use_begin();
           auto *User = cast<Instruction>(U.getUser());

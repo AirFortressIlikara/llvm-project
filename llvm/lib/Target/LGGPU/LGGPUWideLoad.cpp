@@ -30,6 +30,8 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
+#include <cstdlib>
+#include "llvm/Support/raw_ostream.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
@@ -114,6 +116,16 @@ static bool isMultipleOfFour(Value *V) {
     if (BO->getOpcode() == Instruction::Shl) {
       if (auto *CI = dyn_cast<ConstantInt>(BO->getOperand(1)))
         return CI->getZExtValue() >= 2;
+    }
+    if (BO->getOpcode() == Instruction::And) {
+      // OpenCL's own index shape for a group of four words masks after the shift: `(gid << 2) & 124`.  A mask whose
+      // lowest set bit is 4 or above clears bits 0 and 1, so the result is a multiple of four whatever the operand is.
+      for (unsigned k = 0; k != 2; ++k)
+        if (auto *CI = dyn_cast<ConstantInt>(BO->getOperand(k))) {
+          const uint64_t M = CI->getZExtValue();
+          if (M != 0 && (M & (~M + 1)) >= 4)
+            return true;
+        }
     }
     if (BO->getOpcode() == Instruction::Mul) {
       for (unsigned k = 0; k != 2; ++k)
@@ -272,6 +284,10 @@ public:
         // Alignment gate: the wide row needs 16 bytes.  Their own loads carry align 4, so what counts is the base: either
         // its alignment is derivable, or it descends from a value the function has assumed 16-byte aligned.
         Align BaseAlign = alignmentOf(Base, DL, &AC, &AssumedAligned);
+        if (::getenv("LGGPU_WIDELOAD_TRACE"))
+          errs() << "lggpu-wideload: candidate base " << *Base << " align "
+                 << BaseAlign.value() << " assumed="
+                 << AssumedAligned.count(Base) << "\n";
         if (BaseAlign.value() < 16)
           continue;
 
