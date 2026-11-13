@@ -1,6 +1,7 @@
 //===-- LGGPUTargetMachine.cpp - Define TargetMachine for LGGPU -----------===//
 #include "LGGPUTargetMachine.h"
 #include "LGGPU.h"
+#include "LGGPUSchedStrategy.h"
 #include "TargetInfo/LGGPUTargetInfo.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/CodeGen/Passes.h"
@@ -121,3 +122,19 @@ void LGGPUPassConfig::addPreEmitPass() {
   addPass(createLGGPUFlatLoadFencePass());
   addPass(createLGGPULoopLoadHoistPass());
 }
+
+// The strategy and its registration live in different files on purpose: the strategy needs GenericScheduler's protected
+// interface, and the registration has to sit in a translation unit that is always linked in.  A registry entry in a file
+// nothing references is discarded by the linker, which is how the first attempt at this ended up building cleanly and
+// appearing in no flag list at all.  AMDGPU splits them the same way, with its registrations in AMDGPUTargetMachine.cpp.
+//
+// Selected with -misched=lggpu-occ; the default remains the target's own choice, so nothing changes unless asked for.
+static ScheduleDAGInstrs *
+createLGGPUSchedStrategy(MachineSchedContext *C) {
+  return new ScheduleDAGMILive(C, std::make_unique<LGGPUSchedStrategy>(C));
+}
+
+static MachineSchedRegistry
+    LGGPUSchedRegistry("lggpu-occ",
+                       "LGGPU scheduler: register excess outranks latency",
+                       createLGGPUSchedStrategy);
