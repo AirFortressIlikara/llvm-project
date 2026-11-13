@@ -4013,6 +4013,33 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
   case Builtin::BI__builtin_lggpu_mma_323216_acc_win_word:
     return EmitLGGPUMma(*this, E,
                         static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_acc_win_word));
+  case Builtin::BI__builtin_lggpu_mma_323216_u8_u8_acc_win2:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_u8_u8_acc_win2));
+  case Builtin::BI__builtin_lggpu_mma_323216_u8_u8_acc_win3:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_u8_u8_acc_win3));
+  case Builtin::BI__builtin_lggpu_mma_323216_u8_u8_acc_win4:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_u8_u8_acc_win4));
+  case Builtin::BI__builtin_lggpu_mma_323216_acc_win2_fill:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_acc_win2_fill));
+  case Builtin::BI__builtin_lggpu_mma_323216_acc_win3_fill:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_acc_win3_fill));
+  case Builtin::BI__builtin_lggpu_mma_323216_acc_win4_fill:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_acc_win4_fill));
+  case Builtin::BI__builtin_lggpu_mma_323216_acc_win2_word:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_acc_win2_word));
+  case Builtin::BI__builtin_lggpu_mma_323216_acc_win3_word:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_acc_win3_word));
+  case Builtin::BI__builtin_lggpu_mma_323216_acc_win4_word:
+    return EmitLGGPUMma(*this, E,
+                        static_cast<Intrinsic::ID>(Intrinsic::lggpu_mma_323216_acc_win4_word));
   case Builtin::BI__builtin_elementwise_abs: {
     Value *Result;
     QualType QT = E->getArg(0)->getType();

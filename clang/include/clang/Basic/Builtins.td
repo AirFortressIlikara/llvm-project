@@ -1400,6 +1400,56 @@ def LGGPUMma323216AccWinWord : Builtin {
   let Prototype = "int(...)";
 }
 
+// The second, third and fourth accumulator windows.  The ISA takes the accumulator base from GA11, so these are the same
+// instruction with the base at V96, V128 and V160 (mmaWindowBase in LGGPUISelDAGToDAG.cpp); the intrinsics have existed all
+// along, only the source-level spelling was missing.  The generated int8 GEMM kernels use four windows to keep four tiles in
+// flight, which is what hides the operand supply that limits them.
+def LGGPUMma323216U8U8AccWin2 : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_u8_u8_acc_win2"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+def LGGPUMma323216U8U8AccWin3 : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_u8_u8_acc_win3"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+def LGGPUMma323216U8U8AccWin4 : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_u8_u8_acc_win4"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+def LGGPUMma323216AccWin2Fill : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_acc_win2_fill"];
+  let Attributes = [NoThrow, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+def LGGPUMma323216AccWin3Fill : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_acc_win3_fill"];
+  let Attributes = [NoThrow, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+def LGGPUMma323216AccWin4Fill : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_acc_win4_fill"];
+  let Attributes = [NoThrow, CustomTypeChecking];
+  let Prototype = "void(...)";
+}
+def LGGPUMma323216AccWin2Word : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_acc_win2_word"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+def LGGPUMma323216AccWin3Word : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_acc_win3_word"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+def LGGPUMma323216AccWin4Word : Builtin {
+  let Spellings = ["__builtin_lggpu_mma_323216_acc_win4_word"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+
 def ElementwiseAbs : Builtin {
   let Spellings = ["__builtin_elementwise_abs"];
   let Attributes = [NoThrow, Const, CustomTypeChecking, Constexpr];
