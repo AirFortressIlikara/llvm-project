@@ -23,13 +23,16 @@
 
 #include "LGGPU.h"
 #include "LGGPUTargetMachine.h"
+#include "llvm/Analysis/AssumptionCache.h"
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
-#include "llvm/Pass.h"
 #include "llvm/InitializePasses.h"
+#include "llvm/Pass.h"
 
 using namespace llvm;
 
@@ -61,7 +64,37 @@ static bool decomposeConstantOffset(Value *V, Value *&Base, uint64_t &Off) {
 /// LLVM's own alignment inference stops at the element size for a runtime index, so it reports 4 for %6 even though the byte
 /// offset is 16 * i and the base is 16-aligned.  Recognising the shift is enough to recover the fact in exactly the case the
 /// merge needs, and nothing wider: an index that is not provably a multiple of four keeps the conservative answer.
+static bool isMultipleOfFourConstant(Value *V) {
+  auto *CI = dyn_cast<ConstantInt>(V);
+  return CI && CI->getZExtValue() % 4 == 0;
+}
+
 static bool isMultipleOfFour(Value *V) {
+  // Loop strength reduction turns `i * 4` into a phi that starts at zero and is bumped by four each trip:
+  //
+  //   %lsr.iv1      = phi i32 [ %lsr.iv.next2, %loop ], [ 0, %entry ]
+  //   %lsr.iv.next2 = add nuw nsw i32 %lsr.iv1, 4
+  //
+  // Every value it takes is a multiple of four, which is what keeps the address 16-byte aligned.  Recognising that shape is
+  // the difference between merging this loop and not: a plain pattern on the GEP's operand cannot see through the phi.
+  if (auto *Phi = dyn_cast<PHINode>(V)) {
+    bool SawStep = false;
+    for (Value *In : Phi->incoming_values()) {
+      if (isMultipleOfFourConstant(In))
+        continue;
+      auto *BO = dyn_cast<BinaryOperator>(In);
+      if (BO && BO->getOpcode() == Instruction::Add) {
+        Value *A = BO->getOperand(0), *B = BO->getOperand(1);
+        if ((A == Phi && isMultipleOfFourConstant(B)) ||
+            (B == Phi && isMultipleOfFourConstant(A))) {
+          SawStep = true;
+          continue;
+        }
+      }
+      return false;
+    }
+    return SawStep;
+  }
   // The index reaches the GEP through an integer extension in practice (`zext (shl i, 2)`), so look through casts rather
   // than only at the immediate operand.
   if (auto *Cast = dyn_cast<CastInst>(V))
@@ -84,9 +117,15 @@ static bool isMultipleOfFour(Value *V) {
 }
 
 /// Alignment of a pointer expression, for the purposes of the 16-byte gate.
-static Align alignmentOf(Value *V, const DataLayout &DL) {
+///
+/// getKnownAlignment is used rather than Value::getPointerAlignment because it consults the assumption cache, and that is
+/// where the buffer alignment lives once the OpenCL lowering has replaced the kernel argument: opencl lowering emits
+/// `llvm.assume((ptrtoint p & 15) == 0)` on every buffer pointer it creates, for the reason recorded in the resource
+/// allocator (4096-byte BOs).
+static Align alignmentOf(Value *V, const DataLayout &DL,
+                         AssumptionCache *AC) {
   if (auto *GEP = dyn_cast<GetElementPtrInst>(V)) {
-    Align Base = alignmentOf(GEP->getPointerOperand(), DL);
+    Align Base = alignmentOf(GEP->getPointerOperand(), DL, AC);
     // A constant element index keeps whatever the base promised when it is a multiple of the element count that fills 16
     // bytes; a runtime index only keeps it when it is provably a multiple of four i32 elements.
     if (GEP->getNumIndices() == 1 &&
@@ -102,7 +141,7 @@ static Align alignmentOf(Value *V, const DataLayout &DL) {
     }
     return std::min(Base, Align(4));
   }
-  return V->getPointerAlignment(DL);
+  return getKnownAlignment(V, DL, nullptr, AC);
 }
 
 class LGGPUWideLoad : public FunctionPass {
@@ -110,20 +149,31 @@ public:
   static char ID;
   LGGPUWideLoad() : FunctionPass(ID) {}
 
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.addRequired<AssumptionCacheTracker>();
+    AU.setPreservesCFG();
+  }
+
   bool runOnFunction(Function &F) override {
     const DataLayout &DL = F.getParent()->getDataLayout();
+    AssumptionCache &AC =
+        getAnalysis<AssumptionCacheTracker>().getAssumptionCache(F);
     SmallVector<LoadInst *, 8> Doomed;
     SmallVector<std::pair<LoadInst *, unsigned>, 8> Lanes; // load, lane index
 
     bool Changed = false;
     for (BasicBlock &BB : F) {
-      // Walk the block looking for runs of four i32 loads from one base at 0/4/8/12 bytes.
+      // Walk the block looking for runs of four i32 loads from one base at 0/4/8/12 bytes.  Only a *memory* operation
+      // breaks a run: the getelementptr that computes each address necessarily sits between two loads, and clearing on
+      // every non-load instruction (the first version of this) meant four loads were never accumulated at all.
       SmallVector<LoadInst *, 8> Loads;
       for (Instruction &I : BB) {
+        bool MemoryOp = I.mayReadOrWriteMemory();
         auto *LI = dyn_cast<LoadInst>(&I);
         if (!LI || !LI->isSimple() || !LI->getType()->isIntegerTy(32) ||
             LI->getType()->isVectorTy()) {
-          Loads.clear();
+          if (MemoryOp)
+            Loads.clear();
           continue;
         }
         Loads.push_back(LI);
@@ -163,7 +213,7 @@ public:
           continue;
 
         // Alignment gate: the wide row needs 16 bytes, and what matters is the alignment of the *base* of the four accesses.
-        if (alignmentOf(Base, DL).value() < 16)
+        if (alignmentOf(Base, DL, &AC).value() < 16)
           continue;
 
         IRBuilder<> B(Loads[0]);

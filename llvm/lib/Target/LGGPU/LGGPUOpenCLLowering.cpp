@@ -1505,9 +1505,17 @@ public:
           Type *Ty = Arg->getType();
           Value *Word = B.CreateCall(Read, B.getInt32(uint32_t(Offsets[i])));
           Value *Value = nullptr;
-          if (Ty->isPointerTy())
+          if (Ty->isPointerTy()) {
             Value = B.CreateIntToPtr(Word, Ty);
-          else if (Ty->isIntegerTy(64))
+            // Buffer arguments are 4096-byte aligned (lggpu_resource.c:61 allocates every resource with
+            // `uint32_t alignment = 4096`), and the pointer above is such a buffer's base.  The parameter attribute that
+            // said so is gone by now -- this call replaced the argument -- so the fact is re-stated as an assumption the
+            // optimiser can still see.  Without it, an address derived from a runtime index looks 4-aligned and the
+            // wide-load merge declines.
+            auto *AsInt = B.CreatePtrToInt(Value, B.getInt64Ty());
+            auto *Masked = B.CreateAnd(AsInt, B.getInt64(15));
+            B.CreateAssumption(B.CreateICmpEQ(Masked, B.getInt64(0)));
+          } else if (Ty->isIntegerTy(64))
             Value = Word;
           else if (Ty->isIntegerTy(32) || Ty->isIntegerTy(16) ||
                    Ty->isIntegerTy(8))
