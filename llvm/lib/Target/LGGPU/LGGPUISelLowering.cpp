@@ -41,6 +41,18 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   addRegisterClass(MVT::i32, &LGGPU::VGPRRegClass);
   addRegisterClass(MVT::f32, &LGGPU::VGPRRegClass);
 
+  // The target owns its scheduling preference, the way AMDGPU's SIISelLowering does (SIISelLowering.cpp:1058, where the
+  // choice is Sched::RegPressure).  This target's choice is **source order**, and it is a measured one:
+  //
+  //   source order      gemm32 2584 instructions / 215 VGPR / 4 shared-memory   q4u 72 / 127 / 3
+  //   Sched::RegPressure gemm32 2600 / 213 / 36 (spills)                        q4u 78 / 127 / 7 (spills)
+  //
+  // The reason is that a load here is used by the very next MMA, so any reordering trades a longer live range for a
+  // shorter critical path on a kernel that is already at the register ceiling -- the same conclusion the machine
+  // scheduler's check reaches from the other side (LGGPUSchedStrategy.cpp).  The preference lives here rather than in
+  // the driver script, which had been passing -pre-RA-sched=source for every kernel since 2026-11-02.
+  setSchedulingPreference(Sched::Source);
+
   // Scalar operations use SGPR (but we legalize through VGPR for simplicity
   // in phase 2; scalar promotion can come later).
   // A lane mask lives in a predicate register, so i1 must be PRED-class: an i1

@@ -89,6 +89,14 @@ unsigned LGGPUScheduleDAGMILive::peakVGPR(const IntervalPressure &Pressure) cons
   return Pressure.MaxSetPressure[PSet];
 }
 
+unsigned LGGPUScheduleDAGMILive::measurePeak() {
+  // The peak of the region *before* scheduling, which is what ScheduleDAGMILive computes while building the DAG
+  // ("Register pressure for the entire scheduling region before scheduling", MachineScheduler.h).  For the 112-block
+  // int8 kernel this reads 25 -- the source order keeps a load next to its use, so very few values are ever live at
+  // once -- against 209 after the generic scheduler has hoisted the loads across the region.
+  return peakVGPR(getRegPressure());
+}
+
 bool LGGPUScheduleDAGMILive::shouldRevert(unsigned Before, unsigned After) const {
   // No measurement, no decision: leave the schedule alone rather than guess.
   if (Before == 0 || After == 0)
@@ -105,23 +113,24 @@ bool LGGPUScheduleDAGMILive::shouldRevert(unsigned Before, unsigned After) const
   if (After > Line)
     return true;
 
-  // Otherwise the only thing a raised peak can still cost is a resident wave.  Allocation granularity is 4 registers;
-  // below that the count does not change how many waves fit.
+  // The rest is AMDGPU's rule (GCNSchedStage::shouldRevertScheduling, GCNSchedStrategy.cpp:1667): a schedule that drops
+  // the region below the occupancy the machine function is being compiled for is not worth its shorter critical path.
+  // The target occupancy comes from LGGPUMachineFunctionInfo, not from the register class -- the class says how many
+  // registers exist (256), the machine function says how many the chip wants to keep resident (two waves here, so 128
+  // per wave).  Those are different numbers and only the second one is a decision.
+  const auto *MFI = MF.getInfo<LGGPUMachineFunctionInfo>();
+  const unsigned TargetWaves = MFI ? MFI->getOccupancy() : 1;
+
+  // Allocation granularity is 4 registers; below that the count does not change how many waves fit.  Waves are counted
+  // against the register file, then capped at the target: a region that fits two waves is as good as one that fits nine,
+  // because the machine will not keep nine.
   auto Waves = [NumVGPRs](unsigned Used) {
     const unsigned Granule = (Used + 3) & ~3u;
     return Granule ? NumVGPRs / Granule : NumVGPRs;
   };
-  return Waves(After) < Waves(Before);
-}
-
-unsigned LGGPUScheduleDAGMILive::measurePeak() {
-  // The peak of the region *before* scheduling, which is what ScheduleDAGMILive computes while building the DAG
-  // ("Register pressure for the entire scheduling region before scheduling", MachineScheduler.h).  For the 112-block
-  // int8 kernel this reads 25 -- the source order keeps a load next to its use, so very few values are ever live at
-  // once -- against 209 after the generic scheduler has hoisted the loads across the region.  An earlier version of
-  // this function discarded that reading as "the entry pressure" and tried to recompute it with a tracker; that was
-  // wrong, and it hid the decision the check was built to make.
-  return peakVGPR(getRegPressure());
+  const unsigned WavesBefore = std::min(TargetWaves, Waves(Before));
+  const unsigned WavesAfter = std::min(TargetWaves, Waves(After));
+  return WavesAfter < WavesBefore;
 }
 
 void LGGPUScheduleDAGMILive::revertTo(MachineInstr *) {
