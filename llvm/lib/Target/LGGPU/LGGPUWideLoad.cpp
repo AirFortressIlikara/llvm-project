@@ -215,6 +215,7 @@ public:
     DenseSet<const Value *> AssumedAligned;
     collectAssumedAligned(F, AssumedAligned);
     SmallVector<LoadInst *, 8> Doomed;
+    SmallVector<StoreInst *, 8> DoomedStores;
     SmallVector<std::pair<LoadInst *, unsigned>, 8> Lanes; // load, lane index
 
     bool Changed = false;
@@ -287,8 +288,71 @@ public:
       }
     }
 
+    // Stores mirror the loads.  A kernel that reads four contiguous words and writes four back currently gets one wide read
+    // and four narrow writes, which is half the transformation: the same four-word run at the same base becomes one
+    // store_v_flat_b128, selected by the same rule as the load (LGGPUISelDAGToDAG.cpp STORE_V_FLAT_B128).
+    for (BasicBlock &BB : F) {
+      SmallVector<StoreInst *, 8> Stores;
+      for (Instruction &I : BB) {
+        auto *SI = dyn_cast<StoreInst>(&I);
+        if (!SI || !SI->isSimple() || !SI->getValueOperand()->getType()->isIntegerTy(32) ||
+            SI->getValueOperand()->getType()->isVectorTy()) {
+          if (I.mayReadOrWriteMemory())
+            Stores.clear();
+          continue;
+        }
+        Stores.push_back(SI);
+        if (Stores.size() > 4)
+          Stores.erase(Stores.begin());
+        if (Stores.size() != 4)
+          continue;
+
+        Value *Common = nullptr;
+        bool Ok = true;
+        for (unsigned k = 0; k != 4 && Ok; ++k) {
+          Value *B = nullptr;
+          uint64_t O = 0;
+          if (k == 0) {
+            if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B, O)) {
+              B = Stores[k]->getPointerOperand();
+              O = 0;
+            }
+          } else if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B, O)) {
+            Ok = false;
+          }
+          if (!Ok)
+            break;
+          if (O != 4ull * k)
+            Ok = false;
+          if (k == 0)
+            Common = B;
+          else if (B != Common)
+            Ok = false;
+        }
+        if (!Ok || !Common)
+          continue;
+        if (alignmentOf(Common, DL, &AC, &AssumedAligned).value() < 16)
+          continue;
+
+        // Build at the LAST store: the four values are computed between the first and the last one, so inserting the vector
+        // assembly before the first would use values that do not dominate it.
+        IRBuilder<> B(Stores[3]);
+        auto *VecTy = FixedVectorType::get(Type::getInt32Ty(F.getContext()), 4);
+        Value *Vec = PoisonValue::get(VecTy);
+        for (unsigned k = 0; k != 4; ++k)
+          Vec = B.CreateInsertElement(Vec, Stores[k]->getValueOperand(), B.getInt32(k));
+        B.CreateAlignedStore(Vec, Common, Align(16));
+        for (unsigned k = 0; k != 4; ++k)
+          DoomedStores.push_back(Stores[k]);
+        Stores.clear();
+        Changed = true;
+      }
+    }
+
     for (LoadInst *LI : Doomed)
       LI->eraseFromParent();
+    for (StoreInst *SI : DoomedStores)
+      SI->eraseFromParent();
     return Changed;
   }
 };
