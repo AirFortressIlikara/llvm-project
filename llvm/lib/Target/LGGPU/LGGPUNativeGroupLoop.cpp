@@ -167,11 +167,19 @@ static llvm::cl::opt<bool> StoreRows(
     llvm::cl::desc("Store a widened value through 128-bit rows"),
     llvm::cl::Hidden, llvm::cl::init(true));
 
+// Default 1 (scalar), not 0 (choose per kernel).
+//
+// A width above one is not a local optimisation: it changes how many work-items one iteration of the loop covers, and
+// therefore what the *launcher* must have put in the geometry record.  A launcher that does not implement wide items --
+// the ONNX Runtime provider is one -- silently gets a kernel that does sixteen times the work.  Measured 2026-11-13:
+// the 112-block int8 GEMM picked 16 here and ran the whole GEMM body sixteen times per work-group, which was the second
+// half of D28 (journal/lg200/d28-wide-items-20261113.md).  The auto-pick remains available as -lggpu-wide-items=0, and
+// the streaming kernels in journal section 86.21 keep their widths by asking for them explicitly (4, 8, 16).
 static llvm::cl::opt<unsigned> WideItems(
     "lggpu-wide-items",
     llvm::cl::desc("Work-items one lane handles per iteration "
-                   "(0 = choose per kernel, 1 = scalar)"),
-    llvm::cl::init(0));
+                   "(0 = choose per kernel, 1 = scalar, the default)"),
+    llvm::cl::init(1));
 
 // Auto width: a kernel that reads two arrays and writes one moves twelve bytes
 // per item, and doubling the items per lane halves the number of group
