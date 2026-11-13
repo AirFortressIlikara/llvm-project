@@ -380,7 +380,12 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           // is consumed by constant-index extracts, and instruction selection already knows how to
           // turn that pair into one load_sm_matrix_x4.  Leaving it out of this set is what made the
           // lowering abort with "narrow vector ... call is not implemented" (journal 910.5).
+          //
+          // The scalar flat rows join for the same reason and with the same failure when left out: they deliver a native quad
+          // from SGPRs -- one instruction for the whole wave -- and its consumers read it by constant index, so it is not a
+          // per-lane vector the lane rewrite should split.
           IsBufferRow = N.contains(".buffer.") || N.contains("buffer.descriptor") ||
+                        N.contains("load.scalar.flat.") ||
                         N.contains("load.sm.matrix.x4");
         }
       auto *LI = dyn_cast<LoadInst>(&I);
@@ -2133,6 +2138,9 @@ public:
         if (const Function *Callee = CB->getCalledFunction()) {
           StringRef N = Callee->getName();
           return N == "llvm.lggpu.load.buffer.b128.off" ||
+                 N == "llvm.lggpu.load.scalar.flat.w4" ||
+                 N == "llvm.lggpu.load.scalar.flat.w8" ||
+                 N == "llvm.lggpu.load.scalar.flat.w16" ||
                  N == "llvm.lggpu.buffer.descriptor" ||
                  N == "llvm.lggpu.buffer.descriptor64";
         }
