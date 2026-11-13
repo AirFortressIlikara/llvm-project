@@ -1,13 +1,18 @@
 //===-- LGGPURegisterInfo.cpp - LGGPU Register Information ----------------===//
 #include "LGGPURegisterInfo.h"
+#include "LGGPUMachineFunctionInfo.h"
 #include "LGGPUSubtarget.h"
 #include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/Support/Debug.h"
+#include "llvm/Support/raw_ostream.h"
 
 #define GET_REGINFO_ENUM
 #define GET_REGINFO_TARGET_DESC
 #include "LGGPUGenRegisterInfo.inc"
 
 using namespace llvm;
+
+#define DEBUG_TYPE "lggpu-mfi"
 
 LGGPURegisterInfo::LGGPURegisterInfo() : LGGPUGenRegisterInfo(0) {}
 
@@ -60,4 +65,29 @@ bool LGGPURegisterInfo::eliminateFrameIndex(
     RegScavenger *RS) const {
   // Phase 2: no stack frame. This should never be called for valid kernels.
   llvm_unreachable("frame index elimination not expected in phase 2");
+}
+
+unsigned
+LGGPURegisterInfo::getRegPressureSetLimit(const MachineFunction &MF,
+                                          unsigned Idx) const {
+  unsigned Limit = LGGPUGenRegisterInfo::getRegPressureSetLimit(MF, Idx);
+
+  // Only the class whose registers are the wave's own is capped; every other set keeps the generated limit.
+  const int *VGPRSets = getRegClassPressureSets(&LGGPU::VGPRRegClass);
+  if (!VGPRSets)
+    return Limit;
+
+  for (const int *S = VGPRSets; *S >= 0; ++S) {
+    if (static_cast<unsigned>(*S) != Idx)
+      continue;
+    const auto *MFI = MF.getInfo<LGGPUMachineFunctionInfo>();
+    if (!MFI)
+      return Limit;
+    // Never raise the generated limit: the budget can only be tighter than the register file.
+    unsigned Capped = std::min(Limit, MFI->getVGPRBudget());
+    LLVM_DEBUG(dbgs() << "lggpu-mfi: pset " << Idx << " limit " << Limit
+                      << " -> " << Capped << '\n');
+    return Capped;
+  }
+  return Limit;
 }
