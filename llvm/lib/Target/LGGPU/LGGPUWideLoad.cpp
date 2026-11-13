@@ -133,6 +133,15 @@ static bool isMultipleOfFour(Value *V) {
           if (CI->getZExtValue() % 4 == 0)
             return true;
     }
+    if (BO->getOpcode() == Instruction::Add) {
+      // Two multiples of four add to a multiple of four.  Without this the common GEMV index
+      // `(column * blocks + block) * 4` -- which instcombine distributes into `column*224 + block*4`
+      // -- is not recognised, and the merge keeps four separate word loads.  That was the whole gap
+      // between 7.5 and 2 instructions per weight in journal/lg200/gemv-q4w-state-20261113.md.
+      if (isMultipleOfFour(BO->getOperand(0)) &&
+          isMultipleOfFour(BO->getOperand(1)))
+        return true;
+    }
   }
   if (auto *CI = dyn_cast<ConstantInt>(V))
     return CI->getZExtValue() % 4 == 0;
@@ -154,6 +163,19 @@ static Align alignmentOf(Value *V, const DataLayout &DL,
     Align Base = alignmentOf(GEP->getPointerOperand(), DL, AC, AssumedAligned);
     // A constant element index keeps whatever the base promised when it is a multiple of the element count that fills 16
     // bytes; a runtime index only keeps it when it is provably a multiple of four i32 elements.
+    // A byte GEP with a constant byte offset keeps the base's alignment whenever the offset is a
+    // multiple of 16 -- and, for the purposes of a 16-byte-aligned base, whenever it is a multiple
+    // of 4 provided the base is at least 16 (which the caller checks).  This is the shape the four
+    // consecutive word loads actually take: one i32 GEP for the block, then i8 GEPs at 4, 8 and 12.
+    if (GEP->getNumIndices() == 1 &&
+        GEP->getSourceElementType()->isIntegerTy(8)) {
+      if (auto *CI = dyn_cast<ConstantInt>(GEP->getOperand(1))) {
+        if (CI->getSExtValue() % 4 == 0)
+          return Base;
+        return std::min(Base, Align(4));
+      }
+      return std::min(Base, Align(4));
+    }
     if (GEP->getNumIndices() == 1 &&
         GEP->getSourceElementType()->isIntegerTy(32)) {
       if (auto *CI = dyn_cast<ConstantInt>(GEP->getOperand(1))) {
