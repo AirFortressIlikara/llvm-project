@@ -82,7 +82,13 @@ static bool isMultipleOfFourConstant(Value *V) {
   return CI && CI->getZExtValue() % 4 == 0;
 }
 
-static bool isMultipleOfFour(Value *V) {
+static bool isMultipleOfFour(Value *V, unsigned Depth = 0) {
+  // A phi's entry value can itself be a sum of multiples of four (the q4 GEMM's is an `or disjoint`
+  // of two such terms), so the entry test has to recurse.  The depth cap is what keeps that safe: a
+  // step `add(phi, 128)` leads back to the phi, and without a bound the recursion is an infinite
+  // descent -- measured as a compiler segfault on an earlier form of this code.
+  if (Depth > 8)
+    return false;
   // Loop strength reduction turns `i * 4` into a phi that starts at zero and is bumped by four each trip:
   //
   //   %lsr.iv1      = phi i32 [ %lsr.iv.next2, %loop ], [ 0, %entry ]
@@ -98,7 +104,7 @@ static bool isMultipleOfFour(Value *V) {
       // rejecting that kept the merge off the exact kernel this pass exists for.  Bounded on
       // purpose -- recursing back into the phi is an infinite descent, measured as a compiler
       // segfault before this was split out.
-      bool EntryOk = isMultipleOfFourConstant(In);
+      bool EntryOk = isMultipleOfFourConstant(In) || isMultipleOfFour(In, Depth + 1);
       if (!EntryOk)
         if (auto *Mul = dyn_cast<BinaryOperator>(In))
           if (Mul->getOpcode() == Instruction::Mul && (Value *)Mul != (Value *)Phi)
@@ -124,7 +130,7 @@ static bool isMultipleOfFour(Value *V) {
   // The index reaches the GEP through an integer extension in practice (`zext (shl i, 2)`), so look through casts rather
   // than only at the immediate operand.
   if (auto *Cast = dyn_cast<CastInst>(V))
-    return isMultipleOfFour(Cast->getOperand(0));
+    return isMultipleOfFour(Cast->getOperand(0), Depth + 1);
   if (auto *BO = dyn_cast<BinaryOperator>(V)) {
     if (BO->getOpcode() == Instruction::Shl) {
       if (auto *CI = dyn_cast<ConstantInt>(BO->getOperand(1)))
@@ -157,8 +163,8 @@ static bool isMultipleOfFour(Value *V) {
       // the q4 GEMM's index came out `or disjoint (rp*stride), (lane*4)`, the base's alignment fell
       // back to 4, and the four packed word loads never merged into one 128-bit load
       // (journal/lg200/q4-from-cl-three-builds-20261113.md).
-      if (isMultipleOfFour(BO->getOperand(0)) &&
-          isMultipleOfFour(BO->getOperand(1)))
+      if (isMultipleOfFour(BO->getOperand(0), Depth + 1) &&
+          isMultipleOfFour(BO->getOperand(1), Depth + 1))
         return true;
     }
   }
