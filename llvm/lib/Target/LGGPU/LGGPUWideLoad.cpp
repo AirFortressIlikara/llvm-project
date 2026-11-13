@@ -146,11 +146,17 @@ static bool isMultipleOfFour(Value *V) {
           if (CI->getZExtValue() % 4 == 0)
             return true;
     }
-    if (BO->getOpcode() == Instruction::Add) {
+    if (BO->getOpcode() == Instruction::Add || BO->getOpcode() == Instruction::Or) {
       // Two multiples of four add to a multiple of four.  Without this the common GEMV index
       // `(column * blocks + block) * 4` -- which instcombine distributes into `column*224 + block*4`
       // -- is not recognised, and the merge keeps four separate word loads.  That was the whole gap
       // between 7.5 and 2 instructions per weight in journal/lg200/gemv-q4w-state-20261113.md.
+      //
+      // `or` is the same test: instcombine rewrites a disjoint sum into `or disjoint`, and when both
+      // operands are multiples of four the union of their set bits is too.  Measured: without this
+      // the q4 GEMM's index came out `or disjoint (rp*stride), (lane*4)`, the base's alignment fell
+      // back to 4, and the four packed word loads never merged into one 128-bit load
+      // (journal/lg200/q4-from-cl-three-builds-20261113.md).
       if (isMultipleOfFour(BO->getOperand(0)) &&
           isMultipleOfFour(BO->getOperand(1)))
         return true;
