@@ -168,10 +168,18 @@ void LGGPUScheduleDAGMILive::schedule() {
   const unsigned After =
       std::max(peakVGPR(getBotPressure()), peakVGPR(getTopPressure()));
 
-  if (::getenv("LGGPU_SCHED_STAGE_TRACE"))
-    errs() << "LGGPU stage: saved=" << SavedOrder.size()
-           << " before=" << Before << " after=" << After
-           << " revert=" << shouldRevert(Before, After) << "\n";
+  if (::getenv("LGGPU_SCHED_STAGE_TRACE")) {
+    errs() << "LGGPU stage: saved=" << SavedOrder.size() << " before=" << Before
+           << " after=" << After << " revert=" << shouldRevert(Before, After) << "\n";
+    const auto &MaxP = getBotPressure().MaxSetPressure;
+    for (unsigned I = 0; I < MaxP.size(); ++I) {
+      const unsigned Limit = RegClassInfo->getRegPressureSetLimit(I);
+      if (MaxP[I])
+        errs() << "   after set [" << I << ":" << TRI->getRegPressureSetName(I)
+               << "]=" << MaxP[I] << " limit=" << Limit
+               << (MaxP[I] > Limit ? "  OVER" : "") << "\n";
+    }
+  }
 
   if (!shouldRevert(Before, After))
     return;
