@@ -1363,7 +1363,7 @@ def LGGPUMma323216U8I8Acc : Builtin {
 def LGGPUMma323216U8U8Acc : Builtin {
   let Spellings = ["__builtin_lggpu_mma_323216_u8_u8_acc"];
   let Attributes = [NoThrow, Const, CustomTypeChecking];
-  let Prototype = "void(...)";
+  let Prototype = "int(...)";
 }
 
 def ElementwiseAbs : Builtin {
