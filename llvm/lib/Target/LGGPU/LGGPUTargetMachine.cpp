@@ -29,6 +29,7 @@ LLVMInitializeLGGPUTarget() {
   initializeLGGPUSIMTControlPass(*PassRegistry::getPassRegistry());
   initializeLGGPUIfConvertPass(*PassRegistry::getPassRegistry());
   initializeLGGPUVectorScalarizePass(*PassRegistry::getPassRegistry());
+  initializeLGGPUWideLoadPass(*PassRegistry::getPassRegistry());
   initializeLGGPUUniformControlPass(*PassRegistry::getPassRegistry());
 }
 
@@ -130,6 +131,10 @@ void LGGPUPassConfig::addIRPasses() {
   addPass(createLGGPUIfConvertPass());
   addPass(createLGGPUSIMTControlPass());
   addPass(createLGGPUVectorScalarizePass());
+  // Runs after the scalariser on purpose: the scalariser takes vector values apart, so a wide load merged before it would be
+  // undone.  This is the last point at which the IR still knows the target, which is why the merge lives here at all -- the
+  // vectoriser that would normally do it runs in the clang stage against a spir64 triple and never sees this machine.
+  addPass(createLGGPUWideLoadPass());
   // Those two lower narrow values by introducing fresh narrow arithmetic of
   // their own, so the promotion has to run again after them.
   addPass(createLGGPUNarrowIntOpsPass());

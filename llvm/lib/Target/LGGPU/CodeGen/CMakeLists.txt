@@ -20,6 +20,7 @@ add_llvm_component_library(LLVMLGGPUCodeGen
   ../LGGPUSubtarget.cpp
   ../LGGPUMachineFunctionInfo.cpp
   ../LGGPUSchedStrategy.cpp
+  ../LGGPUWideLoad.cpp
   ../LGGPUTargetMachine.cpp
 
   LINK_COMPONENTS
