@@ -285,6 +285,14 @@ let TargetPrefix = "lggpu" in {
   def int_lggpu_bperm_sm_i32 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty, llvm_i32_ty],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
 
+  // Four-byte dot product: d = sum over the four packed bytes of (signed first source) x (unsigned
+  // second source).  The instruction table documents it as a pure product sum -- the destination is
+  // not read -- and the hardware additionally adds the scalar LO[23:16] selects, which callers must
+  // keep at zero.  LGGPUDot4 emits this call for the shape the selector can no longer recognise.
+  // The third operand is the signedness pair: bit 1 = first source signed, bit 0 = second signed.
+  def int_lggpu_dp4a : Intrinsic<[llvm_i32_ty], [llvm_i32_ty, llvm_i32_ty, llvm_i32_ty],
+      [IntrNoMem, IntrWillReturn]>;
+
   // Narrow loads return the sign/zero extended i32; narrow stores use
   // only the low byte/half of their i32 data operand.
   def int_lggpu_load_sm_u8 : Intrinsic<[llvm_i32_ty], [llvm_i32_ty],

@@ -31,6 +31,7 @@ LLVMInitializeLGGPUTarget() {
   initializeLGGPUVectorScalarizePass(*PassRegistry::getPassRegistry());
   initializeLGGPUWideLoadPass(*PassRegistry::getPassRegistry());
   initializeLGGPUMatrixizePass(*PassRegistry::getPassRegistry());
+  initializeLGGPUDot4Pass(*PassRegistry::getPassRegistry());
   initializeLGGPUUniformControlPass(*PassRegistry::getPassRegistry());
 }
 
@@ -149,6 +150,9 @@ void LGGPUPassConfig::addIRPasses() {
   // turns kernel arguments into the values it matches.  It fires only on the shape that is provably equivalent to the tensor
   // row -- see the header for why a looser match would be wrong.
   addPass(createLGGPUMatrixizePass());
+  // The four-byte dot product must be captured before selection: by then the byte extraction has
+  // been folded into a bit-field extract and the selector's matcher cannot see it.
+  addPass(createLGGPUDot4Pass());
 }
 
 void LGGPUPassConfig::addPreEmitPass() {

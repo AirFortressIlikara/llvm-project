@@ -2394,6 +2394,27 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   // pretending to be ordinary arithmetic or a software function call.
   if (N->getOpcode() == ISD::INTRINSIC_WO_CHAIN) {
     auto *ID = dyn_cast<ConstantSDNode>(N->getOperand(0));
+    if (ID && ID->getZExtValue() == Intrinsic::lggpu_dp4a) {
+      // Emitted by LGGPUDot4.  This is a WO_CHAIN node, so the arguments start at operand 1:
+      // <wordA, wordB, signednessPair>.  GA11 is the zero register because the instruction table
+      // documents dp4a as a pure product sum, and LO[23:16] is left selecting s0 by the caller.
+      auto *Kind = dyn_cast<ConstantSDNode>(N->getOperand(3));
+      unsigned Row = LGGPU::V_DP4A_I8_U8_I32;
+      if (Kind)
+        switch (Kind->getZExtValue()) {
+        case 0: Row = LGGPU::V_DP4A_U8_U8_I32; break;
+        case 1: Row = LGGPU::V_DP4A_U8_I8_I32; break;
+        case 2: Row = LGGPU::V_DP4A_I8_U8_I32; break;
+        default: Row = LGGPU::V_DP4A_I8_I8_I32; break;
+        }
+      SDLoc DL(N);
+      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
+                       N->getOperand(2), CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+                       CurDAG->getTargetConstant(0, DL, MVT::i32),
+                       CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(Row, DL, MVT::i32, Ops));
+      return;
+    }
     // No case for lggpu_cvt_f16_i16 / u16 on purpose.  Their intrinsic declarations
     // exist, but the ISA table records for v_fcvt_f16_i16 that on this silicon the
     // destination register is NOT written ("A pre-loaded 0xa5a5a5a5 survives every
