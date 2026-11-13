@@ -33,6 +33,13 @@ public:
   createMachineFunctionInfo(BumpPtrAllocator &Allocator, const Function &F,
                             const TargetSubtargetInfo *STI) const override;
 
+  /// Selects a machine scheduler for one function.  This is the seam a per-chip scheduling difference has to go through:
+  /// the decision belongs to the machine function (its subtarget and its attributes), not to a global command-line flag,
+  /// which is how the other GPU backend in this tree does it.  Returning nullptr keeps the generic scheduler, and that is
+  /// the default here -- no chip opts in until there is a measurement saying it should.
+  ScheduleDAGInstrs *
+  createMachineScheduler(MachineSchedContext *C) const override;
+
   TargetLoweringObjectFile *getObjFileLowering() const override {
     return TLOF.get();
   }

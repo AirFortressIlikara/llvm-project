@@ -58,6 +58,25 @@ public:
   // measured latencies instead of a constant.
   bool enableMachineSchedDefaultSched() const override { return false; }
 
+  // ---- register budget -------------------------------------------------
+  //
+  // These two quantities belong to the chip, not to a kernel and not to a scheduler, so they live here rather than in the
+  // machine-function info that consumes them.  The reason to have them as accessors at all, when the value is currently the
+  // same for every processor this backend defines, is that a register file is exactly the kind of thing that differs
+  // between ISA versions (the way AMDGPU's gfx11/gfx12 differ in their VGPR accounting), and a caller that reads the chip
+  // through an accessor does not have to change when one appears.
+  //
+  // Both defined processors share the register class in generated/LGGPURegisterInfo.td (V0..V255), so the count below is a
+  // property of that definition and not a guess per chip.  When a processor with a different file appears, this is the one
+  // place that has to learn about it -- and nothing should be added here ahead of the evidence.
+
+  /// VGPRs one SIMD holds.
+  unsigned getVGPRsPerSIMD() const { return 256; }
+
+  /// Waves the target wants resident on one SIMD; the per-wave budget is VGPRsPerSIMD / this.
+  unsigned getDefaultOccupancy() const { return 2; }
+
+
   const LGGPUInstrInfo *getInstrInfo() const override { return &InstrInfo; }
   const LGGPURegisterInfo *getRegisterInfo() const override {
     return &RegInfo;

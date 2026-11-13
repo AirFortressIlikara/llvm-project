@@ -61,6 +61,24 @@ MachineFunctionInfo *LGGPUTargetMachine::createMachineFunctionInfo(
                                                                    F, STI);
 }
 
+// Per-function scheduling choice, in the shape the other GPU backend uses: the decision is read from the machine function
+// rather than from a global flag, so it can differ per subtarget and per function.  The attribute is honoured only when it
+// names the one strategy this target has; an unknown value falls back to the generic scheduler rather than failing, because
+// a scheduler choice should never be able to break compilation.
+//
+// Nothing opts in today.  The default is nullptr (generic scheduler), so this changes no generated code; it exists so that a
+// per-chip or per-kernel difference has somewhere to be expressed when a measurement calls for one.  No processor name is
+// special-cased here on purpose -- neither of the two processors this backend defines has been measured to need a different
+// scheduler, and inventing that distinction ahead of evidence is what the note in LGGPUSubtarget.h warns against.
+ScheduleDAGInstrs *
+LGGPUTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
+  const Function &F = C->MF->getFunction();
+  if (F.getFnAttribute("lggpu-sched-strategy").getValueAsString() != "occ")
+    return nullptr;
+
+  return new ScheduleDAGMILive(C, std::make_unique<LGGPUSchedStrategy>(C));
+}
+
 namespace {
 class LGGPUPassConfig : public TargetPassConfig {
 public:

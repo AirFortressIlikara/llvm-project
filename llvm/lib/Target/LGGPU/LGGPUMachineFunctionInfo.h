@@ -27,7 +27,13 @@
 
 namespace llvm {
 
+class LGGPUSubtarget;
+
 class LGGPUMachineFunctionInfo : public MachineFunctionInfo {
+  /// The chip this function is being compiled for.  Held so that the budget can be recomputed if the residency target
+  /// changes, without the caller having to pass the subtarget in again.
+  const LGGPUSubtarget *Subtarget = nullptr;
+
   /// Waves the target wants resident on one SIMD.  Two is the value that forces the tightest budget this target is known
   /// to sustain; one is what a kernel gets when it uses more than half the register file.
   unsigned Occupancy;
