@@ -356,6 +356,29 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::STORE, MVT::v4f32, Legal);
   setOperationAction(ISD::BITCAST, MVT::v4f32, Legal);
   setOperationAction(ISD::BITCAST, MVT::v4i32, Legal);
+
+  // The comment above says the legalizer splits vector arithmetic into scalar operations -- but saying so does not make
+  // it happen: every operation on a type with a register class defaults to Legal, so `mul v4i32` reached instruction
+  // selection unchanged and aborted with "Cannot select: t86: v4i32 = mul nsw" as soon as anything upstream formed a
+  // vector.  Marking the arithmetic Expand is what actually does the splitting, and it leaves the wide loads and stores,
+  // which are declared Legal above, untouched.  Without this, wide memory is unusable: any pass that vectorises the
+  // surrounding arithmetic kills the compilation.
+  for (MVT VT : {MVT::v3i32, MVT::v4i32, MVT::v4f32}) {
+    for (unsigned Op : {ISD::ADD, ISD::SUB, ISD::MUL, ISD::SDIV, ISD::UDIV,
+                        ISD::SREM, ISD::UREM, ISD::AND, ISD::OR, ISD::XOR,
+                        ISD::SHL, ISD::SRL, ISD::SRA, ISD::FADD, ISD::FSUB,
+                        ISD::FMUL, ISD::FDIV, ISD::FREM}) {
+      // Loads, stores and bitcasts are deliberately excluded: those are the rows that exist wide.
+      setOperationAction(Op, VT, Expand);
+    }
+  }
+
+  // A three-element vector is a legal load width here (the b96 row) but there is no BUILD_VECTOR row for it, and the
+  // legalizer will not invent one: once anything upstream forms v3i32 the compilation stops at
+  // "Cannot select: v3i32 = BUILD_VECTOR".  Expanding the construction keeps the b96 load reachable from IR that asks
+  // for it explicitly while letting the legalizer take apart a v3 that some pass formed on its own.
+  setOperationAction(ISD::BUILD_VECTOR, MVT::v3i32, Expand);
+  setOperationAction(ISD::CONCAT_VECTORS, MVT::v3i32, Expand);
   setOperationAction(ISD::LOAD, MVT::i32, Legal);
   setOperationAction(ISD::LOAD, MVT::f32, Legal);
   setOperationAction(ISD::STORE, MVT::i32, Legal);

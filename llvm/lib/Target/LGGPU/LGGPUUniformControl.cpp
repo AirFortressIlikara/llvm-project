@@ -28,6 +28,27 @@ public:
     return Query->hasFnAttribute("lggpu-opencl-kernarg-base");
   }
 
+  /// Tell the cost model what this machine actually has.
+  ///
+  /// Without this, BasicTTI answers from the register classes it can see and the vectorizer sees no wide registers, so it
+  /// declines to form them.  That is the state the OpenCL path is in from the other side as well: it compiles the IR with a
+  /// spir64 cost model, so nothing target-aware ever runs.  The 128-bit register class exists here (VGPR128, used by the
+  /// b96/b128 rows), and declaring it makes the width reachable -- the arithmetic on those vectors is expanded to scalars,
+  /// which the lowering now does explicitly, so a wide value costs one load or store and no ALU rows.
+  unsigned getNumberOfRegisters(unsigned ClassID) const override {
+    if (ClassID == 1) // vector registers
+      return 256;
+    return BasicTTIImpl::getNumberOfRegisters(ClassID);
+  }
+
+  TypeSize getRegisterBitWidth(TargetTransformInfo::RegisterKind K) const override {
+    if (K == TargetTransformInfo::RGK_FixedWidthVector)
+      return TypeSize::getFixed(128);
+    if (K == TargetTransformInfo::RGK_Scalar)
+      return TypeSize::getFixed(32);
+    return BasicTTIImpl::getRegisterBitWidth(K);
+  }
+
   InstructionUniformity getInstructionUniformity(const Value *V) const override {
     if (!F.hasFnAttribute("lggpu-opencl-kernarg-base"))
       return BasicTTIImpl::getInstructionUniformity(V);
