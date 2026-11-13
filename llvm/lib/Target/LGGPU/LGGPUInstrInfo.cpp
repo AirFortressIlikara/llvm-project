@@ -43,20 +43,28 @@ LGGPUInstrInfo::LGGPUInstrInfo(const LGGPUSubtarget &STI)
 static constexpr unsigned SPILL_BASE = 0x1000;  // clear of the staged operand areas
 static constexpr unsigned SPILL_LANE_SHIFT = 3; // 8 bytes per lane inside a slab
 static constexpr unsigned SPILL_SLAB_SHIFT = 8; // 256 bytes per slot index (32 lanes)
-// The budget is bounded by the scratch OBJECT the launcher allocates, and that is
-// larger than the vendor kernels' footprint: a probe that stores a lane word at
-// SMOFF + lane*4 and reads it back returns the same value at 0x1000, 0x4000,
-// 0x8000, 0x10000 and 0x20000, and lggpu_kcd_launch.c allocates SCRATCH_BYTES =
-// 0x20000 (journal section 179).  An index of 495 would therefore still be inside
-// the object (0x1000 + 495*256 + 31*8 = 0x1fff8).
+// The budget is bounded by the shared object the launcher allocates, not by the vendor kernels'
+// footprint.  `lggpu_kcd_launch.c` allocates SCRATCH_BYTES = 0x20000 (128 KiB), and a probe that
+// stores a lane word at SMOFF + lane*4 and reads it back returns the same value at 0x1000, 0x4000,
+// 0x8000, 0x10000 and 0x20000 (journal section 179), so the whole object is addressable.
 //
-// The budget nevertheless stays at 48 slabs, because the spill path itself is only
-// validated inside that range: with the area widened, a 16x8 kstep-6 kernel
-// compiles (36 operand words plus 128 accumulators is 272 registers, so it spills
-// heavily) and then computes the wrong answer (bad=8192 at 512^3) at 35 GFLOPS.
-// Refusing to compile is better than miscompiling, and a spilling kernel is not a
-// route to the throughput goal anyway (journal sections 179 and 180).
-static constexpr unsigned SPILL_MAX_SLOT = 47;
+// The bound used to be 47 slabs, justified by "widening it makes a 16x8 kstep-6 kernel compute the
+// wrong answer at 512^3 (bad=8192)".  That justification does not generalise: the 112-block int8
+// GEMM built with -pre-RA-sched=list-ilp spills 450 distinct slots (highest address 0x1d1f8, inside
+// the object) and is exact on hardware, 0 of 1048576 (2026-11-13, journal
+// spill-window-is-128k-20261113.md).  So the bound is derived from the object, and the layout is
+// checked statically instead of being limited to the range one kernel happened to validate.
+//
+// The 512^3 failure is still unexplained and stays an open defect; it is not evidence for a 47-slot
+// limit, and a kernel that refuses to compile is not safer than one that runs and is measured.
+static constexpr unsigned SCRATCH_BYTES = 0x20000;
+static constexpr unsigned SPILL_MAX_SLOT =
+    (SCRATCH_BYTES - SPILL_BASE - 32 * (1u << SPILL_LANE_SHIFT)) / (1u << SPILL_SLAB_SHIFT);
+static_assert(SPILL_BASE + (SPILL_MAX_SLOT << SPILL_SLAB_SHIFT) +
+                      32 * (1u << SPILL_LANE_SHIFT) <=
+                  SCRATCH_BYTES,
+              "the spill layout must stay inside the object the launcher allocates");
+  // EXPERIMENT: derived bound
 
 /// True for the 64-bit pair class: the scratch has a b64 row for it, and a b32
 /// row laid those two registers out separately (the verifier rejected the pair).
