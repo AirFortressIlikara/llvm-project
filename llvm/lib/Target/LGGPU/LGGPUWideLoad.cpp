@@ -30,6 +30,8 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
@@ -123,9 +125,12 @@ static bool isMultipleOfFour(Value *V) {
 /// `llvm.assume((ptrtoint p & 15) == 0)` on every buffer pointer it creates, for the reason recorded in the resource
 /// allocator (4096-byte BOs).
 static Align alignmentOf(Value *V, const DataLayout &DL,
-                         AssumptionCache *AC) {
+                         AssumptionCache *AC,
+                         const DenseSet<const Value *> *AssumedAligned) {
+  if (AssumedAligned && AssumedAligned->contains(V))
+    return Align(16);
   if (auto *GEP = dyn_cast<GetElementPtrInst>(V)) {
-    Align Base = alignmentOf(GEP->getPointerOperand(), DL, AC);
+    Align Base = alignmentOf(GEP->getPointerOperand(), DL, AC, AssumedAligned);
     // A constant element index keeps whatever the base promised when it is a multiple of the element count that fills 16
     // bytes; a runtime index only keeps it when it is provably a multiple of four i32 elements.
     if (GEP->getNumIndices() == 1 &&
@@ -144,6 +149,44 @@ static Align alignmentOf(Value *V, const DataLayout &DL,
   return getKnownAlignment(V, DL, nullptr, AC);
 }
 
+/// Collect pointers that an `llvm.assume` in this function declares 16-byte aligned.
+///
+/// The assumptions added by the OpenCL lowering have the shape (`ptrtoint p & 15) == 0`, and getKnownAlignment does not see
+/// through them when the pointer is an inttoptr of a loaded value -- which is exactly how a buffer argument arrives.  Rather
+/// than rely on that inference, read the assumptions directly: the claim and its use then sit in the same pass, and the
+/// evidence for the claim is the driver's 4096-byte allocation (lggpu_resource.c:61).
+static void collectAssumedAligned(Function &F, DenseSet<const Value *> &Aligned) {
+  for (Instruction &I : instructions(F)) {
+    auto *Assume = dyn_cast<IntrinsicInst>(&I);
+    if (!Assume || Assume->getIntrinsicID() != Intrinsic::assume ||
+        Assume->arg_size() != 1)
+      continue;
+    auto *Cmp = dyn_cast<ICmpInst>(Assume->getArgOperand(0));
+    if (!Cmp || !Cmp->isEquality())
+      continue;
+    Value *L = Cmp->getOperand(0), *R = Cmp->getOperand(1);
+    if (isa<Constant>(L))
+      std::swap(L, R);
+    auto *And = dyn_cast<BinaryOperator>(L);
+    if (!And || And->getOpcode() != Instruction::And)
+      continue;
+    Value *P = And->getOperand(0), *M = And->getOperand(1);
+    if (isa<Constant>(P))
+      std::swap(P, M);
+    auto *Mask = dyn_cast<ConstantInt>(M);
+    auto *Zero = dyn_cast<ConstantInt>(R);
+    if (!Mask || !Zero || !Zero->isZero())
+      continue;
+    // `x & 15 == 0` is a 16-byte promise; anything stricter is at least as strong.
+    if (Mask->getZExtValue() > 15)
+      continue;
+    auto *P2I = dyn_cast<Operator>(P);
+    if (!P2I || P2I->getOpcode() != Instruction::PtrToInt)
+      continue;
+    Aligned.insert(P2I->getOperand(0));
+  }
+}
+
 class LGGPUWideLoad : public FunctionPass {
 public:
   static char ID;
@@ -158,6 +201,8 @@ public:
     const DataLayout &DL = F.getParent()->getDataLayout();
     AssumptionCache &AC =
         getAnalysis<AssumptionCacheTracker>().getAssumptionCache(F);
+    DenseSet<const Value *> AssumedAligned;
+    collectAssumedAligned(F, AssumedAligned);
     SmallVector<LoadInst *, 8> Doomed;
     SmallVector<std::pair<LoadInst *, unsigned>, 8> Lanes; // load, lane index
 
@@ -212,8 +257,10 @@ public:
         if (!Ok || !Base)
           continue;
 
-        // Alignment gate: the wide row needs 16 bytes, and what matters is the alignment of the *base* of the four accesses.
-        if (alignmentOf(Base, DL, &AC).value() < 16)
+        // Alignment gate: the wide row needs 16 bytes.  Their own loads carry align 4, so what counts is the base: either
+        // its alignment is derivable, or it descends from a value the function has assumed 16-byte aligned.
+        Align BaseAlign = alignmentOf(Base, DL, &AC, &AssumedAligned);
+        if (BaseAlign.value() < 16)
           continue;
 
         IRBuilder<> B(Loads[0]);
