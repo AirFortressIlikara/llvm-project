@@ -10,6 +10,8 @@
 #include "LGGPUMachineFunctionInfo.h"
 #include "LGGPURegisterInfo.h"
 #include "LGGPUSubtarget.h"
+#include "llvm/CodeGen/LiveIntervals.h"
+#include "llvm/CodeGen/RegisterPressure.h"
 
 using namespace llvm;
 
@@ -113,26 +115,43 @@ bool LGGPUScheduleDAGMILive::shouldRevert(unsigned Before, unsigned After) const
 }
 
 unsigned LGGPUScheduleDAGMILive::measurePeak() {
-  // Not implemented yet, and deliberately not guessed at.  The three numbers this target can read today are all wrong for
-  // the decision: getRegPressure() reports the region's *entry* pressure (25 for the 112-block kernel), a bare forward walk
-  // of RegPressureTracker asserts because it needs the live-through initialization AMDGPU's computeBlockPressure does, and
-  // the scheduled peak (209, from BotPressure) under-estimates what the allocator then needs (256 VGPR, 25 spill
-  // instructions) by 47 registers.  AMDGPU's stage does not use any of those: it calls DAG.getRealRegPressure()
-  // (GCNSchedStrategy.cpp:1483), which is per-block accounting of what allocation will actually take.  Until that exists
-  // here, the check returns "no measurement", which the caller turns into "no decision".
-  return 0;
+  // The peak of the region *before* scheduling, which is what ScheduleDAGMILive computes while building the DAG
+  // ("Register pressure for the entire scheduling region before scheduling", MachineScheduler.h).  For the 112-block
+  // int8 kernel this reads 25 -- the source order keeps a load next to its use, so very few values are ever live at
+  // once -- against 209 after the generic scheduler has hoisted the loads across the region.  An earlier version of
+  // this function discarded that reading as "the entry pressure" and tried to recompute it with a tracker; that was
+  // wrong, and it hid the decision the check was built to make.
+  return peakVGPR(getRegPressure());
 }
 
 void LGGPUScheduleDAGMILive::revertTo(MachineInstr *) {
-  // Put the region back in the order it had.  Same mechanism as GCNSchedStage::revertScheduling (:1778): park the region
-  // cursor at the front and splice each saved instruction back in turn, advancing the cursor as we go so that
-  // RegionEnd is left pointing where the region really ends.
+  // Put the region back in the order it had, and repair everything the schedule changed on the way:
+  // LiveIntervals (handleMove), the undef flags on definitions, and the dead-def flags.  Splicing alone
+  // leaves LiveIntervals describing the scheduled order, and the register allocator then dies on the
+  // interference it can see in the split editor -- measured: `SplitEditor::splitLiveThroughBlock`
+  // "Interference" assertion on this kernel.  AMDGPU's revert does the same four things
+  // (GCNSchedStrategy.cpp:1778-1830); the debug-value reshuffling at the end of that function is not
+  // reproduced here because this target's kernels carry no DBG_VALUE instructions in the region.
   RegionEnd = RegionBegin;
   for (MachineInstr *MI : SavedOrder) {
     if (MI->isDebugInstr())
       continue;
-    if (MI->getIterator() != RegionEnd)
+    if (MI->getIterator() != RegionEnd) {
       BB->splice(RegionEnd, BB, MI);
+      LIS->handleMove(*MI, true);
+    }
+    // Reset read-undef flags; adjustLaneLiveness/detectDeadDefs put back the ones that are real.
+    for (auto &Op : MI->all_defs())
+      Op.setIsUndef(false);
+    RegisterOperands RegOpers;
+    RegOpers.collect(*MI, *TRI, MRI, ShouldTrackLaneMasks, false);
+    if (ShouldTrackLaneMasks) {
+      SlotIndex SlotIdx = LIS->getInstructionIndex(*MI).getRegSlot();
+      RegOpers.adjustLaneLiveness(*LIS, MRI, SlotIdx, MI);
+    } else {
+      RegOpers.detectDeadDefs(*MI, *LIS);
+    }
+    RegionEnd = MI->getIterator();
     ++RegionEnd;
   }
 }
