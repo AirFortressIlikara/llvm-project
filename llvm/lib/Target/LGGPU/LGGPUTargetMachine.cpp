@@ -131,9 +131,9 @@ void LGGPUPassConfig::addIRPasses() {
   addPass(createLGGPUIfConvertPass());
   addPass(createLGGPUSIMTControlPass());
   addPass(createLGGPUVectorScalarizePass());
-  // Runs after the scalariser on purpose: the scalariser takes vector values apart, so a wide load merged before it would be
-  // undone.  This is the last point at which the IR still knows the target, which is why the merge lives here at all -- the
-  // vectoriser that would normally do it runs in the clang stage against a spir64 triple and never sees this machine.
+  // After the scalariser and after the OpenCL lowering: the scalariser would take a wide value apart, and the lowering is
+  // what records the buffer alignment the merge's 16-byte gate needs.  Both constraints are why it sits here rather than
+  // where a vectoriser would normally go.
   addPass(createLGGPUWideLoadPass());
   // Those two lower narrow values by introducing fresh narrow arithmetic of
   // their own, so the promotion has to run again after them.

@@ -51,6 +51,60 @@ static bool decomposeConstantOffset(Value *V, Value *&Base, uint64_t &Off) {
   return true;
 }
 
+/// True when V is provably a multiple of four -- the stride that keeps a 16-byte alignment across a runtime index.
+///
+/// The shape that matters is the one OpenCL produces for a loop over groups of four words:
+///
+///   %4 = shl i32 %3, 2                      ; i * 4
+///   %6 = getelementptr i32, ptr %0, i64 %5  ; element index is a multiple of four
+///
+/// LLVM's own alignment inference stops at the element size for a runtime index, so it reports 4 for %6 even though the byte
+/// offset is 16 * i and the base is 16-aligned.  Recognising the shift is enough to recover the fact in exactly the case the
+/// merge needs, and nothing wider: an index that is not provably a multiple of four keeps the conservative answer.
+static bool isMultipleOfFour(Value *V) {
+  // The index reaches the GEP through an integer extension in practice (`zext (shl i, 2)`), so look through casts rather
+  // than only at the immediate operand.
+  if (auto *Cast = dyn_cast<CastInst>(V))
+    return isMultipleOfFour(Cast->getOperand(0));
+  if (auto *BO = dyn_cast<BinaryOperator>(V)) {
+    if (BO->getOpcode() == Instruction::Shl) {
+      if (auto *CI = dyn_cast<ConstantInt>(BO->getOperand(1)))
+        return CI->getZExtValue() >= 2;
+    }
+    if (BO->getOpcode() == Instruction::Mul) {
+      for (unsigned k = 0; k != 2; ++k)
+        if (auto *CI = dyn_cast<ConstantInt>(BO->getOperand(k)))
+          if (CI->getZExtValue() % 4 == 0)
+            return true;
+    }
+  }
+  if (auto *CI = dyn_cast<ConstantInt>(V))
+    return CI->getZExtValue() % 4 == 0;
+  return false;
+}
+
+/// Alignment of a pointer expression, for the purposes of the 16-byte gate.
+static Align alignmentOf(Value *V, const DataLayout &DL) {
+  if (auto *GEP = dyn_cast<GetElementPtrInst>(V)) {
+    Align Base = alignmentOf(GEP->getPointerOperand(), DL);
+    // A constant element index keeps whatever the base promised when it is a multiple of the element count that fills 16
+    // bytes; a runtime index only keeps it when it is provably a multiple of four i32 elements.
+    if (GEP->getNumIndices() == 1 &&
+        GEP->getSourceElementType()->isIntegerTy(32)) {
+      if (auto *CI = dyn_cast<ConstantInt>(GEP->getOperand(1))) {
+        if (CI->getSExtValue() % 4 == 0)
+          return Base;
+        return std::min(Base, Align(4));
+      }
+      if (isMultipleOfFour(GEP->getOperand(1)))
+        return Base;
+      return std::min(Base, Align(4));
+    }
+    return std::min(Base, Align(4));
+  }
+  return V->getPointerAlignment(DL);
+}
+
 class LGGPUWideLoad : public FunctionPass {
 public:
   static char ID;
@@ -108,11 +162,8 @@ public:
         if (!Ok || !Base)
           continue;
 
-        // Alignment gate: the wide row needs 16 bytes, and what matters is the alignment of the *base*, not of the individual
-        // 32-bit loads (each of which carries align 4 by construction).  A parameter declared align 16 reports 16 here; a
-        // pointer with no such promise reports less and the merge is skipped, which is correct -- an unaligned wide access
-        // would be rejected by the backend rather than executed.
-        if (Base->getPointerAlignment(DL).value() < 16)
+        // Alignment gate: the wide row needs 16 bytes, and what matters is the alignment of the *base* of the four accesses.
+        if (alignmentOf(Base, DL).value() < 16)
           continue;
 
         IRBuilder<> B(Loads[0]);
