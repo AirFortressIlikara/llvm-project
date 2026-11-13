@@ -1183,6 +1183,27 @@ public:
     bool LegacyGeometry = NativeGeometry && !LoadGeometry;
     if (LoadGeometry && !KernelArgumentBase)
       report_fatal_error("v5 geometry requires the native argument-buffer base", false);
+
+    // Buffer arguments are 4096-byte aligned by construction, and the IR does not know it.
+    //
+    // The driver allocates every resource through lggpu_resource_create, which asks for
+    // `uint32_t alignment = 4096; /* page-sized BOs match the carrier contract */`
+    // (mesa/work/rt-src/src/gallium/drivers/lggpu/lggpu_resource.c:61).  The pointer that reaches the kernel is such a
+    // buffer's base, so a 16-byte claim is weaker than what the runtime already provides -- but the front end lowers these
+    // arguments as align 4, and that is what stops the wide access rows from being usable: LGGPUWideLoad requires 16 to
+    // merge four adjacent i32 loads into one b128, and the backend refuses a wide access without it.
+    //
+    // Recorded here rather than assumed silently, and only for kernel entry points on the native ABI, which is the path
+    // that driver serves.  If a carrier ever hands a kernel an interior pointer, this claim is where it would be wrong.
+    bool AlignedArgs = false;
+    for (Argument &A : F.args()) {
+      if (!A.getType()->isPointerTy())
+        continue;
+      if (A.getParamAlign() && A.getParamAlign()->value() >= 16)
+        continue;
+      A.addAttr(Attribute::getWithAlignment(F.getContext(), Align(16)));
+      AlignedArgs = true;
+    }
     bool AddedGeometry = (LegacyGeometry && !F.hasFnAttribute("lggpu-opencl-geometry")) ||
                          (LoadGeometry && !F.hasFnAttribute("lggpu-opencl-geometry-base"));
     // The legacy attribute reserves v120-v126 and selects the register slots;
@@ -2550,8 +2571,8 @@ public:
       if (Callee && Callee->use_empty() && !Callee->isDeclaration())
         Callee->deleteBody();
     }
-    return InlinedCopy || DroppedCopy || AddedGeometry || !Calls.empty() ||
-           !AsyncCopies.empty();
+    return InlinedCopy || DroppedCopy || AddedGeometry || AlignedArgs ||
+           !Calls.empty() || !AsyncCopies.empty();
   }
 };
 } // namespace
