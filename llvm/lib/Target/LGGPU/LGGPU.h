@@ -41,6 +41,7 @@ void initializeLGGPUSIMTControlPass(PassRegistry &);
 void initializeLGGPUIfConvertPass(PassRegistry &);
 void initializeLGGPUVectorScalarizePass(PassRegistry &);
 void initializeLGGPUWideLoadPass(PassRegistry &);
+void initializeLGGPUMatrixizePass(PassRegistry &);
 void initializeLGGPUUniformControlPass(PassRegistry &);
 
 FunctionPass *createLGGPUISelDag(LGGPUTargetMachine &TM);
@@ -57,6 +58,7 @@ FunctionPass *createLGGPUSIMTControlPass();
 FunctionPass *createLGGPUIfConvertPass();
 FunctionPass *createLGGPUVectorScalarizePass();
 FunctionPass *createLGGPUWideLoadPass();
+FunctionPass *createLGGPUMatrixizePass();
 FunctionPass *createLGGPUUniformControlPass();
 TargetTransformInfo getLGGPUTargetTransformInfo(const TargetMachine *, const Function &);
 

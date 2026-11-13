@@ -30,6 +30,7 @@ LLVMInitializeLGGPUTarget() {
   initializeLGGPUIfConvertPass(*PassRegistry::getPassRegistry());
   initializeLGGPUVectorScalarizePass(*PassRegistry::getPassRegistry());
   initializeLGGPUWideLoadPass(*PassRegistry::getPassRegistry());
+  initializeLGGPUMatrixizePass(*PassRegistry::getPassRegistry());
   initializeLGGPUUniformControlPass(*PassRegistry::getPassRegistry());
 }
 
@@ -143,6 +144,10 @@ void LGGPUPassConfig::addIRPasses() {
   // merged load did not survive it.  It also has to run after the OpenCL lowering, which is what records the buffer
   // alignment the 16-byte gate needs, and after the vector scalariser, which would take a wide value apart.
   addPass(createLGGPUWideLoadPass());
+  // After the OpenCL lowering, like the merge above: the pattern needs to exist in plain IR form, and the lowering is what
+  // turns kernel arguments into the values it matches.  It fires only on the shape that is provably equivalent to the tensor
+  // row -- see the header for why a looser match would be wrong.
+  addPass(createLGGPUMatrixizePass());
 }
 
 void LGGPUPassConfig::addPreEmitPass() {

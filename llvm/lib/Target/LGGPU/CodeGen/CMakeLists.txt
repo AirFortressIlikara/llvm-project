@@ -11,6 +11,7 @@ add_llvm_component_library(LLVMLGGPUCodeGen
   ../LGGPUNativeGroupLoop.cpp
   ../LGGPUOpenCLLowering.cpp
   ../LGGPUUniformControl.cpp
+  ../LGGPUMatrixize.cpp
   ../LGGPUSIMTControl.cpp
   ../LGGPUIfConvert.cpp
   ../LGGPULowerSMAtomics.cpp
