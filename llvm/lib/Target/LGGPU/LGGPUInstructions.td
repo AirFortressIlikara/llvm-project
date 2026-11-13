@@ -133,6 +133,10 @@ class MMA323216AccWin : Instruction {
   // unit. It deliberately declares no defs: the hardware writes the window in
   // place, and a dead implicit def would drop the window from the live set
   // between two accumulations.
+  //
+  // Measured 2026-11-13: adding Defs for the same window makes it worse, not better -- the 8-k-block int8 kernel that builds with
+  // Uses alone then fails with 232 machine code errors, and the small kernels with 100.  So the asymmetry is load-bearing and this
+  // comment is the record of why.
   let Uses = [V64, V65, V66, V67, V68, V69, V70, V71, V72, V73, V74, V75, V76, V77, V78, V79, V80, V81, V82, V83, V84, V85, V86, V87, V88, V89, V90, V91, V92, V93, V94, V95];
 }
 def MMA323216_I8_I8_ACC_WIN : MMA323216AccWin;
