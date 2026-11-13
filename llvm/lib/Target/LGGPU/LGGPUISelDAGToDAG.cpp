@@ -1239,6 +1239,17 @@ SDValue LGGPUDAGToDAGISel::booleanMask(SDValue V, const SDLoc &DL) {
         {Gate, Src, Zero16, Zero, Zero}), 0);
   }
   if (V.getOpcode() == ISD::TRUNCATE &&
+      V.getOperand(0).getValueType() == MVT::i64) {
+    // trunc i64 to i1 asks whether the low word's bit 0 is set. The i64 add that produces the index here has no i1 form,
+    // and without this case the select that consumes it cannot be given a lane mask (D32: an ordinary `(i & 1) ? a : b`
+    // in OpenCL crashes with "Cannot select: select_cc ..., Constant:i1<0>").
+    SDValue Low = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, V.getOperand(0));
+    SDValue Bit(CurDAG->getMachineNode(LGGPU::V_AND_IMM_B32, DL, MVT::i32,
+        {Gate, Low, CurDAG->getTargetConstant(1, DL, MVT::i32)}), 0);
+    return SDValue(CurDAG->getMachineNode(LGGPU::V_CMP_IMM_LG_U32, DL,
+        MVT::i32, {Gate, Bit, Zero}), 0);
+  }
+  if (V.getOpcode() == ISD::TRUNCATE &&
       V.getOperand(0).getValueType() == MVT::i32) {
     // trunc i32 to i1 tests each lane's low bit. It is not a scalar mask
     // already: interpreting the numeric word as one would mix up lanes.
@@ -4998,6 +5009,31 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, PairOps));
       return;
     }
+    // `sext (i1 x) to i64` -- a boolean widened to a full 64-bit mask. The input half carries the bit in position 0, so
+    // move it to position 31 and shift it back arithmetically: both halves become all-ones or all-zeroes. The old high
+    // word must not be copied. Three instructions, and both rows already exist (D33, test/OpenCL/int64_float_cvt.cl).
+    if (N->getValueType(0) == MVT::i64 &&
+        cast<VTSDNode>(N->getOperand(1))->getVT() == MVT::i1) {
+      SDLoc DL(N);
+      SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+      SDValue Low = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, N->getOperand(0));
+      SDValue CountOps[] = {Gate, CurDAG->getTargetConstant(31, DL, MVT::i32)};
+      SDValue Count(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32, CountOps), 0);
+      SDValue ShlOps[] = {Gate, Low, Count,
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      SDValue Shifted(CurDAG->getMachineNode(LGGPU::V_SLL_B32, DL, MVT::i32, ShlOps), 0);
+      SDValue SraOps[] = {Gate, Shifted, Count,
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      SDValue Mask(CurDAG->getMachineNode(LGGPU::V_SRA_B32, DL, MVT::i32, SraOps), 0);
+      SDValue PairOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          Mask, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          Mask, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, PairOps));
+      return;
+    }
     // LLVM keeps an i32 value and records the narrow sign bit as a ValueType
     // operand. An explicit first-lane source permits the scalar i8/i16 row.
     // A preceding arithmetic shift permits BFE;
@@ -6451,7 +6487,16 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       auto *K = dyn_cast<ConstantSDNode>(RHS);
       if (!K || (CC != ISD::SETEQ && CC != ISD::SETNE)) break;
       Mask = booleanMask(LHS, DL);
-      if (!Mask) break;
+      if (!Mask) {
+        if (::getenv("LGGPU_SELECT_TRACE"))
+          errs() << "lggpu-select: no mask for LHS opcode " << LHS->getOperationName(CurDAG)
+                 << " vt " << LHS.getValueType();
+          if (LHS->getNumOperands() > 0)
+            errs() << " operand0 vt " << LHS.getOperand(0).getValueType()
+                   << " op " << LHS.getOperand(0)->getOperationName(CurDAG);
+          errs() << "\n";
+        break;
+      }
       if ((CC == ISD::SETEQ) == K->isZero()) {
         SDValue All(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
             CurDAG->getTargetConstant(0xffffffffu, DL, MVT::i32)), 0);

@@ -283,6 +283,12 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::SETCC, MVT::f32, Expand);
   // Static local variables are addressed by a launcher-owned constant address.
   setOperationAction(ISD::GlobalAddress, MVT::i64, Custom);
+  // Booleans are 0/1 values in 32-bit registers, which is what the mask construction in LGGPUISelDAGToDAG.cpp
+  // (`booleanMask`) already assumes.  Saying so here does not fix D32 on its own -- that needed the missing
+  // `trunc i64 -> i1` case -- but a target that leaves this Undefined is asserting something its own selector
+  // contradicts.
+  setBooleanContents(ZeroOrOneBooleanContent);
+  setBooleanVectorContents(ZeroOrOneBooleanContent);
   setOperationAction(ISD::SELECT, MVT::i32, Expand);
   setOperationAction(ISD::SELECT, MVT::i64, Expand);
   setOperationAction(ISD::SELECT, MVT::f32, Expand);
