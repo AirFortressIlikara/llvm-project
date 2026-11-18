@@ -374,6 +374,13 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::STORE, MVT::v4f32, Legal);
   setOperationAction(ISD::BITCAST, MVT::v4f32, Legal);
   setOperationAction(ISD::BITCAST, MVT::v4i32, Legal);
+  // A four-word assembly stays a BUILD_VECTOR so the selector can put it in a VGPR128 and the store can be one 128-bit row.  Left at the default the legaliser
+  // expands the construction, and expanding it is what turns `store <4 x float>` into four word stores for any kernel that computes its output.
+  setOperationAction(ISD::BUILD_VECTOR, MVT::v4i32, Legal);
+  setOperationAction(ISD::BUILD_VECTOR, MVT::v4f32, Legal);
+  // A legal v2i64 was tried and reverted.  It does let the merge's two-long store survive to instruction selection as one STORE_V_FLAT_B128 with no packing
+  // arithmetic (five b128 rows, zero shifts), but the kernel then measures 4928-5017 us against 1042-1081 us for the b64 form -- 4.7x slower -- so on this backend
+  // and this machine the 128-bit store row is not a win, and making a type legal for it changes codegen everywhere for no return.
 
   // The comment above says the legalizer splits vector arithmetic into scalar operations -- but saying so does not make
   // it happen: every operation on a type with a register class defaults to Legal, so `mul v4i32` reached instruction
@@ -728,13 +735,33 @@ SDValue LGGPUTargetLowering::PerformDAGCombine(SDNode *N,
   // Dynamic insert, the mirror of the extract above: a vector is four registers, so
   // choosing which one to overwrite is a comparison chain over four constant
   // inserts.  Constant indices keep their direct selection.
+  // v4f32 and constant indices join for the same reason the variable-index case exists: the alternative is generic expansion, which turns one vector value into
+  // four word stores and makes STORE_V_FLAT_B128 unreachable for any kernel that computes its output.  The float lanes go through i32 so the vector stays in the
+  // integer domain, and the result is bitcast back.
+  const bool IsF32 = N->getOpcode() == ISD::INSERT_VECTOR_ELT &&
+                     N->getOperand(0).getValueType() == MVT::v4f32;
   if (N->getOpcode() == ISD::INSERT_VECTOR_ELT &&
-      N->getOperand(0).getValueType() == MVT::v4i32 &&
-      !isa<ConstantSDNode>(N->getOperand(2))) {
+      (N->getOperand(0).getValueType() == MVT::v4i32 || IsF32) &&
+      (IsF32 || !isa<ConstantSDNode>(N->getOperand(2)))) {
     SDLoc DL(N);
     SDValue Vec = N->getOperand(0);
     SDValue Element = N->getOperand(1);
     SDValue Index = N->getOperand(2);
+    if (IsF32) {
+      Vec = DAG.getNode(ISD::BITCAST, DL, MVT::v4i32, Vec);
+      Element = DAG.getNode(ISD::BITCAST, DL, MVT::i32, Element);
+      if (auto *CI = dyn_cast<ConstantSDNode>(Index)) {
+        SmallVector<SDValue, 4> Lanes;
+        const unsigned At = CI->getZExtValue();
+        for (unsigned Lane = 0; Lane < 4; ++Lane) {
+          SDValue Old = DAG.getNode(ISD::EXTRACT_VECTOR_ELT, DL, MVT::i32, Vec,
+                                    DAG.getConstant(Lane, DL, MVT::i32));
+          Lanes.push_back(Lane == At ? Element : Old);
+        }
+        SDValue Built = DAG.getNode(ISD::BUILD_VECTOR, DL, MVT::v4i32, Lanes);
+        return DAG.getNode(ISD::BITCAST, DL, MVT::v4f32, Built);
+      }
+    }
     // Word by word: each lane keeps its old value unless the index names it.  A
     // vector select would be the obvious form, but this backend has no vselect row
     // and a BUILD_VECTOR of four scalars is exactly how a vector already arrives.

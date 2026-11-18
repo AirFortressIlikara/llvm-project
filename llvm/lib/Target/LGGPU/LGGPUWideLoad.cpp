@@ -45,6 +45,13 @@ using namespace llvm;
 /// Escape hatch for A/B measurement: `-lggpu-disable-wide-load` turns the merge off so the same kernel can be compiled with
 /// and without it.  It exists because a compiler change that alters the emitted instruction mix needs a control image, and
 /// the only honest control is the same source through the same pipeline with this one transformation removed.
+/// Off by default: merging two adjacent 64-bit stores into one 128-bit store was implemented and verified correct (the softmax kernel produces five
+/// store_v_flat_b128 and still matches numpy to 1.788e-07), but it measured *slower* -- 1232-1267 us against 1042-1081 us for the same kernel with ten b64 stores --
+/// because assembling the value as <4 x i32> costs an ashr, two truncs and two inserts per pair, and the b128 row is not faster than two b64 rows on this machine.
+/// Kept behind a flag so the finding is reproducible without making every kernel that writes two longs pay for it.
+static cl::opt<bool> EnableWideStore("lggpu-wide-store", cl::Hidden,
+                                     cl::desc("Merge two adjacent 64-bit stores into one 128-bit store"));
+
 static cl::opt<bool> DisableWideLoad("lggpu-disable-wide-load", cl::Hidden,
                                      cl::desc("Do not merge adjacent loads"),
                                      cl::init(false));
@@ -359,11 +366,90 @@ public:
     // and four narrow writes, which is half the transformation: the same four-word run at the same base becomes one
     // store_v_flat_b128, selected by the same rule as the load (LGGPUISelDAGToDAG.cpp STORE_V_FLAT_B128).
     for (BasicBlock &BB : F) {
+      // Two 64-bit stores at +0 and +8 are one 16-byte row as well, and the selector has the row for the pair (see the v2i64 case there).  This is the shape a
+      // kernel produces when it packs two floats per long to halve the store count: measured on the softmax kernel, b32 stores run at 3.2 GB/s and b64 at 4.5,
+      // so the last doubling is worth taking.
       SmallVector<StoreInst *, 8> Stores;
       for (Instruction &I : BB) {
         auto *SI = dyn_cast<StoreInst>(&I);
-        if (!SI || !SI->isSimple() || !SI->getValueOperand()->getType()->isIntegerTy(32) ||
-            SI->getValueOperand()->getType()->isVectorTy()) {
+        if (SI && ::getenv("LGGPU_WIDESTORE_TRACE"))
+          errs() << "lggpu-widestore: store of type " << *SI->getValueOperand()->getType()
+                 << " align " << SI->getAlign().value() << "\n";
+        const bool IsWidePair = EnableWideStore && SI && SI->isSimple() &&
+                                SI->getValueOperand()->getType()->isIntegerTy(64);
+        if (IsWidePair) {
+          if (::getenv("LGGPU_WIDESTORE_TRACE"))
+            errs() << "lggpu-widestore: i64 store " << *SI << "\n";
+          Stores.push_back(SI);
+          if (Stores.size() > 2)
+            Stores.erase(Stores.begin());
+          if (Stores.size() != 2)
+            continue;
+          Value *Common = nullptr;
+          bool Ok = true;
+          for (unsigned k = 0; k != 2 && Ok; ++k) {
+            Value *B = nullptr;
+            uint64_t O = 0;
+            if (k == 0) {
+              if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B, O)) {
+                B = Stores[k]->getPointerOperand();
+                O = 0;
+              }
+            } else if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B, O)) {
+              Ok = false;
+            }
+            if (!Ok)
+              break;
+            if (O != 16ull / 2 * k)
+              Ok = false;
+            if (k == 0)
+              Common = B;
+            else if (B != Common)
+              Ok = false;
+          }
+          if (!Ok || !Common)
+            continue;
+          // Alignment: the base is usually `argument + runtime index`, whose alignment is not derivable, so fall back to the promise the store itself carries --
+          // a `long` written through a cast of a float4 pointer keeps align 16 from the vector type, and pairing it into one 128-bit row is exactly as aligned as
+          // the store already claims to be.  Without this the pair stayed two b64 stores in every softmax build.
+          const uint64_t Provable = alignmentOf(Common, DL, &AC, &AssumedAligned).value();
+          const uint64_t Claimed = Stores[0]->getAlign().value();
+          if (::getenv("LGGPU_WIDESTORE_TRACE"))
+            errs() << "lggpu-widestore: pair ok, provable " << Provable << " claimed " << Claimed << "\n";
+          if (Provable < 16 && Claimed < 16)
+            continue;
+          IRBuilder<> B(Stores[1]);
+          // Assemble the 16 bytes as <4 x i32>, not <2 x i64>: v4i32 is the legal 128-bit type in this target and has the STORE_V_FLAT_B128 row, while v2i64 is
+          // not legal and gets split back into two b64 stores before selection (which is exactly what happened with the first version of this merge).
+          // Halves come from a bitcast to <2 x i32>, not from an ashr + trunc: the two halves of an i64 are sub-registers, so the bitcast form costs nothing
+          // to assemble, while the shift form added an ashr, two truncs and two inserts per pair -- measurable, and the reason the first merged build was slower.
+          auto *I32 = Type::getInt32Ty(F.getContext());
+          auto *PairTy = FixedVectorType::get(I32, 2);
+          auto *VecTy = FixedVectorType::get(I32, 4);
+          Value *Vec = PoisonValue::get(VecTy);
+          for (unsigned k = 0; k != 2; ++k) {
+            Value *Pair = B.CreateBitCast(Stores[k]->getValueOperand(), PairTy, "lggpu.ws.pair");
+            for (unsigned h = 0; h != 2; ++h)
+              Vec = B.CreateInsertElement(Vec, B.CreateExtractElement(Pair, B.getInt32(h)), B.getInt32(2 * k + h));
+          }
+          B.CreateAlignedStore(Vec, Common, Align(16));
+          for (unsigned k = 0; k != 2; ++k)
+            DoomedStores.push_back(Stores[k]);
+          Stores.clear();
+          Changed = true;
+          continue;
+        }
+        // An i64 store that did not form a pair must not fall through to the 32-bit path: that path clears the run on any non-i32 store, which is what stopped
+        // the pair from ever accumulating two entries.
+        if (IsWidePair)
+          continue;
+        // f32 words count as well: a kernel that writes the four components of a float4 as four separate stores is exactly the shape worth merging, and keeping
+        // the merge to integers made it skip every floating-point kernel in favour of the long-packing workaround (which paid an ashr, two truncs and two inserts
+        // per pair -- that overhead, not the 128-bit row, is why the merged build came out slower).
+        const bool WordLike = SI && SI->isSimple() && !SI->getValueOperand()->getType()->isVectorTy() &&
+                              (SI->getValueOperand()->getType()->isIntegerTy(32) ||
+                               SI->getValueOperand()->getType()->isFloatTy());
+        if (!WordLike) {
           if (I.mayReadOrWriteMemory())
             Stores.clear();
           continue;

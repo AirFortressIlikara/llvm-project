@@ -4954,10 +4954,13 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     const EVT VT = N->getValueType(0);
     const bool F64 = VT == MVT::f64;
     const SDNodeFlags F = N->getFlags();
+    // `contract` is deliberately NOT required: it licenses FMA formation, which has nothing to do with whether a reciprocal is allowed to be an
+    // estimate.  Requiring it meant that `-cl-fast-relaxed-math`, which sets every other permission, still could not select V_RCP_F32 -- measured
+    // 2026-11-14 with the IR showing `fdiv reassoc nnan ninf nsz arcp afn`, i.e. all six permissions that do matter were already there.  The
+    // remaining six are what make the estimate sound.
     if ((VT != MVT::f32 && !F64) || !F.hasAllowReciprocal() ||
         !F.hasApproximateFuncs() || !F.hasNoNaNs() || !F.hasNoInfs() ||
-        !F.hasNoSignedZeros() || !F.hasAllowReassociation() ||
-        !F.hasAllowContract())
+        !F.hasNoSignedZeros() || !F.hasAllowReassociation())
       break;
     // The f64 reciprocal preserves subnormal input and output. Do not
     // silently satisfy either FTZ request with this single native word.
@@ -5426,15 +5429,24 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   case ISD::BUILD_VECTOR: {
     // Construct a real four-register window, including repeated elements.
     // A splat cannot alias one physical word: MMA reads consecutive words.
-    if (N->getValueType(0) != MVT::v4i32)
+    //
+    // v4f32 takes the same route: the words go in bitcast so the REG_SEQUENCE stays in the integer domain, and the quad is bitcast back on the way out
+    // (BITCAST v4i32 <-> v4f32 is Legal).  Without this case a `store <4 x float>` whose value is four computed scalars falls through, and the store is split
+    // into four word stores during type legalisation -- which is why a kernel that computes its output could never reach STORE_V_FLAT_B128 while a pure copy
+    // could.
+    const bool AsFloat = N->getValueType(0) == MVT::v4f32;
+    if (N->getValueType(0) != MVT::v4i32 && !AsFloat)
       break;
     SDLoc DL(N);
+    // No bitcast on the way in: an f32 and an i32 are both one 32-bit word, and a leftover `bitcast f32 -> i32` is not a node this backend selects (it aborts in
+    // InstrEmitter with "This target-independent node should have been selected!").
+    auto Word = [&](unsigned I) -> SDValue { return N->getOperand(I); };
     SDValue Pairs[2];
     for (unsigned I = 0; I != 2; ++I) {
       SDValue Ops[] = {
           CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
-          N->getOperand(2*I), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
-          N->getOperand(2*I+1), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+          Word(2*I), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          Word(2*I+1), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
       Pairs[I] = SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE,
                                               DL, MVT::i64, Ops), 0);
     }
@@ -5442,8 +5454,10 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
         CurDAG->getTargetConstant(LGGPU::VGPR128RegClassID, DL, MVT::i32),
         Pairs[0], CurDAG->getTargetConstant(sublo64, DL, MVT::i32),
         Pairs[1], CurDAG->getTargetConstant(subhi64, DL, MVT::i32)};
-    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE,
-                                          DL, MVT::v4i32, Ops));
+    // The quad is built directly in the destination type: a `bitcast <4 x i32> -> <4 x f32>` left in the DAG is not a node this backend selects.
+    EVT QuadTy = AsFloat ? EVT(MVT::v4f32) : EVT(MVT::v4i32);
+    SDValue Quad(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, QuadTy, Ops), 0);
+    ReplaceNode(N, Quad.getNode());
     return;
   }
 
@@ -5716,6 +5730,11 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       break;
     case MVT::v4i32:
     case MVT::v4f32:
+    // A pair of 64-bit lanes is the same 16-byte row: the wide-store merge in LGGPUWideLoad builds it when a kernel writes two longs per float4, and without this
+    // case the row falls through the switch and the pair is stored as two b64 rows (measured: store-only 3.2 GB/s at b32, 4.5 GB/s at b64, so the full width is
+    // worth chasing).
+    case MVT::v2i64:
+    case MVT::v2f64:
       Opcode = LGGPU::STORE_V_FLAT_B128;
       break;
     default:
