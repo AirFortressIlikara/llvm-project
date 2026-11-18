@@ -206,6 +206,21 @@ bool rewriteNibbleGroups(Instruction *Root, ArrayRef<Value *> Terms,
   return true;
 }
 
+// The four-bit grouping below is off by default, and that is a correctness gate rather than a preference.
+//
+// v_dp4a carries an implicit scalar input: the ISA witness records that bits LO[23:16] -- outside every field the
+// row names -- select a scalar register whose value is added to the four-element dot product, measured on the
+// compute pipe as "expected + 0x000b0000", and that one further implicit term with the byte pattern 0xff survives
+// at every lane count and is not that scalar.  The selector's own comment says LO[23:16] is left selecting s0, and
+// on this carrier s0 holds the result-store descriptor base, so every folded group would come out as
+// dot + s0 instead of the dot.  Measured: the gemv_i4d kernel built through this path returns cos 0.041 against the
+// CPU arm (work/llm15b-ops.md 269, 270).  Nothing else in the tree has the nibble shape, so gating the fold keeps
+// every existing kernel byte-identical; a kernel that wants it must be built with this flag and cannot be shipped
+// until the implicit input is resolved.
+static cl::opt<bool> AllowDp4a("lggpu-allow-dp4a", cl::Hidden,
+                               cl::desc("Fold four-bit dot products into v_dp4a (implicit scalar input unresolved)"),
+                               cl::init(false));
+
 struct LGGPUDot4 : public FunctionPass {
   static char ID;
   LGGPUDot4() : FunctionPass(ID) {}
@@ -231,7 +246,7 @@ struct LGGPUDot4 : public FunctionPass {
       // the contract: instcombine folds the byte spread away (that is why the q4 kernel compiled to zero dp4a) and
       // the reassociation pass merges the eight halves of a block into one 33-term sum, so the grouping has to be
       // recovered from the terms rather than from the add structure (work/llm15b-ops.md 268).
-      if (rewriteNibbleGroups(&I, Terms, Erase)) {
+      if (AllowDp4a && rewriteNibbleGroups(&I, Terms, Erase)) {
         Changed = true;
         continue;
       }
