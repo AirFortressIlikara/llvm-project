@@ -124,6 +124,88 @@ void flattenAdds(Value *V, SmallVectorImpl<Value *> &Terms) {
   Terms.push_back(V);
 }
 
+// One half (low or high) of a weight word, collecting the four byte products that belong to it.
+struct Q4Group {
+  Value *NibWord = nullptr;
+  Value *ActWord = nullptr;
+  unsigned Half = 0;
+  unsigned Seen = 0;
+  unsigned Count = 0;
+};
+
+// Rewrite every complete nibble group inside `Terms` into one dp4a and rebuild the sum from the leftovers.
+//
+// Returns false without changing anything when a product cannot be classified as a nibble/byte pair or a half is
+// incomplete: the tree then keeps its scalar form, which is always correct.  The caller's tree may be any size --
+// the reassociation pass merges a block's eight halves into one sum, so the grouping is recovered from the terms.
+bool rewriteNibbleGroups(Instruction *Root, ArrayRef<Value *> Terms,
+                         SmallVectorImpl<Instruction *> &Erase) {
+  SmallVector<Q4Group, 4> Groups;
+  SmallVector<Value *, 8> Left;
+  for (Value *T : Terms) {
+    auto *Mul = dyn_cast<BinaryOperator>(T);
+    if (!Mul || Mul->getOpcode() != Instruction::Mul) {
+      Left.push_back(T);
+      continue;
+    }
+    Value *NW = nullptr, *AW = nullptr;
+    unsigned Ni = 0, Ai = 0;
+    bool As = false;
+    // The kernel writes the activation as the first operand; the order is not part of the contract.
+    const bool NibbleFirst = matchNibble(Mul->getOperand(0), NW, Ni) &&
+                             matchByte(Mul->getOperand(1), AW, Ai, As) && As;
+    const bool ByteFirst = !NibbleFirst && matchByte(Mul->getOperand(0), AW, Ai, As) && As &&
+                           matchNibble(Mul->getOperand(1), NW, Ni);
+    // Nibble 2b pairs with byte b of the activation word: the low half.  2b+1 is the high half.
+    if ((!NibbleFirst && !ByteFirst) || Ni / 2u != Ai)
+      return false;
+    const unsigned Half = Ni & 1u;
+    Q4Group *G = nullptr;
+    for (Q4Group &C : Groups)
+      if (C.NibWord == NW && C.Half == Half) {
+        G = &C;
+        break;
+      }
+    if (G == nullptr) {
+      Groups.push_back(Q4Group{NW, AW, Half, 0u, 0u});
+      G = &Groups.back();
+    }
+    if (G->ActWord != AW || (G->Seen & (1u << Ai)) != 0)
+      return false;
+    G->Seen |= 1u << Ai;
+    G->Count++;
+  }
+  if (Groups.empty())
+    return false;
+  for (const Q4Group &G : Groups)
+    if (G.Seen != 15u || G.Count != 4u)
+      return false;
+
+  IRBuilder<> B(Root);
+  FunctionCallee Fn = Intrinsic::getOrInsertDeclaration(Root->getModule(), Intrinsic::lggpu_dp4a);
+  Value *Sum = nullptr;
+  for (Value *L : Left) {
+    auto *C = dyn_cast<ConstantInt>(L);
+    if (C != nullptr && C->isZero())
+      continue;
+    Sum = Sum != nullptr ? B.CreateAdd(Sum, L) : L;
+  }
+  for (const Q4Group &G : Groups) {
+    Value *Spread = G.Half == 0
+                        ? B.CreateAnd(G.NibWord, B.getInt32(0x0F0F0F0F), "q4.lo")
+                        : B.CreateAnd(B.CreateLShr(G.NibWord, B.getInt32(4)), B.getInt32(0x0F0F0F0F), "q4.hi");
+    // Activation signed, weights unsigned: kind 2 is the (i8, u8) row.
+    Value *KindV = ConstantInt::get(Type::getInt32Ty(Root->getContext()), 2);
+    Value *Call = B.CreateCall(Fn, {G.ActWord, Spread, KindV});
+    Sum = Sum != nullptr ? B.CreateAdd(Sum, Call) : Call;
+  }
+  if (Sum == nullptr)
+    return false;
+  Root->replaceAllUsesWith(Sum);
+  Erase.push_back(Root);
+  return true;
+}
+
 struct LGGPUDot4 : public FunctionPass {
   static char ID;
   LGGPUDot4() : FunctionPass(ID) {}
@@ -139,86 +221,22 @@ struct LGGPUDot4 : public FunctionPass {
 
       SmallVector<Value *, 8> Terms;
       flattenAdds(&I, Terms);
+      // Five terms is "one accumulator plus four products"; four is the same group without an accumulator, which is
+      // how a kernel that splits a block into eight independent halves writes them -- `int h = p0 + p1 + p2 + p3`
+      // has no `+ 0` for instcombine to fold and nothing for the caller's sum to reassociate it with, so the group
+      // survives as its own tree.  The nibble branch below accepts both; the byte branch keeps requiring five.
+      // Four-bit weights first: inside one flattened add tree, any number of products whose weight factor is a
+      // nibble of a word and whose activation factor is a signed byte of another.  They are grouped by (word, half);
+      // a group of four covering bytes 0..3 becomes one llvm.lggpu.dp4a.  The tree shape is deliberately not part of
+      // the contract: instcombine folds the byte spread away (that is why the q4 kernel compiled to zero dp4a) and
+      // the reassociation pass merges the eight halves of a block into one 33-term sum, so the grouping has to be
+      // recovered from the terms rather than from the add structure (work/llm15b-ops.md 268).
+      if (rewriteNibbleGroups(&I, Terms, Erase)) {
+        Changed = true;
+        continue;
+      }
       if (Terms.size() != 5)
         continue;
-
-      // Four-bit weights: one accumulator plus four products whose weight factor is a nibble of one word and whose
-      // activation factor is a signed byte of another.  The four nibbles are one half of the word -- {0,2,4,6} is
-      // the low half, {1,3,5,7} the high -- which is exactly the byte spread `w & 0x0F0F0F0F` / `(w >> 4) & 0x0F0F0F0F`.
-      // Instcombine folds that spread away, so the q4 kernel used to compile to zero dp4a and one v_mad per weight;
-      // here the spread is rebuilt after canonicalisation and the four products become one v_dp4a.
-      // (work/llm15b-ops.md 268, and journal/lg200/dp4a-q4-cost-retracted-20261113.md for why the source cannot do it.)
-      {
-        Value *Acc = nullptr, *NibWord = nullptr, *ActWord = nullptr;
-        unsigned Base = 0;
-        bool Ok = true;
-        unsigned Seen = 0;
-        bool First = true;
-        for (Value *T : Terms) {
-          auto *Mul = dyn_cast<BinaryOperator>(T);
-          if (!Mul || Mul->getOpcode() != Instruction::Mul) {
-            if (Acc) {
-              Ok = false;
-              break;
-            }
-            Acc = T;
-            continue;
-          }
-          Value *NW = nullptr, *AW = nullptr;
-          unsigned Ni = 0, Ai = 0;
-          bool As = false;
-          // The kernel writes the activation first (`mul nsw %act_byte, %nibble`), but the order is not part of the
-          // contract: accept either, as long as one operand is a nibble and the other a signed byte.
-          const bool NibbleFirst = matchNibble(Mul->getOperand(0), NW, Ni) &&
-                                   matchByte(Mul->getOperand(1), AW, Ai, As) && As;
-          const bool ByteFirst = !NibbleFirst && matchByte(Mul->getOperand(0), AW, Ai, As) && As &&
-                                 matchNibble(Mul->getOperand(1), NW, Ni);
-          if (!NibbleFirst && !ByteFirst) {
-            Ok = false;
-            break;
-          }
-          // Nibble 2b pairs with byte b of the activation word: that is the low half; 2b+1 is the high half.
-          const unsigned Half = Ni & 1u;
-          if (Ni / 2u != Ai) {
-            Ok = false;
-            break;
-          }
-          if (!First && (NW != NibWord || AW != ActWord || Half != Base)) {
-            Ok = false;
-            break;
-          }
-          if (First) {
-            NibWord = NW;
-            ActWord = AW;
-            Base = Half;
-            First = false;
-          }
-          if (Seen & (1u << Ai)) {
-            Ok = false;
-            break;
-          }
-          Seen |= 1u << Ai;
-        }
-        if (::getenv("LGGPU_DOT4_TRACE"))
-          errs() << "lggpu-dot4: q4 tree ok=" << Ok << " acc=" << (Acc != nullptr)
-                 << " nib=" << (NibWord != nullptr) << " act=" << (ActWord != nullptr)
-                 << " seen=" << Seen << " base=" << Base << "\n";
-        if (Ok && Acc && NibWord && ActWord && Seen == 15) {
-          IRBuilder<> B(&I);
-          Module *M = F.getParent();
-          FunctionCallee Fn = Intrinsic::getOrInsertDeclaration(M, Intrinsic::lggpu_dp4a);
-          Value *Spread = Base == 0
-                              ? B.CreateAnd(NibWord, B.getInt32(0x0F0F0F0F), "q4.lo")
-                              : B.CreateAnd(B.CreateLShr(NibWord, B.getInt32(4)), B.getInt32(0x0F0F0F0F), "q4.hi");
-          // Activation signed, weights unsigned: kind 2 is the (i8, u8) row.
-          Value *KindV = ConstantInt::get(Type::getInt32Ty(F.getContext()), 2);
-          Value *Call = B.CreateCall(Fn, {ActWord, Spread, KindV});
-          I.replaceAllUsesWith(B.CreateAdd(Acc, Call));
-          Erase.push_back(&I);
-          Changed = true;
-          continue;
-        }
-      }
 
       // One accumulator, four products that share the same two words and cover bytes 0..3.
       Value *Acc = nullptr;
