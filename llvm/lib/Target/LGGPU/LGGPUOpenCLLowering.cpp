@@ -294,6 +294,16 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           if (Callee->getIntrinsicID() != Intrinsic::not_intrinsic &&
               Callee->getName().starts_with("llvm.lggpu.mma."))
             return false;
+    // Same escape hatch for a kernel whose vector work is only memory traffic plus constant-index lane views: `__lggpu_keep_vectors()` keeps the vector form and
+    // is erased here, so nothing reaches codegen.  A per-component exponential is an insertelement chain, which is why this pass otherwise takes such a kernel's
+    // stores apart and a computed output could never reach STORE_V_FLAT_B128 the way the GEMM kernels do.
+    for (Instruction &I : instructions(F))
+      if (auto *C = dyn_cast<CallInst>(&I))
+        if (Function *Callee = C->getCalledFunction())
+          if (Callee->getName() == "__lggpu_keep_vectors") {
+            C->eraseFromParent();
+            return false;
+          }
     bool HasLaneOps = false;
     for (Instruction &I : instructions(F)) {
       Type *VecTy = nullptr;
@@ -370,6 +380,34 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     // load".  So collect the whole view (load -> bitcast -> extractelement) up
     // front and keep it out of both the rewrite and the final refusal.
     DenseSet<Instruction *> WideMem;
+    // A full-width aligned vector *store* is a wide memory row too, and so is the chain that builds its value.  The pass used to protect only loads, which is why a
+    // kernel that computes its output could never reach STORE_V_FLAT_B128 while a pure copy could: the lane rewrite took the store apart, and four word stores
+    // are what survived.  The extracts this chain reads out of a wide load are already protected with the load, and constant-index extraction is a supported row.
+    for (Instruction &I : instructions(F)) {
+      auto *SI = dyn_cast<StoreInst>(&I);
+      if (!SI || !SI->isSimple() || !SI->getValueOperand()->getType()->isVectorTy())
+        continue;
+      if (!isWideMemoryVector(SI->getValueOperand()->getType()) ||
+          SI->getAlign().value() < 16)
+        continue;
+      WideMem.insert(SI);
+      SmallVector<Instruction *, 8> Work;
+      auto *V = dyn_cast<Instruction>(SI->getValueOperand());
+      if (!V)
+        continue;
+      Work.push_back(V);
+      while (!Work.empty()) {
+        Instruction *Cur = Work.pop_back_val();
+        if (WideMem.count(Cur))
+          continue;
+        if (!isa<InsertElementInst>(Cur) && !isa<BitCastInst>(Cur))
+          continue;
+        WideMem.insert(Cur);
+        for (Value *Op : Cur->operands())
+          if (auto *OI = dyn_cast<Instruction>(Op))
+            Work.push_back(OI);
+      }
+    }
     for (Instruction &I : instructions(F)) {
       // The offset-carrying buffer rows are wide memory too: one instruction moves
       // 16 bytes into a single 128-bit register, and the pass must keep it and its
@@ -1027,8 +1065,18 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       if (scalarize(I.getType()))
         rejectNarrow(I.getOpcodeName());
       for (const Use &U : I.operands())
-        if (scalarize(U->getType()) && !isWideMemValue(U))
+        if (scalarize(U->getType()) && !isWideMemValue(U)) {
+          // Name both ends.  "narrow vector operation is not implemented" alone does not say which
+          // instruction or which operand, and in a 452-MMA kernel there is no way to find it by
+          // eye -- the 4-bit GEMM spent a day attributed to the wrong layer for want of this line.
+          std::string Text, OperandText;
+          raw_string_ostream OS(Text), OperandOS(OperandText);
+          I.print(OS);
+          U->print(OperandOS);
+          errs() << "LGGPU narrow vector operand of: " << OS.str() << "\n    operand: " << OperandOS.str()
+                 << "\n";
           rejectNarrow("operation");
+        }
     }
     // Users were collected after their producers, so erase in reverse order to
     // drop each use before its definition.
@@ -1083,8 +1131,16 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         rejectNarrow(I.getOpcodeName());
       }
       for (const Use &U : I.operands())
-        if (scalarize(U->getType()) && !isWideMemValue(U))
+        if (scalarize(U->getType()) && !isWideMemValue(U)) {
+          // Same naming as the first site: without it the refusal is anonymous.
+          std::string Text, OperandText;
+          raw_string_ostream OS(Text), OperandOS(OperandText);
+          I.print(OS);
+          U->print(OperandOS);
+          errs() << "LGGPU narrow vector operand of (late): " << OS.str() << "\n    operand: "
+                 << OperandOS.str() << "\n";
           rejectNarrow("operation");
+        }
     }
     // Erase in use-def order: an instruction can go once every user is gone.
     // Program order is not enough because a vector phi uses values defined in
