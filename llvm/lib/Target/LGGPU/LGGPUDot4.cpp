@@ -238,6 +238,8 @@ struct LGGPUDot4 : public FunctionPass {
   bool runOnFunction(Function &F) override {
     SmallVector<Instruction *, 8> Erase;
     bool Changed = false;
+    if (::getenv("LGGPU_DOT4_TRACE"))
+      errs() << "lggpu-dot4: enter " << F.getName() << " allow=" << AllowDp4a << "\n";
     for (Instruction &I : instructions(F)) {
       if (!I.getType()->isIntegerTy(32))
         continue;
