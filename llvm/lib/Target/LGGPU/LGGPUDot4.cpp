@@ -157,8 +157,13 @@ bool rewriteNibbleGroups(Instruction *Root, ArrayRef<Value *> Terms,
     const bool ByteFirst = !NibbleFirst && matchByte(Mul->getOperand(0), AW, Ai, As) && As &&
                            matchNibble(Mul->getOperand(1), NW, Ni);
     // Nibble 2b pairs with byte b of the activation word: the low half.  2b+1 is the high half.
-    if ((!NibbleFirst && !ByteFirst) || Ni / 2u != Ai)
-      return false;
+    if ((!NibbleFirst && !ByteFirst) || Ni / 2u != Ai) {
+      // Not a nibble/byte product -- pointer arithmetic gets folded into the same integer sums.  Keep it as a
+      // leftover instead of abandoning the tree: abandoning was why a kernel whose loop body also multiplies for
+      // addressing compiled to zero dp4a while the same product shape alone matched.
+      Left.push_back(T);
+      continue;
+    }
     const unsigned Half = Ni & 1u;
     Q4Group *G = nullptr;
     for (Q4Group &C : Groups)
@@ -178,8 +183,13 @@ bool rewriteNibbleGroups(Instruction *Root, ArrayRef<Value *> Terms,
   if (Groups.empty())
     return false;
   for (const Q4Group &G : Groups)
-    if (G.Seen != 15u || G.Count != 4u)
+    if (G.Seen != 15u || G.Count != 4u) {
+      if (::getenv("LGGPU_DOT4_TRACE"))
+        errs() << "lggpu-dot4: incomplete group seen=" << G.Seen << " count=" << G.Count << "\n";
       return false;
+    }
+  if (::getenv("LGGPU_DOT4_TRACE"))
+    errs() << "lggpu-dot4: rewrite " << Groups.size() << " groups, " << Left.size() << " leftovers\n";
 
   IRBuilder<> B(Root);
   FunctionCallee Fn = Intrinsic::getOrInsertDeclaration(Root->getModule(), Intrinsic::lggpu_dp4a);
