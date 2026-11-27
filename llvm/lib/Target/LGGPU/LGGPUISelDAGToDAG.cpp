@@ -3094,6 +3094,20 @@ bool LGGPUDAGToDAGISel::selectExtendTrunc(SDNode *N) {
                                           MVT::i16, {N->getOperand(0)}));
       return true;
     }
+    // i64 -> i16 is the low word of the pair, then the same i32 -> i16 copy.
+    // The two rows above did not compose: the i64 source had no row at all, so
+    // `trunc i64 to i16` aborted ISel (D35).  Extract the low word first so the
+    // value handed to the COPY is a plain 32-bit value, not a subregister view
+    // of a 64-bit pair.
+    if (N->getValueType(0) == MVT::i16 &&
+        N->getOperand(0).getValueType() == MVT::i64) {
+      SDLoc DL(N);
+      SDValue Word = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32,
+                                                    N->getOperand(0));
+      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::COPY, DL, MVT::i16,
+                                            {Word}));
+      return true;
+    }
     // The shift-count convention is i32 for both i32 and i64 shifts.  An
     // i64 IR count is truncated to its low half before selection.
     if (N->getValueType(0) == MVT::i32 &&
