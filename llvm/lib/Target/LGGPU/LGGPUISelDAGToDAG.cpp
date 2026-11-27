@@ -197,6 +197,9 @@ private:
   bool selectScalarCarryAdd(SDNode *N);
   bool selectExtendTrunc(SDNode *N);
   bool selectNarrowBinaryALU(SDNode *N);
+  bool selectBitsetALU(SDNode *N);
+  bool selectComplementedALU(SDNode *N);
+  bool selectReverseSubALU(SDNode *N);
   bool selectBinaryALU(SDNode *N);
   bool selectUnaryAndConvert(SDNode *N);
 };
@@ -5443,6 +5446,130 @@ bool LGGPUDAGToDAGISel::selectNarrowBinaryALU(SDNode *N) {
   return false;
 }
 
+// AND/OR with one completely complemented source select ANDN1/ORN1 (complement
+// written first) or ANDN2/ORN2 (written second).  The written position decides
+// the row; both original values must be explicit first-active-lane reads.
+bool LGGPUDAGToDAGISel::selectComplementedALU(SDNode *N) {
+  EVT VT = N->getValueType(0);
+  if (VT != MVT::i32 ||
+      (N->getOpcode() != ISD::AND && N->getOpcode() != ISD::OR))
+    return false;
+  for (unsigned I = 0; I != 2; ++I) {
+    SDValue Complement = N->getOperand(I);
+    SDValue Other = N->getOperand(1 - I);
+    if (Complement.getOpcode() != ISD::XOR)
+      continue;
+    auto *Mask = dyn_cast<ConstantSDNode>(Complement.getOperand(1));
+    SDValue Original = Complement.getOperand(0);
+    if (!Mask || Mask->getZExtValue() != 0xffffffffu ||
+        !isFirstLaneValue(Original) || !isFirstLaneValue(Other))
+      continue;
+    unsigned Opcode;
+    SDValue Ops[2];
+    if (I == 0) {
+      // ~a & b keeps a in native source one.
+      Opcode = N->getOpcode() == ISD::AND ? LGGPU::S_ANDN1_B32
+                                          : LGGPU::S_ORN1_B32;
+      Ops[0] = Original;
+      Ops[1] = Other;
+    } else {
+      // a & ~b keeps the complement's original in native source two.
+      Opcode = N->getOpcode() == ISD::AND ? LGGPU::S_ANDN2_B32
+                                          : LGGPU::S_ORN2_B32;
+      Ops[0] = Other;
+      Ops[1] = Original;
+    }
+    ReplaceNode(N, CurDAG->getMachineNode(Opcode, SDLoc(N), MVT::i32, Ops));
+    return true;
+  }
+  return false;
+}
+
+// AND/OR that read one uniform base and a shifted-bit mask select the native
+// bitset rows; the hidden old-value operand is the destination.
+bool LGGPUDAGToDAGISel::selectBitsetALU(SDNode *N) {
+  EVT VT = N->getValueType(0);
+  if (VT != MVT::i32 ||
+      (N->getOpcode() != ISD::AND && N->getOpcode() != ISD::OR))
+    return false;
+  // Bitset reads its old destination and takes a separate bit index.
+  // Match exactly one shifted bit (or its full complement for clearing),
+  // with two explicit first-lane values. LLVM counts >=32 are poison.
+  for (unsigned I = 0; I != 2; ++I) {
+    SDValue Base = N->getOperand(I), Mask = N->getOperand(1 - I);
+    if (!isFirstLaneValue(Base))
+      continue;
+    if (N->getOpcode() == ISD::AND) {
+      // DAGCombine may rotate the constant ~1 instead of complementing
+      // a shifted one. Both forms clear exactly the selected bit.
+      if (Mask.getOpcode() == ISD::ROTL) {
+        auto *Bits = dyn_cast<ConstantSDNode>(Mask.getOperand(0));
+        SDValue Index = Mask.getOperand(1);
+        if (Bits && Bits->getZExtValue() == 0xfffffffeu &&
+            isFirstLaneValue(Index)) {
+          SDValue Ops[] = {Index, Base};
+          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_BITSET0_B32,
+                                                SDLoc(N), MVT::i32, Ops));
+          return true;
+        }
+        continue;
+      }
+      if (Mask.getOpcode() != ISD::XOR)
+        continue;
+      auto *All = dyn_cast<ConstantSDNode>(Mask.getOperand(1));
+      if (!All || !All->isAllOnes())
+        continue;
+      Mask = Mask.getOperand(0);
+    }
+    if (Mask.getOpcode() != ISD::SHL ||
+        !isFirstLaneValue(Mask.getOperand(1)))
+      continue;
+    auto *One = dyn_cast<ConstantSDNode>(Mask.getOperand(0));
+    if (!One || One->getZExtValue() != 1)
+      continue;
+    // The hidden old-value operand is tied to RD8 by TableGen. Register
+    // allocation therefore initializes the destination from Base before
+    // modifying it; MC lowering removes only the redundant tied operand.
+    SDValue Ops[] = {Mask.getOperand(1), Base};
+    unsigned Opcode = N->getOpcode() == ISD::AND ? LGGPU::S_BITSET0_B32
+                                                 : LGGPU::S_BITSET1_B32;
+    ReplaceNode(N, CurDAG->getMachineNode(Opcode, SDLoc(N), MVT::i32, Ops));
+    return true;
+  }
+  return false;
+}
+
+// `0 - x` and `K - x` on one uniform value: the negate row, or the native
+// reverse-immediate form (register first, literal second, computes
+// literal-register).  Both wrap modulo 2^32 and leave SCC implicit.
+bool LGGPUDAGToDAGISel::selectReverseSubALU(SDNode *N) {
+  EVT VT = N->getValueType(0);
+  if (VT != MVT::i32 || N->getOpcode() != ISD::SUB)
+    return false;
+  auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(0));
+  SDValue Value = N->getOperand(1);
+  if (!Imm || !isFirstLaneValue(Value))
+    return false;
+  if (Imm->isZero()) {
+    // Plain `0-x` wraps modulo 2^32, including INT_MIN. The dedicated
+    // negate row takes only the explicit uniform value; SCC is implicit.
+    SDValue Ops[] = {Value};
+    ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_INEG_I32, SDLoc(N),
+                                          MVT::i32, Ops));
+    return true;
+  }
+  // The native reverse form takes register first, literal second,
+  // and computes literal-register. Preserve the IR subtraction order.
+  SDLoc DL(N);
+  SDValue Ops[] = {Value, CurDAG->getTargetConstant(
+      uint32_t(Imm->getZExtValue()), DL, MVT::i32)};
+  unsigned Opcode = N->getFlags().hasNoSignedWrap()
+                        ? LGGPU::S_SUBREV_IMM_I32
+                        : LGGPU::S_SUBREV_IMM_U32;
+  ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
+  return true;
+}
+
 bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
   if (selectNarrowBinaryALU(N))
     return true;
@@ -5452,115 +5579,12 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
   // machine node whose result type does not match the node it replaces
   // (which trips ReplaceAllUsesWith instead of naming the operation).
   EVT VT = N->getValueType(0);
-  if (VT == MVT::i32 &&
-      (N->getOpcode() == ISD::AND || N->getOpcode() == ISD::OR)) {
-    // Bitset reads its old destination and takes a separate bit index.
-    // Match exactly one shifted bit (or its full complement for clearing),
-    // with two explicit first-lane values. LLVM counts >=32 are poison.
-    for (unsigned I = 0; I != 2; ++I) {
-      SDValue Base = N->getOperand(I), Mask = N->getOperand(1 - I);
-      if (!isFirstLaneValue(Base))
-        continue;
-      if (N->getOpcode() == ISD::AND) {
-        // DAGCombine may rotate the constant ~1 instead of complementing
-        // a shifted one. Both forms clear exactly the selected bit.
-        if (Mask.getOpcode() == ISD::ROTL) {
-          auto *Bits = dyn_cast<ConstantSDNode>(Mask.getOperand(0));
-          SDValue Index = Mask.getOperand(1);
-          if (Bits && Bits->getZExtValue() == 0xfffffffeu &&
-              isFirstLaneValue(Index)) {
-            SDValue Ops[] = {Index, Base};
-            ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_BITSET0_B32,
-                                                  SDLoc(N), MVT::i32, Ops));
-            return true;
-          }
-          continue;
-        }
-        if (Mask.getOpcode() != ISD::XOR)
-          continue;
-        auto *All = dyn_cast<ConstantSDNode>(Mask.getOperand(1));
-        if (!All || !All->isAllOnes())
-          continue;
-        Mask = Mask.getOperand(0);
-      }
-      if (Mask.getOpcode() != ISD::SHL ||
-          !isFirstLaneValue(Mask.getOperand(1)))
-        continue;
-      auto *One = dyn_cast<ConstantSDNode>(Mask.getOperand(0));
-      if (!One || One->getZExtValue() != 1)
-        continue;
-      // The hidden old-value operand is tied to RD8 by TableGen. Register
-      // allocation therefore initializes the destination from Base before
-      // modifying it; MC lowering removes only the redundant tied operand.
-      SDValue Ops[] = {Mask.getOperand(1), Base};
-      unsigned Opcode = N->getOpcode() == ISD::AND ? LGGPU::S_BITSET0_B32
-                                                   : LGGPU::S_BITSET1_B32;
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, SDLoc(N), MVT::i32, Ops));
-      return true;
-    }
-  }
-  if (VT == MVT::i32 && N->getOpcode() == ISD::SUB) {
-    auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(0));
-    SDValue Value = N->getOperand(1);
-    if (Imm && isFirstLaneValue(Value)) {
-      if (Imm->isZero()) {
-        // Plain `0-x` wraps modulo 2^32, including INT_MIN. The dedicated
-        // negate row takes only the explicit uniform value; SCC is implicit.
-        SDValue Ops[] = {Value};
-        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_INEG_I32, SDLoc(N),
-                                              MVT::i32, Ops));
-        return true;
-      }
-      // The native reverse form takes register first, literal second,
-      // and computes literal-register. Preserve the IR subtraction order.
-      SDLoc DL(N);
-      SDValue Ops[] = {Value, CurDAG->getTargetConstant(
-          uint32_t(Imm->getZExtValue()), DL, MVT::i32)};
-      unsigned Opcode = N->getFlags().hasNoSignedWrap()
-                            ? LGGPU::S_SUBREV_IMM_I32
-                            : LGGPU::S_SUBREV_IMM_U32;
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
-      return true;
-    }
-  }
-  if (VT == MVT::i32 &&
-      (N->getOpcode() == ISD::AND || N->getOpcode() == ISD::OR)) {
-    // AND/OR commute, so both native complemented-source rows compute the
-    // same value for one complemented operand.  Keep the complement in its
-    // written operand position instead of normalizing: complement first
-    // selects ANDN1/ORN1, complement second selects ANDN2/ORN2.  Each row
-    // then has its own IR shape and its own KCD witness, and the control
-    // scripts pin which row each position selects.  Both original values
-    // must be explicit first-active-lane reads.
-    for (unsigned I = 0; I != 2; ++I) {
-      SDValue Complement = N->getOperand(I);
-      SDValue Other = N->getOperand(1 - I);
-      if (Complement.getOpcode() != ISD::XOR)
-        continue;
-      auto *Mask = dyn_cast<ConstantSDNode>(Complement.getOperand(1));
-      SDValue Original = Complement.getOperand(0);
-      if (!Mask || Mask->getZExtValue() != 0xffffffffu ||
-          !isFirstLaneValue(Original) || !isFirstLaneValue(Other))
-        continue;
-      unsigned Opcode;
-      SDValue Ops[2];
-      if (I == 0) {
-        // ~a & b keeps a in native source one.
-        Opcode = N->getOpcode() == ISD::AND ? LGGPU::S_ANDN1_B32
-                                            : LGGPU::S_ORN1_B32;
-        Ops[0] = Original;
-        Ops[1] = Other;
-      } else {
-        // a & ~b keeps the complement's original in native source two.
-        Opcode = N->getOpcode() == ISD::AND ? LGGPU::S_ANDN2_B32
-                                            : LGGPU::S_ORN2_B32;
-        Ops[0] = Other;
-        Ops[1] = Original;
-      }
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, SDLoc(N), MVT::i32, Ops));
-      return true;
-    }
-  }
+  if (selectBitsetALU(N))
+    return true;
+  if (selectReverseSubALU(N))
+    return true;
+  if (selectComplementedALU(N))
+    return true;
   if (VT == MVT::i32 && N->getOpcode() == ISD::ADD) {
     // ADD commutes. Keep an explicitly uniform value in SGPRs and encode
     // the literal as its exact 32-bit pattern; ordinary ADD wraps modulo
