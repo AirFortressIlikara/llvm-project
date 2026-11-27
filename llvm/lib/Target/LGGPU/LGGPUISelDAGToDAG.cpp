@@ -1,5 +1,11 @@
 //===-- LGGPUISelDAGToDAG.cpp - DAG to DAG Instruction Selection ----------===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // Instruction selection translates legal SelectionDAG nodes into LGGPU machine
 // instructions. Start with Select(), then binOpToOpcode(), to follow add i32.
 // The generated SelectCode fallback handles only patterns declared in .td;

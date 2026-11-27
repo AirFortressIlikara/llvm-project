@@ -1,5 +1,11 @@
 //===-- LGGPU.td - LG200 target definition ----------------------*- tablegen -*-===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // Shared MC and CodeGen target definition. Encodings and operand semantics
 // are generated from the instruction catalog into generated/ by
 // tools/gen_td.py; this file wires the pieces together for llvm-tblgen.

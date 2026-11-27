@@ -1,5 +1,11 @@
 // LGGPUTableCore.cpp -- table-driven semantic core for the LG200 MC layer.
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // The four MC components (AsmParser, InstPrinter, MCCodeEmitter, Disassembler)
 // all route through this file so they cannot diverge.  Field semantics mirror
 // the reference implementation in the public ISA repository codec

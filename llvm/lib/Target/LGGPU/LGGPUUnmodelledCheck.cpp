@@ -1,5 +1,11 @@
 //===-- LGGPUUnmodelledCheck.cpp - reject what phase 2 does not model -----===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // This pass defines the admitted IR contracts: value types alone do not say
 // whether an operation, floating mode, descriptor or atomic scope is supported.
 // Some types are legal only for specific operations or uses. Reject everything

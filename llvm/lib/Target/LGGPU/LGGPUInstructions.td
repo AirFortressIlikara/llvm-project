@@ -1,5 +1,11 @@
 //===-- LGGPUInstructions.td - Phase 2 instruction patterns ----*- tablegen -*-===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // Compiler-only pseudo instructions supplement the generated native rows.
 // Their explicit/implicit operands describe liveness, register allocation and
 // scheduling; AsmPrinter/MCInstLower expand them to the native wire format.

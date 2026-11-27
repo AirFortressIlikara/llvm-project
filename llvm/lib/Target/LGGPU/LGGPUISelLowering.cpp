@@ -1,5 +1,11 @@
 //===-- LGGPUISelLowering.cpp - LGGPU DAG Lowering -----------------------===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // This file tells the generic legalizer which value types and operations the
 // target selector can handle, and maps arguments/returns to registers. Legal
 // means "leave this operation for our selector", not "all uses of this type

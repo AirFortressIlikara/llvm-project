@@ -1,5 +1,11 @@
 //===-- LGGPUNarrowIntOps.cpp - promote i8/i16 arithmetic to i32 ---------===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // The ISA has 32-bit and 64-bit integer ALU rows only; 8- and 16-bit integers
 // are storage types. IR that reaches SelectionDAG with narrow arithmetic is
 // promoted by the generic legalizer into *i16* operations, and the selector

@@ -1,4 +1,10 @@
 //===-- LGGPUUniformControl.cpp - native wave-uniform control checks ------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
 // Reuse LLVM's cycle/dominator-aware uniformity analysis. A textual SSA scan
 // cannot correctly classify loop PHIs or divergence induced by control flow.
 // This is an admission check, not SIMT reconvergence lowering: current branch

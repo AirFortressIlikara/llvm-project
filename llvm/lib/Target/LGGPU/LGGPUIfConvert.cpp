@@ -1,5 +1,11 @@
 //===-- LGGPUIfConvert.cpp - predicate small divergent diamonds -----------===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // The SIMT predication pass (LGGPUSIMTControl) only runs when a conditional
 // branch has a divergent condition, and when it runs it turns the whole kernel
 // into an item interpreter: every source block becomes a visit in a dispatch

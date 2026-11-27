@@ -1,5 +1,11 @@
 //===-- LGGPU.h - Top-level interface for LGGPU target ----------*- C++ -*-===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // Shared entry points for instruction selection, IR contract checks,
 // bounded atomic expansion and late result-completion checks. Supported IR
 // shapes are defined by those implementations, not inferred from this header.

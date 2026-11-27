@@ -1,5 +1,11 @@
 //===-- LGGPUDot4.cpp - capture the packed byte dot product in IR ----------===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // Why this pass exists
 // --------------------
 // The selector's `packedDot4` matcher recognises four byte products of two words and lowers them to

@@ -1,4 +1,10 @@
 //===-- LGGPUSIMTControl.cpp - logical work-item control on one wave
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
 //-------===//
 // Keep hardware P0 at its entry value. Each lane instead owns a logical PC and
 // SSA values. One uniform dispatch loop visits source blocks; selects preserve

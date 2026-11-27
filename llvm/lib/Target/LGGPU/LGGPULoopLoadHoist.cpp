@@ -1,5 +1,11 @@
 //===-- LGGPULoopLoadHoist.cpp - move invariant loads out of a group loop --===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // The work-group loop (LGGPUNativeGroupLoop) makes one dispatch visit many
 // work-groups, so anything left inside it is paid once per group.  Geometry
 // reads are already hoisted to the preheader by that pass, but the *kernel

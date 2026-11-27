@@ -1,5 +1,11 @@
 //===-- LGGPUMatrixize.cpp - turn a wave-level byte dot product into the tensor row ------===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // What this matches, and why only this
 // ------------------------------------
 // `v_mma_323216` computes, per window word, the four-byte dot product of one A word with one B word, **times four**, because

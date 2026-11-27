@@ -1,5 +1,11 @@
 //===-- LGGPUDisassembler.cpp - LG200 disassembler -----------------------===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // 8-byte fixed-width instructions: LO word then HI word, little-endian.
 // Row selection (fixed-mask, most-specific-wins) and operand decode live in
 // the shared table core.

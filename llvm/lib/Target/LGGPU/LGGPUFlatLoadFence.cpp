@@ -1,5 +1,11 @@
 //===-- LGGPUFlatLoadFence.cpp - wait before consuming flat loads ---------===//
 //
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
 // On LG200 a flat load can still be pending when the next instruction reads
 // its destination.  The KCD probe first read the old address-low value from
 // v0; inserting CHECK before that read produced the initialized BO value.
