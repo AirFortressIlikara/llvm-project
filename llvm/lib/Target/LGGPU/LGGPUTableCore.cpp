@@ -11,11 +11,14 @@
 
 #include "TargetInfo/LGGPUTargetInfo.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/MC/MCAsmInfo.h"
+#include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/MC/MCInstrInfo.h"
 #include "llvm/MC/MCRegisterInfo.h"
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cctype>
 #include <cstdio>
@@ -168,7 +171,7 @@ bool encodeRule(const GenRow &row, const GenRule &r, const Opd &op,
     }
     if (op.reg_no < v0 || op.reg_no - v0 > 255)
       return fail("register not allowed in vector field");
-    if (op.reg_no - v0 > 255 - r.tuple + 1)
+    if (op.reg_no - v0 > 256u - static_cast<unsigned>(r.tuple))
       return fail("vector register tuple out of 8-bit range");
     value = op.reg_no - v0;
     return true;
@@ -207,7 +210,7 @@ bool encodeRule(const GenRow &row, const GenRule &r, const Opd &op,
       const unsigned v0 = regNoForName("V0");
       const unsigned s0 = regNoForName("S0");
       if (op.reg_no >= v0 && op.reg_no - v0 <= 255) {
-        if (op.reg_no - v0 > 255 - r.tuple + 1)
+        if (op.reg_no - v0 > 256u - static_cast<unsigned>(r.tuple))
           return fail("vector register tuple out of source range");
         value = 256u + (op.reg_no - v0);
         return true;
@@ -1626,6 +1629,43 @@ bool mcInstToInst(const MCInst &MI, Inst &I, std::string &err) {
     if (ruleIdx < I.ops.size())
       I.ops[ruleIdx] = op;
   }
+  return true;
+}
+
+bool formatMCInst(const MCInst &MI, const MCAsmInfo &MAI, std::string &Out,
+                  std::string &err) {
+  llvm::SmallVector<std::pair<unsigned, std::string>, 4> ExprOps;
+  MCInst Tmp = MI;
+  for (unsigned mcIdx = 0, e = Tmp.getNumOperands(); mcIdx != e; ++mcIdx) {
+    const MCOperand &MO = Tmp.getOperand(mcIdx);
+    if (!MO.isExpr())
+      continue;
+    std::string Sym;
+    raw_string_ostream SO(Sym);
+    MAI.printExpr(SO, *MO.getExpr());
+    ExprOps.emplace_back(mcIdx, SO.str());
+    Tmp.getOperand(mcIdx) = MCOperand::createImm(0);
+  }
+  Inst I;
+  if (!mcInstToInst(Tmp, I, err))
+    return false;
+  if (!ExprOps.empty()) {
+    const GenRow &rowRef = kGenRows[I.row];
+    llvm::SmallVector<unsigned, 16> mcOpToRule;
+    if (rowRef.rule_count != 0)
+      buildMCOpToRuleMap(rowRef, mcOpToRule);
+    for (const auto &Entry : ExprOps) {
+      unsigned ruleIdx = Entry.first;
+      if (rowRef.rule_count != 0)
+        ruleIdx = (Entry.first < mcOpToRule.size()) ? mcOpToRule[Entry.first]
+                                                    : Entry.first;
+      if (ruleIdx < I.ops.size()) {
+        I.ops[ruleIdx].kind = Opd::Kind::Raw;
+        I.ops[ruleIdx].text = Entry.second;
+      }
+    }
+  }
+  Out = format(I);
   return true;
 }
 

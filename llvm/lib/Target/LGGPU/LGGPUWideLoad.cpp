@@ -311,7 +311,6 @@ public:
           continue;
 
         Value *Base = nullptr;
-        uint64_t Off0 = 0;
         bool Ok = true;
         Value *Common = nullptr;
         for (unsigned k = 0; k != 4 && Ok; ++k) {

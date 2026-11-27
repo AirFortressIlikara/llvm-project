@@ -545,15 +545,16 @@ public:
               MachineInstr *Merged = &*Drain;
               Merged->getOperand(0).setImm(checkMask(*Merged) | Mask);
               MBB.erase(It);
+              Changed = true;
             } else {
               // Move to just before the observer; no memory instruction can
               // have come between the store and here.
               MBB.splice(Drain, &MBB, It);
+              Changed = true;
             }
           }
         }
       }
-      Changed = true;
     }
     return Changed;
   }

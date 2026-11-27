@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace llvm {
+class MCAsmInfo;
 class MCInst;
 class MCSubtargetInfo;
 }  // namespace llvm
@@ -74,6 +75,8 @@ std::string format(const Inst &I);
 // ---- MCInst bridge ---------------------------------------------------------
 void instToMCInst(const Inst &I, llvm::MCInst &MI);
 bool mcInstToInst(const llvm::MCInst &MI, Inst &I, std::string &err);
+bool formatMCInst(const llvm::MCInst &MI, const llvm::MCAsmInfo &MAI,
+                  std::string &Out, std::string &err);
 
 }  // namespace lgpu
 
