@@ -74,7 +74,7 @@ static void HoistLoopInvariants(BasicBlock &Body, BasicBlock *Preheader) {
         if (Function *Callee = Call->getCalledFunction())
           if (Callee->getIntrinsicID() == Intrinsic::lggpu_thread_id ||
               Callee->getIntrinsicID() == Intrinsic::lggpu_workitem_id) {
-            I.moveBefore(Preheader->getTerminator());
+            I.moveBefore(Preheader->getTerminator()->getIterator());
             Changed = true;
             continue;
           }
@@ -99,7 +99,7 @@ static void HoistLoopInvariants(BasicBlock &Body, BasicBlock *Preheader) {
       }
       if (!Invariant)
         continue;
-      I.moveBefore(Preheader->getTerminator());
+      I.moveBefore(Preheader->getTerminator()->getIterator());
       Changed = true;
     }
   }
@@ -326,7 +326,7 @@ static Value *vectorAddress(IRBuilder<> &B, const WidePlan &Plan, Value *Ptr,
       Off = B.CreateZExt(Off, Idx->getType(), "wide.offset");
     Idx = B.CreateSub(Idx, Off, "wide.index");
   }
-  Value *BaseVec = B.CreateBitCast(Base, VecTy->getPointerTo(AS));
+  Value *BaseVec = B.CreateBitCast(Base, B.getPtrTy(AS));
   return B.CreateGEP(VecTy, BaseVec, Idx, "wide.addr");
 }
 
@@ -474,10 +474,10 @@ static void storeRowValues(IRBuilder<> &B, Value *Val, Value *VecAddr,
       Row = B.CreateInsertElement(Row, E, K);
     }
     Value *Bytes =
-        B.CreateBitCast(VecAddr, PointerType::get(B.getInt8Ty(), AS));
+        B.CreateBitCast(VecAddr, B.getPtrTy(AS));
     Value *P = B.CreateGEP(B.getInt8Ty(), Bytes,
                            B.getInt32(R * WideRowBytes), "wide.srow");
-    B.CreateAlignedStore(Row, B.CreateBitCast(P, RowI->getPointerTo(AS)), A);
+    B.CreateAlignedStore(Row, B.CreateBitCast(P, B.getPtrTy(AS)), A);
   }
 }
 
@@ -491,16 +491,16 @@ static void copyRows(IRBuilder<> &B, Value *LoadAddr, Value *StoreAddr,
   Type *RowI = FixedVectorType::get(B.getInt32Ty(), 4);
   for (unsigned R = 0; R < V / 4; ++R) {
     Value *LBytes =
-        B.CreateBitCast(LoadAddr, PointerType::get(B.getInt8Ty(), AS));
+        B.CreateBitCast(LoadAddr, B.getPtrTy(AS));
     Value *SBase =
-        B.CreateBitCast(StoreAddr, PointerType::get(B.getInt8Ty(), AS));
+        B.CreateBitCast(StoreAddr, B.getPtrTy(AS));
     Value *LP = B.CreateGEP(B.getInt8Ty(), LBytes,
                             B.getInt32(R * WideRowBytes), "wide.cpld");
     Value *Row = B.CreateAlignedLoad(
-        RowI, B.CreateBitCast(LP, RowI->getPointerTo(AS)), A, "wide.cpval");
+        RowI, B.CreateBitCast(LP, B.getPtrTy(AS)), A, "wide.cpval");
     Value *SP = B.CreateGEP(B.getInt8Ty(), SBase,
                             B.getInt32(R * WideRowBytes), "wide.cpst");
-    B.CreateAlignedStore(Row, B.CreateBitCast(SP, RowI->getPointerTo(AS)), A);
+    B.CreateAlignedStore(Row, B.CreateBitCast(SP, B.getPtrTy(AS)), A);
   }
 }
 
@@ -514,13 +514,13 @@ static Value *loadRows(IRBuilder<> &B, const WidePlan &Plan, LoadInst *L,
   Type *I32 = B.getInt32Ty();
   Type *RowI = FixedVectorType::get(I32, 4);
   Value *VecAddr = vectorAddress(B, Plan, L->getPointerOperand(), VecTy, AS);
-  Value *Bytes = B.CreateBitCast(VecAddr, PointerType::get(B.getInt8Ty(), AS));
+  Value *Bytes = B.CreateBitCast(VecAddr, B.getPtrTy(AS));
   Value *Acc = PoisonValue::get(VecTy);
   for (unsigned R = 0; R < V / 4; ++R) {
     Value *P = B.CreateGEP(B.getInt8Ty(), Bytes, B.getInt32(R * WideRowBytes),
                            "wide.lrow");
     Value *Row = B.CreateAlignedLoad(
-        RowI, B.CreateBitCast(P, RowI->getPointerTo(AS)), Align(WideRowBytes),
+        RowI, B.CreateBitCast(P, B.getPtrTy(AS)), Align(WideRowBytes),
         "wide.lval");
     for (unsigned K = 0; K < 4; ++K) {
       Value *E = B.CreateExtractElement(Row, K);
@@ -545,12 +545,12 @@ static Value *loadPairs(IRBuilder<> &B, const WidePlan &Plan, LoadInst *L,
   Type *Elem = Plan.Elem;
   const unsigned V = elementsOf(VecTy);
   Value *VecAddr = vectorAddress(B, Plan, L->getPointerOperand(), VecTy, AS);
-  Value *Bytes = B.CreateBitCast(VecAddr, PointerType::get(B.getInt8Ty(), AS));
+  Value *Bytes = B.CreateBitCast(VecAddr, B.getPtrTy(AS));
   Value *Acc = PoisonValue::get(VecTy);
   for (unsigned K = 0; K < V / 2; ++K) {
     Value *P = B.CreateGEP(B.getInt8Ty(), Bytes, B.getInt32(K * 8), "wide.pair");
     Value *Pair = B.CreateAlignedLoad(
-        I64, B.CreateBitCast(P, I64->getPointerTo(AS)), Align(8), "wide.pval");
+        I64, B.CreateBitCast(P, B.getPtrTy(AS)), Align(8), "wide.pval");
     Value *Lo = B.CreateTrunc(Pair, B.getInt32Ty());
     Value *Hi = B.CreateTrunc(B.CreateLShr(Pair, 32), B.getInt32Ty());
     if (!Elem->isIntegerTy(32)) {
@@ -839,7 +839,7 @@ static bool BatchLoadsBeforeStores(BasicBlock &Block, AAResults &AA,
   }
   Instruction *Terminator = Block.getTerminator();
   for (StoreInst *S : Stores)
-    S->moveBefore(Terminator);
+    S->moveBefore(Terminator->getIterator());
   return true;
 }
 
@@ -875,7 +875,6 @@ static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader
     return;
 
   LLVMContext &C = F.getContext();
-  Type *I32 = Type::getInt32Ty(C);
   BasicBlock *Fast = BasicBlock::Create(C, "groups.fast", Latch->getParent(),
                                         Latch);
 
@@ -1058,7 +1057,7 @@ public:
         Kernargs.push_back(Call);
     }
     for (CallInst *Call : Kernargs)
-      Call->moveBefore(Preheader->getTerminator());
+      Call->moveBefore(Preheader->getTerminator()->getIterator());
 
     for (CallInst *Call : Geometry) {
       unsigned Slot = cast<ConstantInt>(Call->getArgOperand(0))->getZExtValue();
@@ -1067,7 +1066,7 @@ public:
       // stay because the launcher refuses grids that would need them.
       if (Slot == SlotGroupOffsetY || Slot == SlotGroupOffsetZ)
         continue;
-      Call->moveBefore(Preheader->getTerminator());
+      Call->moveBefore(Preheader->getTerminator()->getIterator());
     }
 
     // Everything the record reads feed is invariant too, and the body block is

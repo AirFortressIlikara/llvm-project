@@ -526,7 +526,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         Value *Addr = ConstantInt::get(Type::getInt64Ty(F.getContext()),
                                        ArgBase + Offsets[Index] + (L * Bits) / 8);
         LoadInst *Load = EntryB.CreateLoad(
-            Lane, EntryB.CreateIntToPtr(Addr, Lane->getPointerTo()));
+            Lane, EntryB.CreateIntToPtr(Addr, EntryB.getPtrTy()));
         Load->setAlignment(Align(Bits / 8));
         Loads.push_back(Load);
       }
@@ -1393,7 +1393,6 @@ public:
         // dispatch initialises the complete constant and the concurrent
         // identical writes are benign. Stores stay align-1: the slot is only
         // guaranteed to be byte aligned.
-        Type *WordTy = B.getInt64Ty();
         for (uint64_t I = 0; I < alignTo(N, 32); I += 8) {
           uint64_t Word = 0;
           for (unsigned Byte = 0; Byte != 8; ++Byte)
@@ -1401,7 +1400,7 @@ public:
               Word |= uint64_t(Bytes[I + Byte]) << (8 * Byte);
           Value *Slot = B.CreateGEP(B.getInt8Ty(), BaseAddr, B.getInt64(I));
           StoreInst *Store = B.CreateStore(
-              B.getInt64(Word), B.CreatePointerCast(Slot, WordTy->getPointerTo(3)));
+              B.getInt64(Word), B.CreatePointerCast(Slot, B.getPtrTy(3)));
           Store->setAlignment(Align(1));
         }
         // Uses read the pool address directly.
@@ -1663,7 +1662,7 @@ public:
           IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
           Value *Address = ConstantInt::get(Type::getInt64Ty(F.getContext()),
                                             KernelArgumentBase + Byte);
-          Value *Ptr = B.CreateIntToPtr(Address, Ty->getPointerTo());
+          Value *Ptr = B.CreateIntToPtr(Address, B.getPtrTy());
           LoadInst *Load = B.CreateLoad(Ty, Ptr);
           Load->setAlignment(LoadAlign);
           Value *AsInt = B.CreatePtrToInt(Load, B.getInt64Ty());
@@ -1683,7 +1682,7 @@ public:
           IRBuilder<> B(Insert);
           Value *Address = ConstantInt::get(Type::getInt64Ty(F.getContext()),
                                             KernelArgumentBase + Byte);
-          Value *Ptr = B.CreateIntToPtr(Address, Ty->getPointerTo());
+          Value *Ptr = B.CreateIntToPtr(Address, B.getPtrTy());
           LoadInst *Load = B.CreateLoad(Ty, Ptr);
           Load->setAlignment(LoadAlign);
           U.set(Load);
@@ -1740,7 +1739,7 @@ public:
             // Same align-1 rule as the memcpy words: the destination may start
             // at an odd offset.
             StoreInst *S = B.CreateStore(
-                B.getInt32(Word), B.CreatePointerCast(Ptr, B.getInt32Ty()->getPointerTo()));
+                B.getInt32(Word), B.CreatePointerCast(Ptr, B.getPtrTy()));
             S->setAlignment(Align(1));
           }
           for (; Off < N; ++Off) {
@@ -1754,10 +1753,10 @@ public:
             // The byte loop may start at an odd offset: state align 1 so the
             // DAG cannot assume the natural word alignment and round it.
             LoadInst *L = B.CreateLoad(
-                B.getInt32Ty(), B.CreatePointerCast(SrcP, B.getInt32Ty()->getPointerTo()));
+                B.getInt32Ty(), B.CreatePointerCast(SrcP, B.getPtrTy()));
             L->setAlignment(Align(1));
             StoreInst *S = B.CreateStore(
-                L, B.CreatePointerCast(DstP, B.getInt32Ty()->getPointerTo()));
+                L, B.CreatePointerCast(DstP, B.getPtrTy()));
             S->setAlignment(Align(1));
           }
           for (; Off < N; ++Off) {
@@ -2581,12 +2580,7 @@ public:
       Head->getTerminator()->eraseFromParent();
 
       IRBuilder<> B(Head);
-      auto Slot = [&](unsigned S) -> Value * {
-        Function *Read = Intrinsic::getOrInsertDeclaration(
-            F.getParent(), Intrinsic::lggpu_opencl_geometry);
-        return B.CreateCall(Read, B.getInt32(S));
-      };
-            // The loop must be uniform: this backend lowers no divergent control
+      // The loop must be uniform: this backend lowers no divergent control
       // flow, so every lane walks the whole copy. The stores are idempotent
       // (all lanes write the same bytes), which costs redundant traffic but
       // keeps the control flow admissible.
