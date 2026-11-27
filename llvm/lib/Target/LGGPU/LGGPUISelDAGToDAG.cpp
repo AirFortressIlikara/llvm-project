@@ -185,6 +185,11 @@ private:
   /// 64-bit integer to f32: split the magnitude into two 32-bit words and
   /// rebuild it from the only conversion rows this hardware has.
   void selectI64ToF32(SDNode *N);
+
+  bool selectAtomic(SDNode *N);
+  bool selectLoadStore(SDNode *N);
+  bool selectBranch(SDNode *N);
+  bool selectSelectCC(SDNode *N);
 };
 
 class LGGPUDAGToDAGISelLegacy : public SelectionDAGISelLegacy {
@@ -5467,33 +5472,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     return;
   }
 
-  case ISD::ATOMIC_CMP_SWAP: {
-    auto *Atomic = cast<AtomicSDNode>(N);
-    SDLoc DL(N);
-    EVT ValueType = N->getValueType(0);
-    bool Wide = ValueType == MVT::i64;
-    // Preserve compare then replacement as one allocated data tuple. For
-    // b64 each input is already a pair; the tuple therefore contains four words.
-    SDValue SeqOps[] = {
-        CurDAG->getTargetConstant(Wide ? LGGPU::VGPR128RegClassID
-                                      : LGGPU::VGPR64RegClassID, DL, MVT::i32),
-        N->getOperand(2), CurDAG->getTargetConstant(Wide ? sublo64 : sub0, DL, MVT::i32),
-        N->getOperand(3), CurDAG->getTargetConstant(Wide ? subhi64 : sub1, DL, MVT::i32)};
-    SDValue Pair(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
-                                      Wide ? MVT::v4i32 : MVT::i64, SeqOps), 0);
-    SDValue Ops[] = {
-        CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
-        CurDAG->getRegister(LGGPU::S20, MVT::i32), Pair,
-        CurDAG->getTargetConstant(1, DL, MVT::i32),
-        CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
-    auto *Result = CurDAG->getMachineNode(
-        Wide ? LGGPU::ATOMIC_V_FLAT_CMPSWAP_B64 : LGGPU::ATOMIC_V_FLAT_CMPSWAP_B32,
-        DL, CurDAG->getVTList(ValueType, MVT::Other), Ops);
-    CurDAG->setNodeMemRefs(Result, {Atomic->getMemOperand()});
-    ReplaceNode(N, Result);
-    return;
-  }
-
+  case ISD::ATOMIC_CMP_SWAP:
   case ISD::ATOMIC_LOAD_ADD:
   case ISD::ATOMIC_LOAD_SUB:
   case ISD::ATOMIC_LOAD_UINC_WRAP:
@@ -5505,291 +5484,17 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
   case ISD::ATOMIC_LOAD_MAX:
   case ISD::ATOMIC_LOAD_UMIN:
   case ISD::ATOMIC_LOAD_UMAX:
-  case ISD::ATOMIC_SWAP: {
-    auto *Atomic = cast<AtomicSDNode>(N);
-    EVT ValueType = N->getValueType(0);
-    if (ValueType != MVT::i32 &&
-        !(ValueType == MVT::i64 && (N->getOpcode() == ISD::ATOMIC_LOAD_ADD ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_SUB ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_XOR ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_AND ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_OR ||
-                                   N->getOpcode() == ISD::ATOMIC_SWAP ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_MIN ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_MAX ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_UMIN ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_UMAX ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_UINC_WRAP ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_UDEC_WRAP)))
-      break;
-    // IR admission bounds the legacy path to singlethread monotonic; native
-    // OpenCL additionally admits global/local i32 system-monotonic RMW. This
-    // instruction is not an acquire/release fence. All rows return the old
-    // cell and update the same address.
-    // Keep the pointer pair separate from the value/old result. The i64
-    // path carries a complete data pair; i32 rows carry one word.
-    SDLoc DL(N);
-    SDValue Ops[] = {
-        CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
-        CurDAG->getRegister(LGGPU::S20, MVT::i32), N->getOperand(2),
-        CurDAG->getTargetConstant(1, DL, MVT::i32),
-        CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
-    unsigned Opcode;
-    switch (N->getOpcode()) {
-    case ISD::ATOMIC_LOAD_ADD:
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_ADD_I64
-                                    : LGGPU::ATOMIC_V_FLAT_ADD_I32;
-      break;
-    case ISD::ATOMIC_LOAD_SUB:
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_SUB_I64
-                                    : LGGPU::ATOMIC_V_FLAT_SUB_I32;
-      break;
-    case ISD::ATOMIC_LOAD_UINC_WRAP:
-      // The data operand is an unsigned wrap bound, not an amount.
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_INC_U64
-                                    : LGGPU::ATOMIC_V_FLAT_INC_U32;
-      break;
-    case ISD::ATOMIC_LOAD_UDEC_WRAP:
-      // The data operand is an unsigned wrap bound, not an amount.
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_DEC_U64
-                                    : LGGPU::ATOMIC_V_FLAT_DEC_U32;
-      break;
-    case ISD::ATOMIC_LOAD_XOR:
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_XOR_B64
-                                    : LGGPU::ATOMIC_V_FLAT_XOR_B32;
-      break;
-    case ISD::ATOMIC_LOAD_AND:
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_AND_B64
-                                    : LGGPU::ATOMIC_V_FLAT_AND_B32;
-      break;
-    case ISD::ATOMIC_LOAD_OR:
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_OR_B64
-                                    : LGGPU::ATOMIC_V_FLAT_OR_B32;
-      break;
-    case ISD::ATOMIC_SWAP:
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_SWAP_B64
-                                    : LGGPU::ATOMIC_V_FLAT_SWAP_B32;
-      break;
-    case ISD::ATOMIC_LOAD_MIN:
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MIN_I64
-                                    : LGGPU::ATOMIC_V_FLAT_MIN_I32;
-      break;
-    case ISD::ATOMIC_LOAD_MAX:
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MAX_I64
-                                    : LGGPU::ATOMIC_V_FLAT_MAX_I32;
-      break;
-    case ISD::ATOMIC_LOAD_UMIN:
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MIN_U64
-                                    : LGGPU::ATOMIC_V_FLAT_MIN_U32;
-      break;
-    case ISD::ATOMIC_LOAD_UMAX:
-      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MAX_U64
-                                    : LGGPU::ATOMIC_V_FLAT_MAX_U32;
-      break;
-    default: llvm_unreachable("unexpected modelled atomic operation");
-    }
-    auto *Result = CurDAG->getMachineNode(
-        Opcode, DL,
-        CurDAG->getVTList(ValueType, MVT::Other), Ops);
-    CurDAG->setNodeMemRefs(Result, {Atomic->getMemOperand()});
-    ReplaceNode(N, Result);
-    return;
-  }
+  case ISD::ATOMIC_SWAP:
+    if (selectAtomic(N))
+      return;
+    break;
 
-  case ISD::LOAD: {
-    auto *Ld = cast<LoadSDNode>(N);
-    SDLoc DL(N);
-    EVT VT = N->getValueType(0);
-    // The *memory* type is what carries the access width -- not the node's
-    // value type.  An i8/i16 load is promoted to i32 by the type legalizer, so a
-    // value-type check would accept `load i8` and then read four bytes (and
-    // `load i64`/`load double` used to reach the register allocator as an i64
-    // value in a b32 load and abort in copyPhysReg).  The extension type picks
-    // between the ZeroExt (`_u8`/`_u16`) and SignExt (`_i8`/`_i16`) rows: the
-    // ISA states one extends with zeros and the other with the sign bit, and
-    // the ISA repo's oracle records the hardware measurement (0xff -> 0xff /
-    // 0xffffffff).
-    unsigned Opcode = 0;
-    switch (Ld->getMemoryVT().getSimpleVT().SimpleTy) {
-    case MVT::i8:
-      Opcode = Ld->getExtensionType() == ISD::SEXTLOAD ? LGGPU::LOAD_V_FLAT_I8
-                                                       : LGGPU::LOAD_V_FLAT_U8;
-      break;
-    case MVT::i16:
-    case MVT::f16:
-      // f16 shares the half-word row: the bits land in the low half of the
-      // register and the extension is unobservable for an f16 interpretation.
-      Opcode = Ld->getExtensionType() == ISD::SEXTLOAD ? LGGPU::LOAD_V_FLAT_I16
-                                                       : LGGPU::LOAD_V_FLAT_U16;
-      break;
-    case MVT::i32:
-    case MVT::f32:
-      Opcode = LGGPU::LOAD_V_FLAT_B32;
-      break;
-    case MVT::i64:
-    case MVT::f64:
-      // The b64 row defines a real VGPR pair. Preserve the memory width;
-      // selecting b32 here would leave the result's high half undefined.
-      Opcode = LGGPU::LOAD_V_FLAT_B64;
-      break;
-    case MVT::v3i32:
-      Opcode = LGGPU::LOAD_V_FLAT_B96;
-      break;
-    case MVT::v4i32:
-    case MVT::v4f32:
-      // One full 16-byte payload; never widen the allocation implicitly.
-      // v4f32 is the same row with a float view of the four lanes.
-      Opcode = LGGPU::LOAD_V_FLAT_B128;
-      break;
-    default:
-      break;
-    }
-    if (!Opcode)
-      break;
-    SDValue Chain = N->getOperand(0);
-    SDValue Addr = N->getOperand(1);
-    // load_v_flat_*: vd = load [vj8x2], rk8x2, bl1, bl2.  The width rows carry
-    // the same operands as the word row, so only the opcode changes.
-    // Operand values follow the measured vendor corpus shape
-    // (`work/lg200obj/text/obj_*.bin`, vector flat family):
-    //   RK8x2 (scalar address pair) == s20-s21 in 100% of occurrences
-    //   bl1 (memory behavior control) == 1 in 100% of occurrences
-    //   VJ8x2 (flat address) is always an even-aligned pair base
-    SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
-    SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
-    SDValue Bl1 = CurDAG->getTargetConstant(1, DL, MVT::i32);
-    SDValue Bl2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-    // Chain goes LAST: InstrEmitter::countOperands strips a trailing
-    // MVT::Other operand, so it never reaches the MachineInstr, while the
-    // SDNode still carries the DAG ordering edge.  Dropping it (or leaving
-    // it out) severs the chain and kills every memory op before this one.
-    SDValue Ops[] = {Pred, Addr, Scalar, Bl1, Bl2, Chain};
-    // DAGCombine can fold zext/sext(load i32) into one extending i64 load.
-    // The memory instruction still defines just one physical word. Build the
-    // high half explicitly; labelling a b32 result i64 creates an invalid
-    // scalar-to-tuple COPY after register allocation.
-    bool ExtendPair = VT == MVT::i64 && Ld->getMemoryVT().getSizeInBits() <= 32;
-    SDVTList VTs = CurDAG->getVTList(ExtendPair ? EVT(MVT::i32) : VT, MVT::Other);
-    MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL, VTs, Ops);
-    CurDAG->setNodeMemRefs(Res, {Ld->getMemOperand()});
-    if (ExtendPair) {
-      SDValue Low(Res, 0);
-      SDValue High;
-      if (Ld->getExtensionType() == ISD::SEXTLOAD) {
-        SDValue Count(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
-            {Pred, CurDAG->getTargetConstant(31, DL, MVT::i32)}), 0);
-        High = SDValue(CurDAG->getMachineNode(LGGPU::V_SRA_B32, DL, MVT::i32,
-            {Pred, Low, Count, CurDAG->getTargetConstant(0, DL, MVT::i32),
-             CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
-      } else {
-        High = SDValue(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
-            {Pred, CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
-      }
-      SDValue PairOps[] = {
-          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
-          Low, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
-          High, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
-      SDValue Pair(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, PairOps), 0);
-      CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 0), Pair);
-      CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 1), SDValue(Res, 1));
-      CurDAG->RemoveDeadNode(N);
-    } else {
-      ReplaceNode(N, Res);
-    }
-    return;
-  }
-
-  case ISD::ADDRSPACECAST: {
-    // Every address space this target uses is a 64-bit flat address; the
-    // generic cast is the identity on a pointer value. libclc's vload/vstore
-    // and the conversion tests otherwise reach the selector as this node.
-    ReplaceNode(N, N->getOperand(0).getNode());
-    return;
-  }
-
-  case ISD::STORE: {
-    auto *St = cast<StoreSDNode>(N);
-    SDLoc DL(N);
-    // Same rule as the load above: the memory type is the access width.  With
-    // the b32 row chosen for any width, `store i64` silently wrote only the
-    // pair's low half and a truncating `store i8` wrote four bytes; the byte
-    // and half rows write exactly the low byte / low half of the value.
-    unsigned Opcode = 0;
-    switch (St->getMemoryVT().getSimpleVT().SimpleTy) {
-    case MVT::i8:
-      Opcode = LGGPU::STORE_V_FLAT_B8;
-      break;
-    case MVT::i16:
-    case MVT::f16:
-      Opcode = LGGPU::STORE_V_FLAT_B16;
-      break;
-    case MVT::i32:
-    case MVT::f32:
-      Opcode = LGGPU::STORE_V_FLAT_B32;
-      break;
-    case MVT::i64:
-    case MVT::f64:
-      Opcode = LGGPU::STORE_V_FLAT_B64;
-      break;
-    case MVT::v3i32:
-      Opcode = LGGPU::STORE_V_FLAT_B96;
-      break;
-    case MVT::v4i32:
-    case MVT::v4f32:
-    // A pair of 64-bit lanes is the same 16-byte row: the wide-store merge in LGGPUWideLoad builds it when a kernel writes two longs per float4, and without this
-    // case the row falls through the switch and the pair is stored as two b64 rows (measured: store-only 3.2 GB/s at b32, 4.5 GB/s at b64, so the full width is
-    // worth chasing).
-    case MVT::v2i64:
-    case MVT::v2f64:
-      Opcode = LGGPU::STORE_V_FLAT_B128;
-      break;
-    default:
-      break;
-    }
-    if (!Opcode)
-      break;
-    SDValue Chain = N->getOperand(0);
-    SDValue Value = N->getOperand(1);
-    SDValue Addr = N->getOperand(2);
-    // DAG combining can fold trunc i64->i32 followed by store into a
-    // truncating STORE whose value is still a VGPR64 pair. A B8/B16/B32
-    // store consumes one physical word, so extract sub0 explicitly. Asking
-    // operand-class repair to copy the entire pair into a scalar produces an
-    // illegal V_MOV_B32 from a tuple after register allocation.
-    if (Value.getValueType() == MVT::i64 &&
-        (St->getMemoryVT() == MVT::i8 || St->getMemoryVT() == MVT::i16 ||
-         St->getMemoryVT() == MVT::i32))
-      Value = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, Value);
-    // store_v_flat_*: store vj8, [vk8x2], ra8x2, bl1, bl2.  Width rows share
-    // the word row's operand shape; only the opcode changes.
-    // Same corpus-backed operand values as the load above.
-    SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
-    SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
-    SDValue Bl1 = CurDAG->getTargetConstant(1, DL, MVT::i32);
-    SDValue Bl2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-    // Chain last, same convention as the load above.
-    SDValue Ops[] = {Pred, Value, Addr, Scalar, Bl1, Bl2, Chain};
-    MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL,
-                                                MVT::Other, Ops);
-    CurDAG->setNodeMemRefs(Res, {St->getMemOperand()});
-    if (St->getAddressSpace() == 3 ||
-        CurDAG->getMachineFunction().getFunction().hasFnAttribute(
-            "lggpu-opencl-kernarg-base")) {
-      // Software local storage uses flat stores. Complete them before a
-      // following local load can observe this group's writes; this is memory
-      // ordering, not a work-group barrier or SIMT reconvergence operation.
-      // Native OpenCL also stores through the per-work-item private pool
-      // (address space 0 after the alloca rewrite), where the same flat-store
-      // completion rule must hold before an aliasing load.
-      SDValue CheckOps[] = {CurDAG->getTargetConstant(15, DL, MVT::i32),
-                            SDValue(Res, 0)};
-      SDNode *Check = CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps);
-      ReplaceNode(N, Check);
-    } else {
-      ReplaceNode(N, Res);
-    }
-    return;
-  }
+  case ISD::LOAD:
+  case ISD::ADDRSPACECAST:
+  case ISD::STORE:
+    if (selectLoadStore(N))
+      return;
+    break;
 
   case LGGPUISD::RET_GLUE: {
     // Vendor shape: a `check k|vm|vs|sm(15)` guard sits immediately before the
@@ -5815,386 +5520,12 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     return;
   }
 
-  case ISD::BRCOND: {
-    // This path makes a whole-wave mask-empty decision. It does not rewrite
-    // the execution mask on each edge or maintain a reconvergence stack;
-    // do not interpret it as general divergent SIMT control-flow lowering.
-    // Lower one BRCOND in the current basic block.  LLVM's SelectionDAG does
-    // not carry a plain `br i1` comparison into the next block, so a shared
-    // IR condition is deliberately compared again there.  This keeps each
-    // block self-contained: no machine pass has to reason about dominance,
-    // register copies, or the lifetime of a predicate across an edge.
-    //
-    // The instruction sequence for this ONE block is:
-    //   v_cmp_<cc> p0, s0, lhs, rhs  ; PJ2 = lane gate, RD8 = per-lane mask
-    //   s_and_b32 (scc) p1, p0, s0   ; intersect the mask with the exec gates
-    //   check k vm vs sm
-    //   czb p1, <dest>               ; branch when no active lane holds
-    // PJ2 (p0) is an INPUT to the compare; RD8 (s0) is its OUTPUT.  The old
-    // implementation treated PJ2 as a second output and accidentally read an
-    // undefined predicate.  The subsequent `s_and_b32` keeps only bits for
-    // active lanes.  `czb` jumps if that intersection is empty.
-    //
-    // Example with one active lane (p0=1): if the inverted comparison marks
-    // lane 0, p1=1 and czb falls through; otherwise p1=0 and czb jumps.
-    // The condition code is inverted below because LLVM's BRCOND means
-    // "jump if Cond is true" while czb means "jump if this mask is empty".
-    // This models only wave-uniform branch decisions; arbitrary lane-varying
-    // control flow needs a separate design.  An unrecognized condition is left
-    // unselected so compilation fails instead of silently choosing a branch.
-    SDValue Chain = N->getOperand(0);
-    SDValue Cond = N->getOperand(1);
-    SDValue Dest = N->getOperand(2);
-    SDValue LHS, RHS;
-    ISD::CondCode CC;
-    if (!matchBranchCond(Cond, LHS, RHS, CC)) {
-      // A branch whose condition arrives as a value instead of a fresh
-      // comparison: `brcond (CopyFromReg i1 %n)`.  That is what a block-split
-      // loop looks like -- the compare ends up owning a register in a different
-      // block, so SelectionDAG cannot fold it back into this BRCOND.  Measured
-      // 2026-11-07: a per-lane 8x8 tile (64 accumulators) splits the k loop this
-      // way and failed with `Cannot select: ch = brcond t327, t319` where t319
-      // was `CopyFromReg t0, Register:i1 %27`, while the same kernel with a 4x8
-      // tile (32 accumulators) kept the compare in the block and compiled.
-      //
-      // The value is 0/1 by construction (an i1 producer), and a branch is
-      // "jump when true", so branching on non-zero is exactly CB.  This is the
-      // same wave-uniform decision the comparison path makes; it does not add
-      // divergent control flow.  A value of any other type is still left
-      // unselected so an unknown shape fails loudly.
-      // Only the block-split shape is accepted: a value that arrives through a
-      // CopyFromReg.  Anything else (a load i1, an i1 argument) keeps failing
-      // loudly -- test/Phase2/unsupported/br_cc_load.ll pins that requirement,
-      // and a masked/partial value there would make "branch on non-zero" wrong.
-      const MVT VT = Cond.getSimpleValueType();
-      if ((VT != MVT::i1 && VT != MVT::i32) ||
-          Cond.getOpcode() != ISD::CopyFromReg)
-        break;
-      SDLoc DL(N);
-      SDValue BranchChain = Chain;
-      if (!chainEndsInCompletionCheck(Chain)) {
-        SDValue ChkOps[] = {CurDAG->getTargetConstant(completionMask(), DL, MVT::i32), Chain};
-        BranchChain = SDValue(CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps), 0);
-      }
-      SDValue Ops[] = {Cond, Dest, BranchChain};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::CB, DL, MVT::Other, Ops));
+  case ISD::BRCOND:
+  case ISD::BR_CC:
+  case ISD::BR:
+    if (selectBranch(N))
       return;
-    }
-    // An explicit first-lane word is already uniform. Testing it against
-    // zero needs no vector compare or lane-mask intersection: CB/CZB read
-    // the whole scalar word directly. CC here describes the actual jump,
-    // so use it without the inversion needed by the mask-based path below.
-    auto *Zero = dyn_cast<ConstantSDNode>(RHS);
-    if (LHS.getValueType() == MVT::i32 && isFirstLaneValue(LHS) &&
-        Zero && Zero->isZero() && (CC == ISD::SETEQ || CC == ISD::SETNE)) {
-      SDLoc DL(N);
-      SDValue BranchChain = Chain;
-      if (!chainEndsInCompletionCheck(Chain)) {
-         SDValue CheckOps[] = {CurDAG->getTargetConstant(completionMask(), DL, MVT::i32), Chain};
-         BranchChain = SDValue(
-             CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps), 0);
-      }
-      SDValue Ops[] = {LHS, Dest, BranchChain};
-      ReplaceNode(N, CurDAG->getMachineNode(
-          CC == ISD::SETNE ? LGGPU::CB : LGGPU::CZB, DL, MVT::Other, Ops));
-      return;
-    }
-    // `matchBranchCond` accepts a direct comparison.  We do not
-    // manufacture a predicate for load/phi/i1 shapes that this backend cannot
-    // represent yet; the unsupported-shape gate checks that those fail loudly.
-    // i32 uses the integer compare rows; f32 uses the floating-point rows
-    // (every predicate of the family, ordered and unordered alike -- see
-    // fcmpRowsForCC above).  The negation is undone because this node's
-    // condition is the *negation* of the branch's own condition; the mask then
-    // carries the branch's condition and `czb` branches on an empty one.
-    const bool IsFP = LHS.getValueType() == MVT::f32;
-    const bool IsI64 = LHS.getValueType() == MVT::i64;
-    if (!IsFP && !IsI64 && LHS.getValueType() != MVT::i32)
-      break;
-    if (IsFP && RHS.getValueType() != MVT::f32)
-      break;
-    if (IsI64 && RHS.getValueType() != MVT::i64)
-      break;
-    ISD::CondCode InvCC = IsFP ? invertFPCondCode(CC) : invertCC(CC);
-    if (InvCC == ISD::SETCC_INVALID)
-      break;
-    unsigned CmpOpc = IsFP ? fcmpOpcodeForCC(InvCC)
-                           : (IsI64 ? cmpOpcodeForI64CC(InvCC)
-                                    : cmpOpcodeForCC(InvCC));
-    if (!CmpOpc)
-      break;
-    SDLoc DL(N);
-    // The compare's PJ2 operand is the lane gate, not a result: measured on
-    // the 2K3000, presetting that predicate leaves it unchanged across the
-    // instruction.  So the gate is the exec mask the entry block is handed
-    // (P0), and the compare has exactly one result, the per-lane mask in RD8.
-    // Handing it a fresh predicate instead reads a register nothing defines.
-    SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
-    SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
-    SDValue Mask;
-    bool UsedImmediate = false;
-    // A 64-bit literal has no immediate row here; it is materialised into a
-    // pair by the generic constant path and compared as a register.
-    auto *IntImm = (IsFP || IsI64) ? nullptr : dyn_cast<ConstantSDNode>(RHS);
-    if (IsFP)
-      RHS = selfNaNCheckRHS(CurDAG, LHS, RHS, InvCC, DL);
-    auto *FpImm = IsFP ? dyn_cast<ConstantFPSDNode>(RHS) : nullptr;
-    if (IntImm) {
-      // A literal right-hand side takes the immediate row instead of
-      // materialising the constant into a VGPR and comparing two registers.
-      // That is the vendor's own shape for constant thresholds, and it is
-      // the single biggest immediate family in the corpus.  LLVM
-      // canonicalises an integer compare's constant onto the right-hand
-      // side (flipping the predicate when it has to), so the register source
-      // stays LHS and the literal keeps the ISA model's second-operand role.
-      uint32_t ImmBits = uint32_t(IntImm->getZExtValue());
-      if (unsigned ImmOpc = cmpImmOpcodeForCC(InvCC, ImmBits)) {
-        SDValue ImmOp = CurDAG->getTargetConstant(ImmBits, DL, MVT::i32);
-        SDValue CmpOps[] = {Gate, LHS, ImmOp};
-        Mask = SDValue(CurDAG->getMachineNode(ImmOpc, DL, CmpVTs, CmpOps), 0);
-        UsedImmediate = true;
-      }
-    } else if (FpImm) {
-      // The f32 threshold rides in IK32 as its bit pattern; the predicate to
-      // row mapping is the register form's (see fcmpImmOpcodeForCC).
-      APInt Bits = FpImm->getValueAPF().bitcastToAPInt();
-      if (unsigned ImmOpc = fcmpImmOpcodeForCC(InvCC);
-          ImmOpc && Bits.getBitWidth() == 32) {
-        SDValue ImmOp = CurDAG->getTargetConstant(uint32_t(Bits.getZExtValue()),
-                                                  DL, MVT::i32);
-        SDValue CmpOps[] = {Gate, LHS, ImmOp};
-        Mask = SDValue(CurDAG->getMachineNode(ImmOpc, DL, CmpVTs, CmpOps), 0);
-        UsedImmediate = true;
-      }
-    }
-    if (!UsedImmediate) {
-      SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-      SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-      // The 64-bit rows take even-based vector *pairs*; `gen_td` types those
-      // fields VGPR64Op, so the i64 value must be handed over as the pair
-      // itself (MCInstLower collapses it to the base for the encoding).  Do NOT
-      // pass an extracted `sub0` here: the two halves of an i64 REG_SEQUENCE can
-      // be folded into unrelated registers, so "the low half's register" is not
-      // the pair the hardware would read.
-      SDValue CmpOps[] = {Gate, LHS, RHS, Mod2, Clmp1};
-      Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
-    }
-    // Intersect the per-lane compare result with the *same* exec mask, which is
-    // the vendor's second step: `v_cmp.ne.i32 p0, s6, v0, v1` followed by
-    // `s_and.b32 p1, p0, s6, scc`.  Measured over the whole corpus, 90,738 of
-    // the 116,964 (v_cmp -> s_and_b32) adjacencies have the compare's operands
-    // on both sides of the and, and at the 73,034 branch sites that follow an
-    // s_and_b32 the intersect result is a predicate 100% of the time
-    // (`s_and_b32 p1, p0, s4` -> `czb p1`).  gen_td constrains the destination
-    // to PRED so we get that same shape (`s_and_b32 pN, ...`).  Keeping the
-    // result as a predicate matters: a vector-to-predicate move is not a
-    // substitute and produced an invalid instruction in an earlier attempt.
-    SDValue AndOps[] = {Gate, Mask};
-    SDNode *And =
-        CurDAG->getMachineNode(LGGPU::S_AND_B32, DL, MVT::i32, AndOps);
-    // Wait for all completion classes before transferring wave control.
-    // The target does not model per-class outstanding operations here.
-    // The chain operand orders CHECK before the branch even though the compare
-    // mask itself is passed as a separate value operand.
-    //
-    // The chain orders the wait before CZB, not before the chain-free compare.
-    // A scheduler may place CHECK on either side of that compare without
-    // changing this dependency; require the branch to wait in both shapes.
-    SDValue ChkMask = CurDAG->getTargetConstant(completionMask(), DL, MVT::i32);
-    SDValue BranchChain = Chain;
-    if (!chainEndsInCompletionCheck(Chain)) {
-       SDValue ChkOps[] = {ChkMask, Chain};
-       BranchChain = SDValue(
-           CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps), 0);
-    }
-    // czb: branch to Dest when the (inverted) mask is zero.  Declared
-    // operands first, chain LAST (see the load/store cases).
-    SDValue BrOps[] = {SDValue(And, 0), Dest, BranchChain};
-    SDNode *Br = CurDAG->getMachineNode(LGGPU::CZB, DL, MVT::Other, BrOps);
-    ReplaceNode(N, Br);
-    return;
-  }
-
-  case ISD::BR_CC: {
-    // Two shapes reach a BR_CC here:
-    //
-    //  * a 64-bit integer comparison.  BR_CC is legal for i64, so DAGCombine
-    //    keeps `br_cc setuge:ch, a, b, F` instead of folding it into BRCOND
-    //    (measured; the i32/f32 comparisons do fold).  The 64-bit rows take
-    //    even-based vector *pairs*: the field names the base and the hardware
-    //    reads the neighbouring register as the high half, exactly like the
-    //    flat address operand.  gen_td types the field VGPR64Op, so the pair
-    //    (not an extracted half) is what gets handed over.
-    //
-    //  * an i1 condition that is not a comparison: `br i1 <value>, T, F` with
-    //    a non-comparison value keeps a BR_CC against a constant (seen:
-    //    `br_cc setne:ch, t6, Constant:i1<-1>, F`).  The one i1 producer this
-    //    backend models is `llvm.is.fpclass`, whose per-lane class mask drives
-    //    the same idiom.  Anything else (a load i1, an i1 argument) stays
-    //    unselected and fails by name -- that is what
-    //    `unsupported/br_cc_load.ll` pins.
-    //
-    // Polarity: `czb` jumps to `Dest` when the intersected mask is empty, and
-    // the DAG's condition is the *negation* of the branch's own condition (the
-    // i32/f32 path inverts it back with `invertCC`), so the mask handed to the
-    // compare must be that same negation.
-    SDValue Chain = N->getOperand(0);
-    ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(1))->get();
-    SDValue LHS = N->getOperand(2);
-    SDValue RHS = N->getOperand(3);
-    SDValue Dest = N->getOperand(4);
-    SDLoc DL(N);
-    SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
-    SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-    SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-    SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
-    SDValue Mask;
-    if (LHS.getValueType() == MVT::i64 && RHS.getValueType() == MVT::i64) {
-      ISD::CondCode InvCC = invertCC(CC);
-      unsigned CmpOpc = cmpOpcodeForI64CC(InvCC);
-      if (!CmpOpc)
-        break;
-      // Pairs, not halves: see the BRCOND comment above (gen_td types these
-      // fields VGPR64Op, and an extracted sub0 need not sit next to its high
-      // half).
-      SDValue CmpOps[] = {Pred, LHS, RHS, Mod2, Clmp1};
-      Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
-    } else if (LHS.getValueType() == MVT::f64 && RHS.getValueType() == MVT::f64) {
-      // The f64 rows take the same even-based vector pairs as the i64 ones,
-      // and f64 has no immediate compare row.  The DAG condition is negated
-      // the same way it is for f32 (getSetCCInverse flips all four condition
-      // bits for a floating-point type), so the same bitwise undo applies --
-      // `invertCC` here would be wrong: it flips only L/G/E and would answer
-      // `SETUGT` where the f64 predicate is `SETOGE`.
-      ISD::CondCode InvCC = invertFPCondCode(CC);
-      unsigned CmpOpc = fcmpF64OpcodeForCC(InvCC);
-      if (!CmpOpc)
-        break;
-      SDValue CmpOps[] = {Pred, LHS, RHS, Mod2, Clmp1};
-      Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
-    } else if (LHS.getValueType() == MVT::f16 && RHS.getValueType() == MVT::f16) {
-      // The half rows read a single 32-bit register each and take the value
-      // from its low 16 bits. A half literal likewise carries its IEEE bits
-      // in IK32's low half; its immediate row shares the predicate mapping.
-      ISD::CondCode InvCC = invertFPCondCode(CC);
-      RHS = selfNaNCheckRHS(CurDAG, LHS, RHS, InvCC, DL);
-      auto *Literal = dyn_cast<ConstantFPSDNode>(RHS);
-      unsigned CmpOpc = Literal ? fcmpRowsForCC(InvCC).F16Imm
-                                : fcmpF16OpcodeForCC(InvCC);
-      if (!CmpOpc)
-        break;
-      if (Literal) {
-        APInt Bits = Literal->getValueAPF().bitcastToAPInt();
-        SDValue Imm = CurDAG->getTargetConstant(Bits.getZExtValue(), DL, MVT::i32);
-        SDValue Ops[] = {Pred, LHS, Imm};
-        Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, Ops), 0);
-      } else {
-        SDValue Ops[] = {Pred, LHS, RHS, Mod2, Clmp1};
-        Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, Ops), 0);
-      }
-    } else if (LHS.getValueType() == MVT::i16 && RHS.getValueType() == MVT::i16) {
-      // 16-bit integer compares: the value sits in the low half of a 32-bit
-      // register, and every relation has a literal-second-source row, so a
-      // constant right-hand side takes the immediate row instead of being
-      // materialised into a register first.
-      ISD::CondCode InvCC = invertCC(CC);
-      auto *Imm = dyn_cast<ConstantSDNode>(RHS);
-      uint32_t ImmBits = Imm ? uint32_t(Imm->getZExtValue()) : 0;
-      unsigned CmpOpc = Imm ? cmpImmOpcodeForI16CC(InvCC, ImmBits) : 0;
-      if (CmpOpc) {
-        SDValue ImmOp = CurDAG->getTargetConstant(
-            ImmBits, DL, MVT::i32);
-        SDValue CmpOps[] = {Pred, LHS, ImmOp};
-        Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
-      } else {
-        CmpOpc = cmpOpcodeForI16CC(InvCC);
-        if (!CmpOpc)
-          break;
-        SDValue CmpOps[] = {Pred, LHS, RHS, Mod2, Clmp1};
-        Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
-      }
-    } else if (CC == ISD::SETEQ || CC == ISD::SETNE) {
-      SDValue Value = LHS;
-      auto *Constant = dyn_cast<ConstantSDNode>(RHS);
-      if (!Constant) {
-        // Try the other order: one side is the i1 value, the other a constant.
-        Value = RHS;
-        Constant = dyn_cast<ConstantSDNode>(LHS);
-      }
-      if (!Constant || Value.getOpcode() != ISD::IS_FPCLASS)
-        break;
-      if (Value.getValueType() != MVT::i1)
-        break;
-      // (Value CC Constant) == Value  iff  (CC == SETEQ) == (Constant is true).
-      const bool CondIsValue = (CC == ISD::SETEQ) == !Constant->isZero();
-      SDValue ClassValue = Value.getOperand(0);
-      auto *MaskConst = dyn_cast<ConstantSDNode>(Value.getOperand(1));
-      const bool IsHalf = ClassValue.getValueType() == MVT::f16;
-      const bool IsDouble = ClassValue.getValueType() == MVT::f64;
-      if (!MaskConst || (!IsHalf && !IsDouble && ClassValue.getValueType() != MVT::f32))
-        break;
-      uint32_t MaskBits = uint32_t(MaskConst->getZExtValue());
-      // mask = NOT(DAG condition): the class test's own mask, or its complement.
-      if (CondIsValue)
-        MaskBits = ~MaskBits;
-      // The class mask lives in the row's general-source field, which takes a
-      // register or an inline constant; only registers are modelled in codegen
-      // here, so the mask is materialised into a scalar (the vendor does the
-      // same for masks outside the inline range, e.g. 0x1f8 / 0x204 / 0x100).
-      // The immediate is the mask itself, not an encoded slot: S_MOV_IMM_B32
-      // carries a plain 32-bit literal.
-      SDValue MaskImm = CurDAG->getTargetConstant(MaskBits, DL, MVT::i32);
-      SDValue MovOps[] = {MaskImm};
-      SDValue MaskReg = SDValue(
-          CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL,
-                                 CurDAG->getVTList(MVT::i32), MovOps),
-          0);
-      // v_cmpclass: PJ2 = lane gate, GJ11 = the native-width value, GK11 = the class
-      // mask, RD8 = the per-lane result mask.
-      SDValue CmpOps[] = {Pred, ClassValue, MaskReg, Mod2, Clmp1};
-      Mask = SDValue(
-          CurDAG->getMachineNode(IsHalf ? LGGPU::V_CMPCLASS_F16
-                                       : IsDouble ? LGGPU::V_CMPCLASS_F64
-                                                  : LGGPU::V_CMPCLASS_F32,
-                                DL, CmpVTs, CmpOps), 0);
-    } else {
-      break;
-    }
-    // Intersect the per-lane mask with the exec gate, fence, and branch when
-    // the intersection is empty (`czb`), which is Dest's condition here.
-    SDValue AndOps[] = {Pred, Mask};
-    SDNode *And =
-        CurDAG->getMachineNode(LGGPU::S_AND_B32, DL, MVT::i32, AndOps);
-    SDValue ChkMask = CurDAG->getTargetConstant(completionMask(), DL, MVT::i32);
-    SDValue BranchChain = Chain;
-    if (!chainEndsInCompletionCheck(Chain)) {
-       SDValue ChkOps[] = {ChkMask, Chain};
-       BranchChain = SDValue(
-           CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps), 0);
-    }
-    SDValue BrOps[] = {SDValue(And, 0), Dest, BranchChain};
-    ReplaceNode(N, CurDAG->getMachineNode(LGGPU::CZB, DL, MVT::Other, BrOps));
-    return;
-  }
-
-  case ISD::BR: {
-    // Unconditional branch `b <label>`.
-    // The target is an ISD::BasicBlock value: InstrEmitter turns it into an
-    // MO_MachineBasicBlock, LGGPUMCInstLower makes that an MCSymbolRefExpr,
-    // and the code emitter records an MCFixup that
-    // LGGPUMCTargetDesc::applyFixup resolves into the instruction-unit
-    // PC-relative field. Conditional branches use the mask-intersection
-    // paths above rather than this unconditional opcode.
-    SDLoc DL(N);
-    SDValue Chain = N->getOperand(0);
-    SDValue Target = N->getOperand(1);
-    // Declared operands first, chain LAST (countOperands strips a trailing
-    // MVT::Other; same convention as the load/store cases above).
-    SDValue Ops[] = {Target, Chain};
-    SDNode *Res = CurDAG->getMachineNode(LGGPU::B, DL, MVT::Other, Ops);
-    ReplaceNode(N, Res);
-    return;
-  }
+    break;
 
   case ISD::FSHR: {
     // `llvm.fshr.i32(a, b, s)` concatenates a:b and shifts right by s; the
@@ -6361,311 +5692,10 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     return;
   }
 
-  case ISD::SELECT_CC: {
-    // `select i1 (icmp ...), a, b` reaches selection as SELECT_CC: the i1
-    // condition is not a legal type here, and the type legalizer turns the
-    // SELECT into a compare plus a masked value select.  The comparison
-    // machinery is the branch idiom's, with one decisive difference: `czb`
-    // consumes the *intersected* mask and needs the *inverted* condition
-    // (it jumps when the mask is empty), while `v_select_b32` consumes the
-    // compare result per lane, so the direct condition is used and no
-    // `s_and_b32` intersect is needed -- the select row's PJ2 gate already
-    // limits the write to active lanes.  The vendor `llc` emits exactly
-    // `v_cmp.<cc> p0, sN, lhs, rhs` followed by
-    // `v_select.b32 p0, vd, sN, true, false`, with the compare's scalar mask
-    // reused as the select's GA11 condition source.
-    //
-    // Direction of the select comes from the public ISA oracle
-    // (`unofficial-loongarch-intrinsics-guide/code/lg200/ops/oracle.cpp`,
-    // `oracle_select_b32`): GA11's low 16 bits `0xffff` select src0 (GJ11) and
-    // `0` selects src1 (GK11), so the true value goes in GJ11 and the false
-    // value in GK11 -- the same order the vendor's text prints.  The KCD
-    // readback pins that direction for both condition outcomes.
-    SDValue LHS = N->getOperand(0);
-    SDValue RHS = N->getOperand(1);
-    SDValue TrueV = N->getOperand(2);
-    SDValue FalseV = N->getOperand(3);
-    ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(4))->get();
-    EVT VT = N->getValueType(0);
-    // v4i32 quad select: a guard that picks one of two quads.  Two shapes reach
-    // here, both from an if-converted guarded region (the ticket wrapper's
-    // done-flag store is enough):
-    //   v4i32 = select_cc i32 ne 0,      <quad>, <quad>   uniform guard
-    //   v4i32 = select_cc <quad> ne 0,   <quad>, <quad>   per-lane guard
-    // A uniform guard is one compare plus four selects that share the mask; a
-    // per-lane guard compares each lane.  Both arms are split with the same
-    // sub-register indices, so lane pairing cannot drift between the compare and
-    // the select.  A scalar constant RHS is how DAG combine spells a splat on
-    // this type (the failing node was `select_cc t11, Constant:i32<0>`), so it is
-    // materialised in a register instead of being rejected.
-    if (VT == MVT::v4i32) {
-      // NOT ENABLED -- parked, with the lowering left below for whoever unblocks
-      // the register-class side.  Two packings were tried on the board:
-      //   1. REG_SEQUENCE over the quad with sub0..sub3,
-      //   2. REG_SEQUENCE over VGPR64 halves (sub0/sub1) and then over the quad
-      //      with sublo64/subhi64 -- the shape LGGPUISelDAGToDAG.cpp uses when it
-      //      builds a quad from two i64.
-      // Both die in InstrEmitter::ConstrainForSubReg with "No legal register
-      // class for VT supports that SubIdx": the target's generated tables carry
-      // no sub-class-with-sub-reg index relation for these tuple classes, so a
-      // value assembled from 32-bit words cannot be constrained into one.  Fixing
-      // that means changing the register classes in LGGPURegisterInfo.td, which
-      // is *generated* by tools/gen_td.py -- and regeneration is currently
-      // blocked by the ISA checkout drifting from the generator's expectations
-      // (768 catalog rows against 770 rule rows, 244 cross-check failures;
-      // experiments.md D27).  Until both are fixed, the honest outcome stays the
-      // old "Cannot select" diagnostic, and the source-level fix is to not build
-      // a quad select: the only producer was a guarded region, and the ticket
-      // form the record kernel uses has no guard (experiments.md D26).
-      break;
-      // Unreachable until REG_SEQUENCE can build a quad (see above).
-      const bool Uniform = LHS.getValueType() != MVT::v4i32;
-      auto *Splat = dyn_cast<ConstantSDNode>(RHS);
-      if (Uniform) {
-        if (LHS.getValueType() != MVT::i32) break;
-        if (!Splat && RHS.getValueType() != MVT::i32) break;
-      } else if (!Splat && RHS.getValueType() != MVT::v4i32) {
-        break;
-      }
-      const unsigned Cmp = cmpOpcodeForCC(CC);
-      if (!Cmp)
-        break;
-      SDLoc DL(N);
-      SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
-      SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-      SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-      SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
-      const unsigned Subs[4] = {sub0, sub1, sub2, sub3};
-      auto splat = [&](SDValue V) {
-        return SDValue(CurDAG->getMachineNode(
-            LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
-            {Gate, CurDAG->getTargetConstant(
-                       uint32_t(cast<ConstantSDNode>(V)->getZExtValue()), DL,
-                       MVT::i32)}), 0);
-      };
-      auto compare = [&](SDValue L, SDValue R) {
-        SDValue Ops[] = {Gate, L, Splat ? splat(R) : R, Mod2, Clmp1};
-        return SDValue(CurDAG->getMachineNode(Cmp, DL, CmpVTs, Ops), 0);
-      };
-      SDValue UniformMask;
-      if (Uniform)
-        UniformMask = compare(LHS, RHS);
-      SDValue Words[4];
-      for (unsigned i = 0; i < 4; ++i) {
-        SDValue T = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, TrueV);
-        SDValue F = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, FalseV);
-        SDValue LaneMask = UniformMask;
-        if (!Uniform) {
-          SDValue L = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, LHS);
-          SDValue R = Splat ? RHS
-                            : CurDAG->getTargetExtractSubreg(Subs[i], DL,
-                                                             MVT::i32, RHS);
-          LaneMask = compare(L, R);
-        }
-        Words[i] = SDValue(CurDAG->getMachineNode(
-            LGGPU::V_SELECT_B32, DL, MVT::i32,
-            {Gate, T, F, LaneMask, Mod2, Clmp1}), 0);
-      }
-      // Join the four words through the *64-bit* tuple, not through the quad.
-      // VGPR128 is a RegisterTuples over sublo64/subhi64, so the quad accepts
-      // 64-bit halves; the two halves in turn are VGPR64 tuples over sub0/sub1.
-      // Every index used here is one the register classes actually define, which
-      // is what the direct sub0..sub3 form lacked (InstrEmitter::ConstrainForSubReg
-      // asserted "No legal register class for VT supports that SubIdx").
-      // REG_SEQUENCE over tuples allocates to the same physical words, so this
-      // costs no instruction: the guard stays one compare plus four selects.
-      auto pack64 = [&](SDValue Lo, SDValue Hi) {
-        SDValue Pair[] = {
-            CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
-            Lo, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
-            Hi, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
-        return SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
-                                             MVT::i64, Pair), 0);
-      };
-      SDValue Seq[] = {
-          CurDAG->getTargetConstant(LGGPU::VGPR128RegClassID, DL, MVT::i32),
-          pack64(Words[0], Words[1]),
-          CurDAG->getTargetConstant(sublo64, DL, MVT::i32),
-          pack64(Words[2], Words[3]),
-          CurDAG->getTargetConstant(subhi64, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
-                                           MVT::v4i32, Seq));
+  case ISD::SELECT_CC:
+    if (selectSelectCC(N))
       return;
-    }
-    // i16 selects share the 32-bit row: the value lives in the low half and
-    // the comparison has its own half-word rows (cmpOpcodeForI16CC). The
-    // SIMT branch lowering produces these for divergent i16 values.
-    if (VT != MVT::i32 && VT != MVT::f32 && VT != MVT::i64 && VT != MVT::i16 &&
-        VT != MVT::i1)
-      break;
-    const bool IsFP = LHS.getValueType() == MVT::f32;
-    const bool IsI16 = LHS.getValueType() == MVT::i16;
-    const bool IsI64 = LHS.getValueType() == MVT::i64;
-    const bool IsBool = LHS.getValueType() == MVT::i1;
-    if (!IsFP && !IsI16 && !IsI64 && !IsBool && LHS.getValueType() != MVT::i32)
-      break;
-    if (IsFP && RHS.getValueType() != MVT::f32)
-      break;
-    if (TrueV.getValueType() != VT || FalseV.getValueType() != VT)
-      break;
-    // A scalar comparison establishes SCC; select materializes 0xffff/0.
-    // Recognize that exact result; the helper checks scalar input provenance.
-    // This avoids manufacturing vector constants and a per-lane select.
-    // Zero-extended first-lane booleans are handled in ZERO_EXTEND above.
-    // Other mask representations and varying inputs keep the generic path.
-    auto *TrueMask = dyn_cast<ConstantSDNode>(TrueV);
-    auto *FalseMask = dyn_cast<ConstantSDNode>(FalseV);
-    if (TrueMask && TrueMask->getZExtValue() == 0xffffu &&
-        FalseMask && FalseMask->isZero()) {
-      if (selectScalarCompare(N, LHS, RHS, CC, 0xffff))
-        return;
-    }
-    // Integer comparisons use the signed/unsigned rows of the predicate; f32
-    // uses the floating-point rows, and here the DAG condition is *not*
-    // negated (a select has no fall-through to swap), so the row is the
-    // condition's own.  No inversion here: the mask *is* the select condition.
-    unsigned CmpOpc = IsFP ? fcmpOpcodeForCC(CC)
-                          : IsI16 ? cmpOpcodeForI16CC(CC)
-                          : IsI64 ? cmpOpcodeForI64CC(CC) : cmpOpcodeForCC(CC);
-    if (!CmpOpc && !IsBool)
-      break;
-    SDLoc DL(N);
-    SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
-    SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-    SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-    // The compare's RD8 result (the per-lane mask) is a plain value here, not
-    // an operand of a branch, so it is consumed directly by the select's GA11.
-    SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
-    SDValue Mask;
-    if (IsBool) {
-      auto *K = dyn_cast<ConstantSDNode>(RHS);
-      if (!K || (CC != ISD::SETEQ && CC != ISD::SETNE)) break;
-      Mask = booleanMask(LHS, DL);
-      if (!Mask) {
-        if (::getenv("LGGPU_SELECT_TRACE")) {
-          errs() << "lggpu-select: no mask for LHS opcode " << LHS->getOperationName(CurDAG)
-                 << " vt " << LHS.getValueType();
-          if (LHS->getNumOperands() > 0)
-            errs() << " operand0 vt " << LHS.getOperand(0).getValueType()
-                   << " op " << LHS.getOperand(0)->getOperationName(CurDAG);
-          errs() << "\n";
-        }
-        break;
-      }
-      if ((CC == ISD::SETEQ) == K->isZero()) {
-        SDValue All(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
-            CurDAG->getTargetConstant(0xffffffffu, DL, MVT::i32)), 0);
-        Mask = SDValue(CurDAG->getMachineNode(LGGPU::S_XOR_B32, DL,
-                                            MVT::i32, {Mask, All}), 0);
-      }
-    }
-    auto *Literal = IsFP || IsI64 ? nullptr : dyn_cast<ConstantSDNode>(RHS);
-    unsigned ImmOpc = 0;
-    uint32_t ImmBits = Literal ? uint32_t(Literal->getZExtValue()) : 0;
-    if (Literal && IsI16) {
-      // DAGCombine turns unsigned x<C into x<=C-1 and x>C into x>=C+1.
-      // Recover strict half comparisons for SELECT; branch selection keeps
-      // its existing inclusive rows. Guard the endpoints before adjusting:
-      // wrapping a threshold would change the condition on every half value.
-      ImmBits &= 0xffffu;
-      if (CC == ISD::SETULE && ImmBits != 0xffffu) {
-        ++ImmBits;
-        ImmOpc = LGGPU::V_CMP_IMM_LT_U16;
-      } else if (CC == ISD::SETUGE && ImmBits != 0u) {
-        --ImmBits;
-        ImmOpc = LGGPU::V_CMP_IMM_GT_U16;
-      } else {
-        ImmOpc = cmpImmOpcodeForI16CC(CC, ImmBits);
-      }
-    } else if (Literal) {
-      // SELECT consumes the condition directly, without branch inversion.
-      // Recover inclusive rows when DAGCombine has
-      // rewritten x<=C to x<C+1 (or x>=C to x>C-1). Guard endpoints.
-      switch (CC) {
-      case ISD::SETLT:
-        if (ImmBits != 0x80000000u) {
-          --ImmBits;
-          ImmOpc = LGGPU::V_CMP_IMM_LE_I32;
-        }
-        break;
-      case ISD::SETGT:
-        if (ImmBits != 0x7fffffffu) {
-          ++ImmBits;
-          ImmOpc = LGGPU::V_CMP_IMM_GE_I32;
-        }
-        break;
-      case ISD::SETULT:
-        if (ImmBits != 0u) {
-          --ImmBits;
-          ImmOpc = LGGPU::V_CMP_IMM_LE_U32;
-        }
-        break;
-      case ISD::SETUGT:
-        if (ImmBits != 0xffffffffu) {
-          ++ImmBits;
-          ImmOpc = LGGPU::V_CMP_IMM_GE_U32;
-        }
-        break;
-      case ISD::SETLE:  ImmOpc = LGGPU::V_CMP_IMM_LE_I32; break;
-      case ISD::SETGE:  ImmOpc = LGGPU::V_CMP_IMM_GE_I32; break;
-      case ISD::SETULE: ImmOpc = LGGPU::V_CMP_IMM_LE_U32; break;
-      case ISD::SETUGE: ImmOpc = LGGPU::V_CMP_IMM_GE_U32; break;
-      default: break;
-      }
-    }
-    if (IsBool) {
-      // booleanMask already supplies the lane mask used by both select words.
-    } else if (ImmOpc) {
-      SDValue Imm = CurDAG->getTargetConstant(ImmBits, DL, MVT::i32);
-      SDValue Ops[] = {Gate, LHS, Imm};
-      Mask = SDValue(CurDAG->getMachineNode(ImmOpc, DL, CmpVTs, Ops), 0);
-    } else {
-      SDValue Ops[] = {Gate, LHS, RHS, Mod2, Clmp1};
-      Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, Ops), 0);
-    }
-    if (VT == MVT::i1) {
-      // A predicate-valued select has no instruction of its own: the only
-      // select row takes 32-bit register arms. Both arms and the result are
-      // lane masks here (that is what an i1 value is in this backend), so run
-      // the same row in the mask domain and move the word into PRED, exactly
-      // like the generic i1 path does for any other predicate node. DAG
-      // combine builds these while folding "and" of two predicates, which is
-      // what CTS atomic_cmpxchg's retry loop reaches.
-      SDValue T = booleanMask(TrueV, DL);
-      SDValue F = booleanMask(FalseV, DL);
-      if (!T || !F)
-        break;
-      SDValue Sel = SDValue(CurDAG->getMachineNode(
-          LGGPU::V_SELECT_B32, DL, MVT::i32, {Gate, T, F, Mask, Mod2, Clmp1}), 0);
-      ReplaceNode(N, CurDAG->getMachineNode(
-          TargetOpcode::COPY_TO_REGCLASS, DL, MVT::i1, Sel,
-          CurDAG->getTargetConstant(LGGPU::PREDRegClassID, DL, MVT::i32)));
-      return;
-    }
-    if (VT == MVT::i64) {
-      // Pointer selects must keep both words from the same lane. Reuse one
-      // comparison mask for the low and high halves; truncating the address
-      // would silently redirect guarded SIMT memory accesses.
-      auto SelectWord = [&](unsigned Sub) {
-        SDValue T = CurDAG->getTargetExtractSubreg(Sub, DL, MVT::i32, TrueV);
-        SDValue F = CurDAG->getTargetExtractSubreg(Sub, DL, MVT::i32, FalseV);
-        return SDValue(CurDAG->getMachineNode(
-            LGGPU::V_SELECT_B32, DL, MVT::i32,
-            {Gate, T, F, Mask, Mod2, Clmp1}), 0);
-      };
-      SDValue Lo = SelectWord(sub0), Hi = SelectWord(sub1);
-      SDValue Pair[] = {
-          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
-          Lo, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
-          Hi, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
-                                          MVT::i64, Pair));
-      return;
-    }
-    SDValue SelOps[] = {Gate, TrueV, FalseV, Mask, Mod2, Clmp1};
-    ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SELECT_B32, DL, VT, SelOps));
-    return;
-  }
+    break;
 
   case ISD::ConstantFP: {
     // Materialize FP constant bits into a VGPR.
@@ -6751,6 +5781,1030 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
 
   // Try TableGen patterns via auto-generated SelectCode.
   SelectCode(N);
+}
+
+bool LGGPUDAGToDAGISel::selectAtomic(SDNode *N) {
+  switch (N->getOpcode()) {
+  case ISD::ATOMIC_CMP_SWAP: {
+    auto *Atomic = cast<AtomicSDNode>(N);
+    SDLoc DL(N);
+    EVT ValueType = N->getValueType(0);
+    bool Wide = ValueType == MVT::i64;
+    // Preserve compare then replacement as one allocated data tuple. For
+    // b64 each input is already a pair; the tuple therefore contains four words.
+    SDValue SeqOps[] = {
+        CurDAG->getTargetConstant(Wide ? LGGPU::VGPR128RegClassID
+                                      : LGGPU::VGPR64RegClassID, DL, MVT::i32),
+        N->getOperand(2), CurDAG->getTargetConstant(Wide ? sublo64 : sub0, DL, MVT::i32),
+        N->getOperand(3), CurDAG->getTargetConstant(Wide ? subhi64 : sub1, DL, MVT::i32)};
+    SDValue Pair(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                      Wide ? MVT::v4i32 : MVT::i64, SeqOps), 0);
+    SDValue Ops[] = {
+        CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
+        CurDAG->getRegister(LGGPU::S20, MVT::i32), Pair,
+        CurDAG->getTargetConstant(1, DL, MVT::i32),
+        CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
+    auto *Result = CurDAG->getMachineNode(
+        Wide ? LGGPU::ATOMIC_V_FLAT_CMPSWAP_B64 : LGGPU::ATOMIC_V_FLAT_CMPSWAP_B32,
+        DL, CurDAG->getVTList(ValueType, MVT::Other), Ops);
+    CurDAG->setNodeMemRefs(Result, {Atomic->getMemOperand()});
+    ReplaceNode(N, Result);
+    return true;
+  }
+  case ISD::ATOMIC_LOAD_ADD:
+  case ISD::ATOMIC_LOAD_SUB:
+  case ISD::ATOMIC_LOAD_UINC_WRAP:
+  case ISD::ATOMIC_LOAD_UDEC_WRAP:
+  case ISD::ATOMIC_LOAD_XOR:
+  case ISD::ATOMIC_LOAD_AND:
+  case ISD::ATOMIC_LOAD_OR:
+  case ISD::ATOMIC_LOAD_MIN:
+  case ISD::ATOMIC_LOAD_MAX:
+  case ISD::ATOMIC_LOAD_UMIN:
+  case ISD::ATOMIC_LOAD_UMAX:
+  case ISD::ATOMIC_SWAP: {
+    auto *Atomic = cast<AtomicSDNode>(N);
+    EVT ValueType = N->getValueType(0);
+    if (ValueType != MVT::i32 &&
+        !(ValueType == MVT::i64 && (N->getOpcode() == ISD::ATOMIC_LOAD_ADD ||
+                                   N->getOpcode() == ISD::ATOMIC_LOAD_SUB ||
+                                   N->getOpcode() == ISD::ATOMIC_LOAD_XOR ||
+                                   N->getOpcode() == ISD::ATOMIC_LOAD_AND ||
+                                   N->getOpcode() == ISD::ATOMIC_LOAD_OR ||
+                                   N->getOpcode() == ISD::ATOMIC_SWAP ||
+                                   N->getOpcode() == ISD::ATOMIC_LOAD_MIN ||
+                                   N->getOpcode() == ISD::ATOMIC_LOAD_MAX ||
+                                   N->getOpcode() == ISD::ATOMIC_LOAD_UMIN ||
+                                   N->getOpcode() == ISD::ATOMIC_LOAD_UMAX ||
+                                   N->getOpcode() == ISD::ATOMIC_LOAD_UINC_WRAP ||
+                                   N->getOpcode() == ISD::ATOMIC_LOAD_UDEC_WRAP)))
+      return false;
+    // IR admission bounds the legacy path to singlethread monotonic; native
+    // OpenCL additionally admits global/local i32 system-monotonic RMW. This
+    // instruction is not an acquire/release fence. All rows return the old
+    // cell and update the same address.
+    // Keep the pointer pair separate from the value/old result. The i64
+    // path carries a complete data pair; i32 rows carry one word.
+    SDLoc DL(N);
+    SDValue Ops[] = {
+        CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
+        CurDAG->getRegister(LGGPU::S20, MVT::i32), N->getOperand(2),
+        CurDAG->getTargetConstant(1, DL, MVT::i32),
+        CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
+    unsigned Opcode;
+    switch (N->getOpcode()) {
+    case ISD::ATOMIC_LOAD_ADD:
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_ADD_I64
+                                    : LGGPU::ATOMIC_V_FLAT_ADD_I32;
+      break;
+    case ISD::ATOMIC_LOAD_SUB:
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_SUB_I64
+                                    : LGGPU::ATOMIC_V_FLAT_SUB_I32;
+      break;
+    case ISD::ATOMIC_LOAD_UINC_WRAP:
+      // The data operand is an unsigned wrap bound, not an amount.
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_INC_U64
+                                    : LGGPU::ATOMIC_V_FLAT_INC_U32;
+      break;
+    case ISD::ATOMIC_LOAD_UDEC_WRAP:
+      // The data operand is an unsigned wrap bound, not an amount.
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_DEC_U64
+                                    : LGGPU::ATOMIC_V_FLAT_DEC_U32;
+      break;
+    case ISD::ATOMIC_LOAD_XOR:
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_XOR_B64
+                                    : LGGPU::ATOMIC_V_FLAT_XOR_B32;
+      break;
+    case ISD::ATOMIC_LOAD_AND:
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_AND_B64
+                                    : LGGPU::ATOMIC_V_FLAT_AND_B32;
+      break;
+    case ISD::ATOMIC_LOAD_OR:
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_OR_B64
+                                    : LGGPU::ATOMIC_V_FLAT_OR_B32;
+      break;
+    case ISD::ATOMIC_SWAP:
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_SWAP_B64
+                                    : LGGPU::ATOMIC_V_FLAT_SWAP_B32;
+      break;
+    case ISD::ATOMIC_LOAD_MIN:
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MIN_I64
+                                    : LGGPU::ATOMIC_V_FLAT_MIN_I32;
+      break;
+    case ISD::ATOMIC_LOAD_MAX:
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MAX_I64
+                                    : LGGPU::ATOMIC_V_FLAT_MAX_I32;
+      break;
+    case ISD::ATOMIC_LOAD_UMIN:
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MIN_U64
+                                    : LGGPU::ATOMIC_V_FLAT_MIN_U32;
+      break;
+    case ISD::ATOMIC_LOAD_UMAX:
+      Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MAX_U64
+                                    : LGGPU::ATOMIC_V_FLAT_MAX_U32;
+      break;
+    default: llvm_unreachable("unexpected modelled atomic operation");
+    }
+    auto *Result = CurDAG->getMachineNode(
+        Opcode, DL,
+        CurDAG->getVTList(ValueType, MVT::Other), Ops);
+    CurDAG->setNodeMemRefs(Result, {Atomic->getMemOperand()});
+    ReplaceNode(N, Result);
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
+bool LGGPUDAGToDAGISel::selectLoadStore(SDNode *N) {
+  switch (N->getOpcode()) {
+  case ISD::LOAD: {
+    auto *Ld = cast<LoadSDNode>(N);
+    SDLoc DL(N);
+    EVT VT = N->getValueType(0);
+    // The *memory* type is what carries the access width -- not the node's
+    // value type.  An i8/i16 load is promoted to i32 by the type legalizer, so a
+    // value-type check would accept `load i8` and then read four bytes (and
+    // `load i64`/`load double` used to reach the register allocator as an i64
+    // value in a b32 load and abort in copyPhysReg).  The extension type picks
+    // between the ZeroExt (`_u8`/`_u16`) and SignExt (`_i8`/`_i16`) rows: the
+    // ISA states one extends with zeros and the other with the sign bit, and
+    // the ISA repo's oracle records the hardware measurement (0xff -> 0xff /
+    // 0xffffffff).
+    unsigned Opcode = 0;
+    switch (Ld->getMemoryVT().getSimpleVT().SimpleTy) {
+    case MVT::i8:
+      Opcode = Ld->getExtensionType() == ISD::SEXTLOAD ? LGGPU::LOAD_V_FLAT_I8
+                                                       : LGGPU::LOAD_V_FLAT_U8;
+      break;
+    case MVT::i16:
+    case MVT::f16:
+      // f16 shares the half-word row: the bits land in the low half of the
+      // register and the extension is unobservable for an f16 interpretation.
+      Opcode = Ld->getExtensionType() == ISD::SEXTLOAD ? LGGPU::LOAD_V_FLAT_I16
+                                                       : LGGPU::LOAD_V_FLAT_U16;
+      break;
+    case MVT::i32:
+    case MVT::f32:
+      Opcode = LGGPU::LOAD_V_FLAT_B32;
+      break;
+    case MVT::i64:
+    case MVT::f64:
+      // The b64 row defines a real VGPR pair. Preserve the memory width;
+      // selecting b32 here would leave the result's high half undefined.
+      Opcode = LGGPU::LOAD_V_FLAT_B64;
+      break;
+    case MVT::v3i32:
+      Opcode = LGGPU::LOAD_V_FLAT_B96;
+      break;
+    case MVT::v4i32:
+    case MVT::v4f32:
+      // One full 16-byte payload; never widen the allocation implicitly.
+      // v4f32 is the same row with a float view of the four lanes.
+      Opcode = LGGPU::LOAD_V_FLAT_B128;
+      break;
+    default:
+      break;
+    }
+    if (!Opcode)
+      return false;
+    SDValue Chain = N->getOperand(0);
+    SDValue Addr = N->getOperand(1);
+    // load_v_flat_*: vd = load [vj8x2], rk8x2, bl1, bl2.  The width rows carry
+    // the same operands as the word row, so only the opcode changes.
+    // Operand values follow the measured vendor corpus shape
+    // (`work/lg200obj/text/obj_*.bin`, vector flat family):
+    //   RK8x2 (scalar address pair) == s20-s21 in 100% of occurrences
+    //   bl1 (memory behavior control) == 1 in 100% of occurrences
+    //   VJ8x2 (flat address) is always an even-aligned pair base
+    SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+    SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
+    SDValue Bl1 = CurDAG->getTargetConstant(1, DL, MVT::i32);
+    SDValue Bl2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+    // Chain goes LAST: InstrEmitter::countOperands strips a trailing
+    // MVT::Other operand, so it never reaches the MachineInstr, while the
+    // SDNode still carries the DAG ordering edge.  Dropping it (or leaving
+    // it out) severs the chain and kills every memory op before this one.
+    SDValue Ops[] = {Pred, Addr, Scalar, Bl1, Bl2, Chain};
+    // DAGCombine can fold zext/sext(load i32) into one extending i64 load.
+    // The memory instruction still defines just one physical word. Build the
+    // high half explicitly; labelling a b32 result i64 creates an invalid
+    // scalar-to-tuple COPY after register allocation.
+    bool ExtendPair = VT == MVT::i64 && Ld->getMemoryVT().getSizeInBits() <= 32;
+    SDVTList VTs = CurDAG->getVTList(ExtendPair ? EVT(MVT::i32) : VT, MVT::Other);
+    MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL, VTs, Ops);
+    CurDAG->setNodeMemRefs(Res, {Ld->getMemOperand()});
+    if (ExtendPair) {
+      SDValue Low(Res, 0);
+      SDValue High;
+      if (Ld->getExtensionType() == ISD::SEXTLOAD) {
+        SDValue Count(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+            {Pred, CurDAG->getTargetConstant(31, DL, MVT::i32)}), 0);
+        High = SDValue(CurDAG->getMachineNode(LGGPU::V_SRA_B32, DL, MVT::i32,
+            {Pred, Low, Count, CurDAG->getTargetConstant(0, DL, MVT::i32),
+             CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
+      } else {
+        High = SDValue(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+            {Pred, CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
+      }
+      SDValue PairOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          Low, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          High, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      SDValue Pair(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, PairOps), 0);
+      CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 0), Pair);
+      CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 1), SDValue(Res, 1));
+      CurDAG->RemoveDeadNode(N);
+    } else {
+      ReplaceNode(N, Res);
+    }
+    return true;
+  }
+  case ISD::ADDRSPACECAST: {
+    // Every address space this target uses is a 64-bit flat address; the
+    // generic cast is the identity on a pointer value. libclc's vload/vstore
+    // and the conversion tests otherwise reach the selector as this node.
+    ReplaceNode(N, N->getOperand(0).getNode());
+    return true;
+  }
+  case ISD::STORE: {
+    auto *St = cast<StoreSDNode>(N);
+    SDLoc DL(N);
+    // Same rule as the load above: the memory type is the access width.  With
+    // the b32 row chosen for any width, `store i64` silently wrote only the
+    // pair's low half and a truncating `store i8` wrote four bytes; the byte
+    // and half rows write exactly the low byte / low half of the value.
+    unsigned Opcode = 0;
+    switch (St->getMemoryVT().getSimpleVT().SimpleTy) {
+    case MVT::i8:
+      Opcode = LGGPU::STORE_V_FLAT_B8;
+      break;
+    case MVT::i16:
+    case MVT::f16:
+      Opcode = LGGPU::STORE_V_FLAT_B16;
+      break;
+    case MVT::i32:
+    case MVT::f32:
+      Opcode = LGGPU::STORE_V_FLAT_B32;
+      break;
+    case MVT::i64:
+    case MVT::f64:
+      Opcode = LGGPU::STORE_V_FLAT_B64;
+      break;
+    case MVT::v3i32:
+      Opcode = LGGPU::STORE_V_FLAT_B96;
+      break;
+    case MVT::v4i32:
+    case MVT::v4f32:
+    // A pair of 64-bit lanes is the same 16-byte row: the wide-store merge in LGGPUWideLoad builds it when a kernel writes two longs per float4, and without this
+    // case the row falls through the switch and the pair is stored as two b64 rows (measured: store-only 3.2 GB/s at b32, 4.5 GB/s at b64, so the full width is
+    // worth chasing).
+    case MVT::v2i64:
+    case MVT::v2f64:
+      Opcode = LGGPU::STORE_V_FLAT_B128;
+      break;
+    default:
+      break;
+    }
+    if (!Opcode)
+      return false;
+    SDValue Chain = N->getOperand(0);
+    SDValue Value = N->getOperand(1);
+    SDValue Addr = N->getOperand(2);
+    // DAG combining can fold trunc i64->i32 followed by store into a
+    // truncating STORE whose value is still a VGPR64 pair. A B8/B16/B32
+    // store consumes one physical word, so extract sub0 explicitly. Asking
+    // operand-class repair to copy the entire pair into a scalar produces an
+    // illegal V_MOV_B32 from a tuple after register allocation.
+    if (Value.getValueType() == MVT::i64 &&
+        (St->getMemoryVT() == MVT::i8 || St->getMemoryVT() == MVT::i16 ||
+         St->getMemoryVT() == MVT::i32))
+      Value = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, Value);
+    // store_v_flat_*: store vj8, [vk8x2], ra8x2, bl1, bl2.  Width rows share
+    // the word row's operand shape; only the opcode changes.
+    // Same corpus-backed operand values as the load above.
+    SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+    SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
+    SDValue Bl1 = CurDAG->getTargetConstant(1, DL, MVT::i32);
+    SDValue Bl2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+    // Chain last, same convention as the load above.
+    SDValue Ops[] = {Pred, Value, Addr, Scalar, Bl1, Bl2, Chain};
+    MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL,
+                                                MVT::Other, Ops);
+    CurDAG->setNodeMemRefs(Res, {St->getMemOperand()});
+    if (St->getAddressSpace() == 3 ||
+        CurDAG->getMachineFunction().getFunction().hasFnAttribute(
+            "lggpu-opencl-kernarg-base")) {
+      // Software local storage uses flat stores. Complete them before a
+      // following local load can observe this group's writes; this is memory
+      // ordering, not a work-group barrier or SIMT reconvergence operation.
+      // Native OpenCL also stores through the per-work-item private pool
+      // (address space 0 after the alloca rewrite), where the same flat-store
+      // completion rule must hold before an aliasing load.
+      SDValue CheckOps[] = {CurDAG->getTargetConstant(15, DL, MVT::i32),
+                            SDValue(Res, 0)};
+      SDNode *Check = CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps);
+      ReplaceNode(N, Check);
+    } else {
+      ReplaceNode(N, Res);
+    }
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
+bool LGGPUDAGToDAGISel::selectBranch(SDNode *N) {
+  switch (N->getOpcode()) {
+  case ISD::BRCOND: {
+    // This path makes a whole-wave mask-empty decision. It does not rewrite
+    // the execution mask on each edge or maintain a reconvergence stack;
+    // do not interpret it as general divergent SIMT control-flow lowering.
+    // Lower one BRCOND in the current basic block.  LLVM's SelectionDAG does
+    // not carry a plain `br i1` comparison into the next block, so a shared
+    // IR condition is deliberately compared again there.  This keeps each
+    // block self-contained: no machine pass has to reason about dominance,
+    // register copies, or the lifetime of a predicate across an edge.
+    //
+    // The instruction sequence for this ONE block is:
+    //   v_cmp_<cc> p0, s0, lhs, rhs  ; PJ2 = lane gate, RD8 = per-lane mask
+    //   s_and_b32 (scc) p1, p0, s0   ; intersect the mask with the exec gates
+    //   check k vm vs sm
+    //   czb p1, <dest>               ; branch when no active lane holds
+    // PJ2 (p0) is an INPUT to the compare; RD8 (s0) is its OUTPUT.  The old
+    // implementation treated PJ2 as a second output and accidentally read an
+    // undefined predicate.  The subsequent `s_and_b32` keeps only bits for
+    // active lanes.  `czb` jumps if that intersection is empty.
+    //
+    // Example with one active lane (p0=1): if the inverted comparison marks
+    // lane 0, p1=1 and czb falls through; otherwise p1=0 and czb jumps.
+    // The condition code is inverted below because LLVM's BRCOND means
+    // "jump if Cond is true" while czb means "jump if this mask is empty".
+    // This models only wave-uniform branch decisions; arbitrary lane-varying
+    // control flow needs a separate design.  An unrecognized condition is left
+    // unselected so compilation fails instead of silently choosing a branch.
+    SDValue Chain = N->getOperand(0);
+    SDValue Cond = N->getOperand(1);
+    SDValue Dest = N->getOperand(2);
+    SDValue LHS, RHS;
+    ISD::CondCode CC;
+    if (!matchBranchCond(Cond, LHS, RHS, CC)) {
+      // A branch whose condition arrives as a value instead of a fresh
+      // comparison: `brcond (CopyFromReg i1 %n)`.  That is what a block-split
+      // loop looks like -- the compare ends up owning a register in a different
+      // block, so SelectionDAG cannot fold it back into this BRCOND.  Measured
+      // 2026-11-07: a per-lane 8x8 tile (64 accumulators) splits the k loop this
+      // way and failed with `Cannot select: ch = brcond t327, t319` where t319
+      // was `CopyFromReg t0, Register:i1 %27`, while the same kernel with a 4x8
+      // tile (32 accumulators) kept the compare in the block and compiled.
+      //
+      // The value is 0/1 by construction (an i1 producer), and a branch is
+      // "jump when true", so branching on non-zero is exactly CB.  This is the
+      // same wave-uniform decision the comparison path makes; it does not add
+      // divergent control flow.  A value of any other type is still left
+      // unselected so an unknown shape fails loudly.
+      // Only the block-split shape is accepted: a value that arrives through a
+      // CopyFromReg.  Anything else (a load i1, an i1 argument) keeps failing
+      // loudly -- test/Phase2/unsupported/br_cc_load.ll pins that requirement,
+      // and a masked/partial value there would make "branch on non-zero" wrong.
+      const MVT VT = Cond.getSimpleValueType();
+      if ((VT != MVT::i1 && VT != MVT::i32) ||
+          Cond.getOpcode() != ISD::CopyFromReg)
+        return false;
+      SDLoc DL(N);
+      SDValue BranchChain = Chain;
+      if (!chainEndsInCompletionCheck(Chain)) {
+        SDValue ChkOps[] = {CurDAG->getTargetConstant(completionMask(), DL, MVT::i32), Chain};
+        BranchChain = SDValue(CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps), 0);
+      }
+      SDValue Ops[] = {Cond, Dest, BranchChain};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::CB, DL, MVT::Other, Ops));
+      return true;
+    }
+    // An explicit first-lane word is already uniform. Testing it against
+    // zero needs no vector compare or lane-mask intersection: CB/CZB read
+    // the whole scalar word directly. CC here describes the actual jump,
+    // so use it without the inversion needed by the mask-based path below.
+    auto *Zero = dyn_cast<ConstantSDNode>(RHS);
+    if (LHS.getValueType() == MVT::i32 && isFirstLaneValue(LHS) &&
+        Zero && Zero->isZero() && (CC == ISD::SETEQ || CC == ISD::SETNE)) {
+      SDLoc DL(N);
+      SDValue BranchChain = Chain;
+      if (!chainEndsInCompletionCheck(Chain)) {
+         SDValue CheckOps[] = {CurDAG->getTargetConstant(completionMask(), DL, MVT::i32), Chain};
+         BranchChain = SDValue(
+             CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps), 0);
+      }
+      SDValue Ops[] = {LHS, Dest, BranchChain};
+      ReplaceNode(N, CurDAG->getMachineNode(
+          CC == ISD::SETNE ? LGGPU::CB : LGGPU::CZB, DL, MVT::Other, Ops));
+      return true;
+    }
+    // `matchBranchCond` accepts a direct comparison.  We do not
+    // manufacture a predicate for load/phi/i1 shapes that this backend cannot
+    // represent yet; the unsupported-shape gate checks that those fail loudly.
+    // i32 uses the integer compare rows; f32 uses the floating-point rows
+    // (every predicate of the family, ordered and unordered alike -- see
+    // fcmpRowsForCC above).  The negation is undone because this node's
+    // condition is the *negation* of the branch's own condition; the mask then
+    // carries the branch's condition and `czb` branches on an empty one.
+    const bool IsFP = LHS.getValueType() == MVT::f32;
+    const bool IsI64 = LHS.getValueType() == MVT::i64;
+    if (!IsFP && !IsI64 && LHS.getValueType() != MVT::i32)
+      return false;
+    if (IsFP && RHS.getValueType() != MVT::f32)
+      return false;
+    if (IsI64 && RHS.getValueType() != MVT::i64)
+      return false;
+    ISD::CondCode InvCC = IsFP ? invertFPCondCode(CC) : invertCC(CC);
+    if (InvCC == ISD::SETCC_INVALID)
+      return false;
+    unsigned CmpOpc = IsFP ? fcmpOpcodeForCC(InvCC)
+                           : (IsI64 ? cmpOpcodeForI64CC(InvCC)
+                                    : cmpOpcodeForCC(InvCC));
+    if (!CmpOpc)
+      return false;
+    SDLoc DL(N);
+    // The compare's PJ2 operand is the lane gate, not a result: measured on
+    // the 2K3000, presetting that predicate leaves it unchanged across the
+    // instruction.  So the gate is the exec mask the entry block is handed
+    // (P0), and the compare has exactly one result, the per-lane mask in RD8.
+    // Handing it a fresh predicate instead reads a register nothing defines.
+    SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+    SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
+    SDValue Mask;
+    bool UsedImmediate = false;
+    // A 64-bit literal has no immediate row here; it is materialised into a
+    // pair by the generic constant path and compared as a register.
+    auto *IntImm = (IsFP || IsI64) ? nullptr : dyn_cast<ConstantSDNode>(RHS);
+    if (IsFP)
+      RHS = selfNaNCheckRHS(CurDAG, LHS, RHS, InvCC, DL);
+    auto *FpImm = IsFP ? dyn_cast<ConstantFPSDNode>(RHS) : nullptr;
+    if (IntImm) {
+      // A literal right-hand side takes the immediate row instead of
+      // materialising the constant into a VGPR and comparing two registers.
+      // That is the vendor's own shape for constant thresholds, and it is
+      // the single biggest immediate family in the corpus.  LLVM
+      // canonicalises an integer compare's constant onto the right-hand
+      // side (flipping the predicate when it has to), so the register source
+      // stays LHS and the literal keeps the ISA model's second-operand role.
+      uint32_t ImmBits = uint32_t(IntImm->getZExtValue());
+      if (unsigned ImmOpc = cmpImmOpcodeForCC(InvCC, ImmBits)) {
+        SDValue ImmOp = CurDAG->getTargetConstant(ImmBits, DL, MVT::i32);
+        SDValue CmpOps[] = {Gate, LHS, ImmOp};
+        Mask = SDValue(CurDAG->getMachineNode(ImmOpc, DL, CmpVTs, CmpOps), 0);
+        UsedImmediate = true;
+      }
+    } else if (FpImm) {
+      // The f32 threshold rides in IK32 as its bit pattern; the predicate to
+      // row mapping is the register form's (see fcmpImmOpcodeForCC).
+      APInt Bits = FpImm->getValueAPF().bitcastToAPInt();
+      if (unsigned ImmOpc = fcmpImmOpcodeForCC(InvCC);
+          ImmOpc && Bits.getBitWidth() == 32) {
+        SDValue ImmOp = CurDAG->getTargetConstant(uint32_t(Bits.getZExtValue()),
+                                                  DL, MVT::i32);
+        SDValue CmpOps[] = {Gate, LHS, ImmOp};
+        Mask = SDValue(CurDAG->getMachineNode(ImmOpc, DL, CmpVTs, CmpOps), 0);
+        UsedImmediate = true;
+      }
+    }
+    if (!UsedImmediate) {
+      SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+      SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+      // The 64-bit rows take even-based vector *pairs*; `gen_td` types those
+      // fields VGPR64Op, so the i64 value must be handed over as the pair
+      // itself (MCInstLower collapses it to the base for the encoding).  Do NOT
+      // pass an extracted `sub0` here: the two halves of an i64 REG_SEQUENCE can
+      // be folded into unrelated registers, so "the low half's register" is not
+      // the pair the hardware would read.
+      SDValue CmpOps[] = {Gate, LHS, RHS, Mod2, Clmp1};
+      Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
+    }
+    // Intersect the per-lane compare result with the *same* exec mask, which is
+    // the vendor's second step: `v_cmp.ne.i32 p0, s6, v0, v1` followed by
+    // `s_and.b32 p1, p0, s6, scc`.  Measured over the whole corpus, 90,738 of
+    // the 116,964 (v_cmp -> s_and_b32) adjacencies have the compare's operands
+    // on both sides of the and, and at the 73,034 branch sites that follow an
+    // s_and_b32 the intersect result is a predicate 100% of the time
+    // (`s_and_b32 p1, p0, s4` -> `czb p1`).  gen_td constrains the destination
+    // to PRED so we get that same shape (`s_and_b32 pN, ...`).  Keeping the
+    // result as a predicate matters: a vector-to-predicate move is not a
+    // substitute and produced an invalid instruction in an earlier attempt.
+    SDValue AndOps[] = {Gate, Mask};
+    SDNode *And =
+        CurDAG->getMachineNode(LGGPU::S_AND_B32, DL, MVT::i32, AndOps);
+    // Wait for all completion classes before transferring wave control.
+    // The target does not model per-class outstanding operations here.
+    // The chain operand orders CHECK before the branch even though the compare
+    // mask itself is passed as a separate value operand.
+    //
+    // The chain orders the wait before CZB, not before the chain-free compare.
+    // A scheduler may place CHECK on either side of that compare without
+    // changing this dependency; require the branch to wait in both shapes.
+    SDValue ChkMask = CurDAG->getTargetConstant(completionMask(), DL, MVT::i32);
+    SDValue BranchChain = Chain;
+    if (!chainEndsInCompletionCheck(Chain)) {
+       SDValue ChkOps[] = {ChkMask, Chain};
+       BranchChain = SDValue(
+           CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps), 0);
+    }
+    // czb: branch to Dest when the (inverted) mask is zero.  Declared
+    // operands first, chain LAST (see the load/store cases).
+    SDValue BrOps[] = {SDValue(And, 0), Dest, BranchChain};
+    SDNode *Br = CurDAG->getMachineNode(LGGPU::CZB, DL, MVT::Other, BrOps);
+    ReplaceNode(N, Br);
+    return true;
+  }
+  case ISD::BR_CC: {
+    // Two shapes reach a BR_CC here:
+    //
+    //  * a 64-bit integer comparison.  BR_CC is legal for i64, so DAGCombine
+    //    keeps `br_cc setuge:ch, a, b, F` instead of folding it into BRCOND
+    //    (measured; the i32/f32 comparisons do fold).  The 64-bit rows take
+    //    even-based vector *pairs*: the field names the base and the hardware
+    //    reads the neighbouring register as the high half, exactly like the
+    //    flat address operand.  gen_td types the field VGPR64Op, so the pair
+    //    (not an extracted half) is what gets handed over.
+    //
+    //  * an i1 condition that is not a comparison: `br i1 <value>, T, F` with
+    //    a non-comparison value keeps a BR_CC against a constant (seen:
+    //    `br_cc setne:ch, t6, Constant:i1<-1>, F`).  The one i1 producer this
+    //    backend models is `llvm.is.fpclass`, whose per-lane class mask drives
+    //    the same idiom.  Anything else (a load i1, an i1 argument) stays
+    //    unselected and fails by name -- that is what
+    //    `unsupported/br_cc_load.ll` pins.
+    //
+    // Polarity: `czb` jumps to `Dest` when the intersected mask is empty, and
+    // the DAG's condition is the *negation* of the branch's own condition (the
+    // i32/f32 path inverts it back with `invertCC`), so the mask handed to the
+    // compare must be that same negation.
+    SDValue Chain = N->getOperand(0);
+    ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(1))->get();
+    SDValue LHS = N->getOperand(2);
+    SDValue RHS = N->getOperand(3);
+    SDValue Dest = N->getOperand(4);
+    SDLoc DL(N);
+    SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+    SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+    SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+    SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
+    SDValue Mask;
+    if (LHS.getValueType() == MVT::i64 && RHS.getValueType() == MVT::i64) {
+      ISD::CondCode InvCC = invertCC(CC);
+      unsigned CmpOpc = cmpOpcodeForI64CC(InvCC);
+      if (!CmpOpc)
+        return false;
+      // Pairs, not halves: see the BRCOND comment above (gen_td types these
+      // fields VGPR64Op, and an extracted sub0 need not sit next to its high
+      // half).
+      SDValue CmpOps[] = {Pred, LHS, RHS, Mod2, Clmp1};
+      Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
+    } else if (LHS.getValueType() == MVT::f64 && RHS.getValueType() == MVT::f64) {
+      // The f64 rows take the same even-based vector pairs as the i64 ones,
+      // and f64 has no immediate compare row.  The DAG condition is negated
+      // the same way it is for f32 (getSetCCInverse flips all four condition
+      // bits for a floating-point type), so the same bitwise undo applies --
+      // `invertCC` here would be wrong: it flips only L/G/E and would answer
+      // `SETUGT` where the f64 predicate is `SETOGE`.
+      ISD::CondCode InvCC = invertFPCondCode(CC);
+      unsigned CmpOpc = fcmpF64OpcodeForCC(InvCC);
+      if (!CmpOpc)
+        return false;
+      SDValue CmpOps[] = {Pred, LHS, RHS, Mod2, Clmp1};
+      Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
+    } else if (LHS.getValueType() == MVT::f16 && RHS.getValueType() == MVT::f16) {
+      // The half rows read a single 32-bit register each and take the value
+      // from its low 16 bits. A half literal likewise carries its IEEE bits
+      // in IK32's low half; its immediate row shares the predicate mapping.
+      ISD::CondCode InvCC = invertFPCondCode(CC);
+      RHS = selfNaNCheckRHS(CurDAG, LHS, RHS, InvCC, DL);
+      auto *Literal = dyn_cast<ConstantFPSDNode>(RHS);
+      unsigned CmpOpc = Literal ? fcmpRowsForCC(InvCC).F16Imm
+                                : fcmpF16OpcodeForCC(InvCC);
+      if (!CmpOpc)
+        return false;
+      if (Literal) {
+        APInt Bits = Literal->getValueAPF().bitcastToAPInt();
+        SDValue Imm = CurDAG->getTargetConstant(Bits.getZExtValue(), DL, MVT::i32);
+        SDValue Ops[] = {Pred, LHS, Imm};
+        Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, Ops), 0);
+      } else {
+        SDValue Ops[] = {Pred, LHS, RHS, Mod2, Clmp1};
+        Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, Ops), 0);
+      }
+    } else if (LHS.getValueType() == MVT::i16 && RHS.getValueType() == MVT::i16) {
+      // 16-bit integer compares: the value sits in the low half of a 32-bit
+      // register, and every relation has a literal-second-source row, so a
+      // constant right-hand side takes the immediate row instead of being
+      // materialised into a register first.
+      ISD::CondCode InvCC = invertCC(CC);
+      auto *Imm = dyn_cast<ConstantSDNode>(RHS);
+      uint32_t ImmBits = Imm ? uint32_t(Imm->getZExtValue()) : 0;
+      unsigned CmpOpc = Imm ? cmpImmOpcodeForI16CC(InvCC, ImmBits) : 0;
+      if (CmpOpc) {
+        SDValue ImmOp = CurDAG->getTargetConstant(
+            ImmBits, DL, MVT::i32);
+        SDValue CmpOps[] = {Pred, LHS, ImmOp};
+        Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
+      } else {
+        CmpOpc = cmpOpcodeForI16CC(InvCC);
+        if (!CmpOpc)
+          return false;
+        SDValue CmpOps[] = {Pred, LHS, RHS, Mod2, Clmp1};
+        Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
+      }
+    } else if (CC == ISD::SETEQ || CC == ISD::SETNE) {
+      SDValue Value = LHS;
+      auto *Constant = dyn_cast<ConstantSDNode>(RHS);
+      if (!Constant) {
+        // Try the other order: one side is the i1 value, the other a constant.
+        Value = RHS;
+        Constant = dyn_cast<ConstantSDNode>(LHS);
+      }
+      if (!Constant || Value.getOpcode() != ISD::IS_FPCLASS)
+        return false;
+      if (Value.getValueType() != MVT::i1)
+        return false;
+      // (Value CC Constant) == Value  iff  (CC == SETEQ) == (Constant is true).
+      const bool CondIsValue = (CC == ISD::SETEQ) == !Constant->isZero();
+      SDValue ClassValue = Value.getOperand(0);
+      auto *MaskConst = dyn_cast<ConstantSDNode>(Value.getOperand(1));
+      const bool IsHalf = ClassValue.getValueType() == MVT::f16;
+      const bool IsDouble = ClassValue.getValueType() == MVT::f64;
+      if (!MaskConst || (!IsHalf && !IsDouble && ClassValue.getValueType() != MVT::f32))
+        return false;
+      uint32_t MaskBits = uint32_t(MaskConst->getZExtValue());
+      // mask = NOT(DAG condition): the class test's own mask, or its complement.
+      if (CondIsValue)
+        MaskBits = ~MaskBits;
+      // The class mask lives in the row's general-source field, which takes a
+      // register or an inline constant; only registers are modelled in codegen
+      // here, so the mask is materialised into a scalar (the vendor does the
+      // same for masks outside the inline range, e.g. 0x1f8 / 0x204 / 0x100).
+      // The immediate is the mask itself, not an encoded slot: S_MOV_IMM_B32
+      // carries a plain 32-bit literal.
+      SDValue MaskImm = CurDAG->getTargetConstant(MaskBits, DL, MVT::i32);
+      SDValue MovOps[] = {MaskImm};
+      SDValue MaskReg = SDValue(
+          CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL,
+                                 CurDAG->getVTList(MVT::i32), MovOps),
+          0);
+      // v_cmpclass: PJ2 = lane gate, GJ11 = the native-width value, GK11 = the class
+      // mask, RD8 = the per-lane result mask.
+      SDValue CmpOps[] = {Pred, ClassValue, MaskReg, Mod2, Clmp1};
+      Mask = SDValue(
+          CurDAG->getMachineNode(IsHalf ? LGGPU::V_CMPCLASS_F16
+                                       : IsDouble ? LGGPU::V_CMPCLASS_F64
+                                                  : LGGPU::V_CMPCLASS_F32,
+                                DL, CmpVTs, CmpOps), 0);
+    } else {
+      return false;
+    }
+    // Intersect the per-lane mask with the exec gate, fence, and branch when
+    // the intersection is empty (`czb`), which is Dest's condition here.
+    SDValue AndOps[] = {Pred, Mask};
+    SDNode *And =
+        CurDAG->getMachineNode(LGGPU::S_AND_B32, DL, MVT::i32, AndOps);
+    SDValue ChkMask = CurDAG->getTargetConstant(completionMask(), DL, MVT::i32);
+    SDValue BranchChain = Chain;
+    if (!chainEndsInCompletionCheck(Chain)) {
+       SDValue ChkOps[] = {ChkMask, Chain};
+       BranchChain = SDValue(
+           CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, ChkOps), 0);
+    }
+    SDValue BrOps[] = {SDValue(And, 0), Dest, BranchChain};
+    ReplaceNode(N, CurDAG->getMachineNode(LGGPU::CZB, DL, MVT::Other, BrOps));
+    return true;
+  }
+  case ISD::BR: {
+    // Unconditional branch `b <label>`.
+    // The target is an ISD::BasicBlock value: InstrEmitter turns it into an
+    // MO_MachineBasicBlock, LGGPUMCInstLower makes that an MCSymbolRefExpr,
+    // and the code emitter records an MCFixup that
+    // LGGPUMCTargetDesc::applyFixup resolves into the instruction-unit
+    // PC-relative field. Conditional branches use the mask-intersection
+    // paths above rather than this unconditional opcode.
+    SDLoc DL(N);
+    SDValue Chain = N->getOperand(0);
+    SDValue Target = N->getOperand(1);
+    // Declared operands first, chain LAST (countOperands strips a trailing
+    // MVT::Other; same convention as the load/store cases above).
+    SDValue Ops[] = {Target, Chain};
+    SDNode *Res = CurDAG->getMachineNode(LGGPU::B, DL, MVT::Other, Ops);
+    ReplaceNode(N, Res);
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
+bool LGGPUDAGToDAGISel::selectSelectCC(SDNode *N) {
+  // `select i1 (icmp ...), a, b` reaches selection as SELECT_CC: the i1
+  // condition is not a legal type here, and the type legalizer turns the
+  // SELECT into a compare plus a masked value select.  The comparison
+  // machinery is the branch idiom's, with one decisive difference: `czb`
+  // consumes the *intersected* mask and needs the *inverted* condition
+  // (it jumps when the mask is empty), while `v_select_b32` consumes the
+  // compare result per lane, so the direct condition is used and no
+  // `s_and_b32` intersect is needed -- the select row's PJ2 gate already
+  // limits the write to active lanes.  The vendor `llc` emits exactly
+  // `v_cmp.<cc> p0, sN, lhs, rhs` followed by
+  // `v_select.b32 p0, vd, sN, true, false`, with the compare's scalar mask
+  // reused as the select's GA11 condition source.
+  //
+  // Direction of the select comes from the public ISA oracle
+  // (`unofficial-loongarch-intrinsics-guide/code/lg200/ops/oracle.cpp`,
+  // `oracle_select_b32`): GA11's low 16 bits `0xffff` select src0 (GJ11) and
+  // `0` selects src1 (GK11), so the true value goes in GJ11 and the false
+  // value in GK11 -- the same order the vendor's text prints.  The KCD
+  // readback pins that direction for both condition outcomes.
+  SDValue LHS = N->getOperand(0);
+  SDValue RHS = N->getOperand(1);
+  SDValue TrueV = N->getOperand(2);
+  SDValue FalseV = N->getOperand(3);
+  ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(4))->get();
+  EVT VT = N->getValueType(0);
+  // v4i32 quad select: a guard that picks one of two quads.  Two shapes reach
+  // here, both from an if-converted guarded region (the ticket wrapper's
+  // done-flag store is enough):
+  //   v4i32 = select_cc i32 ne 0,      <quad>, <quad>   uniform guard
+  //   v4i32 = select_cc <quad> ne 0,   <quad>, <quad>   per-lane guard
+  // A uniform guard is one compare plus four selects that share the mask; a
+  // per-lane guard compares each lane.  Both arms are split with the same
+  // sub-register indices, so lane pairing cannot drift between the compare and
+  // the select.  A scalar constant RHS is how DAG combine spells a splat on
+  // this type (the failing node was `select_cc t11, Constant:i32<0>`), so it is
+  // materialised in a register instead of being rejected.
+  if (VT == MVT::v4i32) {
+    // NOT ENABLED -- parked, with the lowering left below for whoever unblocks
+    // the register-class side.  Two packings were tried on the board:
+    //   1. REG_SEQUENCE over the quad with sub0..sub3,
+    //   2. REG_SEQUENCE over VGPR64 halves (sub0/sub1) and then over the quad
+    //      with sublo64/subhi64 -- the shape LGGPUISelDAGToDAG.cpp uses when it
+    //      builds a quad from two i64.
+    // Both die in InstrEmitter::ConstrainForSubReg with "No legal register
+    // class for VT supports that SubIdx": the target's generated tables carry
+    // no sub-class-with-sub-reg index relation for these tuple classes, so a
+    // value assembled from 32-bit words cannot be constrained into one.  Fixing
+    // that means changing the register classes in LGGPURegisterInfo.td, which
+    // is *generated* by tools/gen_td.py -- and regeneration is currently
+    // blocked by the ISA checkout drifting from the generator's expectations
+    // (768 catalog rows against 770 rule rows, 244 cross-check failures;
+    // experiments.md D27).  Until both are fixed, the honest outcome stays the
+    // old "Cannot select" diagnostic, and the source-level fix is to not build
+    // a quad select: the only producer was a guarded region, and the ticket
+    // form the record kernel uses has no guard (experiments.md D26).
+    return false;
+    // Unreachable until REG_SEQUENCE can build a quad (see above).
+    const bool Uniform = LHS.getValueType() != MVT::v4i32;
+    auto *Splat = dyn_cast<ConstantSDNode>(RHS);
+    if (Uniform) {
+      if (LHS.getValueType() != MVT::i32) return false;
+      if (!Splat && RHS.getValueType() != MVT::i32) return false;
+    } else if (!Splat && RHS.getValueType() != MVT::v4i32) {
+      return false;
+    }
+    const unsigned Cmp = cmpOpcodeForCC(CC);
+    if (!Cmp)
+      return false;
+    SDLoc DL(N);
+    SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+    SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+    SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+    SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
+    const unsigned Subs[4] = {sub0, sub1, sub2, sub3};
+    auto splat = [&](SDValue V) {
+      return SDValue(CurDAG->getMachineNode(
+          LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+          {Gate, CurDAG->getTargetConstant(
+                     uint32_t(cast<ConstantSDNode>(V)->getZExtValue()), DL,
+                     MVT::i32)}), 0);
+    };
+    auto compare = [&](SDValue L, SDValue R) {
+      SDValue Ops[] = {Gate, L, Splat ? splat(R) : R, Mod2, Clmp1};
+      return SDValue(CurDAG->getMachineNode(Cmp, DL, CmpVTs, Ops), 0);
+    };
+    SDValue UniformMask;
+    if (Uniform)
+      UniformMask = compare(LHS, RHS);
+    SDValue Words[4];
+    for (unsigned i = 0; i < 4; ++i) {
+      SDValue T = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, TrueV);
+      SDValue F = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, FalseV);
+      SDValue LaneMask = UniformMask;
+      if (!Uniform) {
+        SDValue L = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, LHS);
+        SDValue R = Splat ? RHS
+                          : CurDAG->getTargetExtractSubreg(Subs[i], DL,
+                                                           MVT::i32, RHS);
+        LaneMask = compare(L, R);
+      }
+      Words[i] = SDValue(CurDAG->getMachineNode(
+          LGGPU::V_SELECT_B32, DL, MVT::i32,
+          {Gate, T, F, LaneMask, Mod2, Clmp1}), 0);
+    }
+    // Join the four words through the *64-bit* tuple, not through the quad.
+    // VGPR128 is a RegisterTuples over sublo64/subhi64, so the quad accepts
+    // 64-bit halves; the two halves in turn are VGPR64 tuples over sub0/sub1.
+    // Every index used here is one the register classes actually define, which
+    // is what the direct sub0..sub3 form lacked (InstrEmitter::ConstrainForSubReg
+    // asserted "No legal register class for VT supports that SubIdx").
+    // REG_SEQUENCE over tuples allocates to the same physical words, so this
+    // costs no instruction: the guard stays one compare plus four selects.
+    auto pack64 = [&](SDValue Lo, SDValue Hi) {
+      SDValue Pair[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          Lo, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          Hi, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      return SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                           MVT::i64, Pair), 0);
+    };
+    SDValue Seq[] = {
+        CurDAG->getTargetConstant(LGGPU::VGPR128RegClassID, DL, MVT::i32),
+        pack64(Words[0], Words[1]),
+        CurDAG->getTargetConstant(sublo64, DL, MVT::i32),
+        pack64(Words[2], Words[3]),
+        CurDAG->getTargetConstant(subhi64, DL, MVT::i32)};
+    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                         MVT::v4i32, Seq));
+    return true;
+  }
+  // i16 selects share the 32-bit row: the value lives in the low half and
+  // the comparison has its own half-word rows (cmpOpcodeForI16CC). The
+  // SIMT branch lowering produces these for divergent i16 values.
+  if (VT != MVT::i32 && VT != MVT::f32 && VT != MVT::i64 && VT != MVT::i16 &&
+      VT != MVT::i1)
+    return false;
+  const bool IsFP = LHS.getValueType() == MVT::f32;
+  const bool IsI16 = LHS.getValueType() == MVT::i16;
+  const bool IsI64 = LHS.getValueType() == MVT::i64;
+  const bool IsBool = LHS.getValueType() == MVT::i1;
+  if (!IsFP && !IsI16 && !IsI64 && !IsBool && LHS.getValueType() != MVT::i32)
+    return false;
+  if (IsFP && RHS.getValueType() != MVT::f32)
+    return false;
+  if (TrueV.getValueType() != VT || FalseV.getValueType() != VT)
+    return false;
+  // A scalar comparison establishes SCC; select materializes 0xffff/0.
+  // Recognize that exact result; the helper checks scalar input provenance.
+  // This avoids manufacturing vector constants and a per-lane select.
+  // Zero-extended first-lane booleans are handled in ZERO_EXTEND above.
+  // Other mask representations and varying inputs keep the generic path.
+  auto *TrueMask = dyn_cast<ConstantSDNode>(TrueV);
+  auto *FalseMask = dyn_cast<ConstantSDNode>(FalseV);
+  if (TrueMask && TrueMask->getZExtValue() == 0xffffu &&
+      FalseMask && FalseMask->isZero()) {
+    if (selectScalarCompare(N, LHS, RHS, CC, 0xffff))
+      return true;
+  }
+  // Integer comparisons use the signed/unsigned rows of the predicate; f32
+  // uses the floating-point rows, and here the DAG condition is *not*
+  // negated (a select has no fall-through to swap), so the row is the
+  // condition's own.  No inversion here: the mask *is* the select condition.
+  unsigned CmpOpc = IsFP ? fcmpOpcodeForCC(CC)
+                        : IsI16 ? cmpOpcodeForI16CC(CC)
+                        : IsI64 ? cmpOpcodeForI64CC(CC) : cmpOpcodeForCC(CC);
+  if (!CmpOpc && !IsBool)
+    return false;
+  SDLoc DL(N);
+  SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+  SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+  SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+  // The compare's RD8 result (the per-lane mask) is a plain value here, not
+  // an operand of a branch, so it is consumed directly by the select's GA11.
+  SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
+  SDValue Mask;
+  if (IsBool) {
+    auto *K = dyn_cast<ConstantSDNode>(RHS);
+    if (!K || (CC != ISD::SETEQ && CC != ISD::SETNE)) return false;
+    Mask = booleanMask(LHS, DL);
+    if (!Mask) {
+      if (::getenv("LGGPU_SELECT_TRACE")) {
+        errs() << "lggpu-select: no mask for LHS opcode " << LHS->getOperationName(CurDAG)
+               << " vt " << LHS.getValueType();
+        if (LHS->getNumOperands() > 0)
+          errs() << " operand0 vt " << LHS.getOperand(0).getValueType()
+                 << " op " << LHS.getOperand(0)->getOperationName(CurDAG);
+        errs() << "\n";
+      }
+      return false;
+    }
+    if ((CC == ISD::SETEQ) == K->isZero()) {
+      SDValue All(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
+          CurDAG->getTargetConstant(0xffffffffu, DL, MVT::i32)), 0);
+      Mask = SDValue(CurDAG->getMachineNode(LGGPU::S_XOR_B32, DL,
+                                          MVT::i32, {Mask, All}), 0);
+    }
+  }
+  auto *Literal = IsFP || IsI64 ? nullptr : dyn_cast<ConstantSDNode>(RHS);
+  unsigned ImmOpc = 0;
+  uint32_t ImmBits = Literal ? uint32_t(Literal->getZExtValue()) : 0;
+  if (Literal && IsI16) {
+    // DAGCombine turns unsigned x<C into x<=C-1 and x>C into x>=C+1.
+    // Recover strict half comparisons for SELECT; branch selection keeps
+    // its existing inclusive rows. Guard the endpoints before adjusting:
+    // wrapping a threshold would change the condition on every half value.
+    ImmBits &= 0xffffu;
+    if (CC == ISD::SETULE && ImmBits != 0xffffu) {
+      ++ImmBits;
+      ImmOpc = LGGPU::V_CMP_IMM_LT_U16;
+    } else if (CC == ISD::SETUGE && ImmBits != 0u) {
+      --ImmBits;
+      ImmOpc = LGGPU::V_CMP_IMM_GT_U16;
+    } else {
+      ImmOpc = cmpImmOpcodeForI16CC(CC, ImmBits);
+    }
+  } else if (Literal) {
+    // SELECT consumes the condition directly, without branch inversion.
+    // Recover inclusive rows when DAGCombine has
+    // rewritten x<=C to x<C+1 (or x>=C to x>C-1). Guard endpoints.
+    switch (CC) {
+    case ISD::SETLT:
+      if (ImmBits != 0x80000000u) {
+        --ImmBits;
+        ImmOpc = LGGPU::V_CMP_IMM_LE_I32;
+      }
+      break;
+    case ISD::SETGT:
+      if (ImmBits != 0x7fffffffu) {
+        ++ImmBits;
+        ImmOpc = LGGPU::V_CMP_IMM_GE_I32;
+      }
+      break;
+    case ISD::SETULT:
+      if (ImmBits != 0u) {
+        --ImmBits;
+        ImmOpc = LGGPU::V_CMP_IMM_LE_U32;
+      }
+      break;
+    case ISD::SETUGT:
+      if (ImmBits != 0xffffffffu) {
+        ++ImmBits;
+        ImmOpc = LGGPU::V_CMP_IMM_GE_U32;
+      }
+      break;
+    case ISD::SETLE:  ImmOpc = LGGPU::V_CMP_IMM_LE_I32; break;
+    case ISD::SETGE:  ImmOpc = LGGPU::V_CMP_IMM_GE_I32; break;
+    case ISD::SETULE: ImmOpc = LGGPU::V_CMP_IMM_LE_U32; break;
+    case ISD::SETUGE: ImmOpc = LGGPU::V_CMP_IMM_GE_U32; break;
+    default: break;
+    }
+  }
+  if (IsBool) {
+    // booleanMask already supplies the lane mask used by both select words.
+  } else if (ImmOpc) {
+    SDValue Imm = CurDAG->getTargetConstant(ImmBits, DL, MVT::i32);
+    SDValue Ops[] = {Gate, LHS, Imm};
+    Mask = SDValue(CurDAG->getMachineNode(ImmOpc, DL, CmpVTs, Ops), 0);
+  } else {
+    SDValue Ops[] = {Gate, LHS, RHS, Mod2, Clmp1};
+    Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, Ops), 0);
+  }
+  if (VT == MVT::i1) {
+    // A predicate-valued select has no instruction of its own: the only
+    // select row takes 32-bit register arms. Both arms and the result are
+    // lane masks here (that is what an i1 value is in this backend), so run
+    // the same row in the mask domain and move the word into PRED, exactly
+    // like the generic i1 path does for any other predicate node. DAG
+    // combine builds these while folding "and" of two predicates, which is
+    // what CTS atomic_cmpxchg's retry loop reaches.
+    SDValue T = booleanMask(TrueV, DL);
+    SDValue F = booleanMask(FalseV, DL);
+    if (!T || !F)
+      return false;
+    SDValue Sel = SDValue(CurDAG->getMachineNode(
+        LGGPU::V_SELECT_B32, DL, MVT::i32, {Gate, T, F, Mask, Mod2, Clmp1}), 0);
+    ReplaceNode(N, CurDAG->getMachineNode(
+        TargetOpcode::COPY_TO_REGCLASS, DL, MVT::i1, Sel,
+        CurDAG->getTargetConstant(LGGPU::PREDRegClassID, DL, MVT::i32)));
+    return true;
+  }
+  if (VT == MVT::i64) {
+    // Pointer selects must keep both words from the same lane. Reuse one
+    // comparison mask for the low and high halves; truncating the address
+    // would silently redirect guarded SIMT memory accesses.
+    auto SelectWord = [&](unsigned Sub) {
+      SDValue T = CurDAG->getTargetExtractSubreg(Sub, DL, MVT::i32, TrueV);
+      SDValue F = CurDAG->getTargetExtractSubreg(Sub, DL, MVT::i32, FalseV);
+      return SDValue(CurDAG->getMachineNode(
+          LGGPU::V_SELECT_B32, DL, MVT::i32,
+          {Gate, T, F, Mask, Mod2, Clmp1}), 0);
+    };
+    SDValue Lo = SelectWord(sub0), Hi = SelectWord(sub1);
+    SDValue Pair[] = {
+        CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+        Lo, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+        Hi, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                        MVT::i64, Pair));
+    return true;
+  }
+  SDValue SelOps[] = {Gate, TrueV, FalseV, Mask, Mod2, Clmp1};
+  ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SELECT_B32, DL, VT, SelOps));
+  return true;
 }
 
 FunctionPass *llvm::createLGGPUISelDag(LGGPUTargetMachine &TM) {
