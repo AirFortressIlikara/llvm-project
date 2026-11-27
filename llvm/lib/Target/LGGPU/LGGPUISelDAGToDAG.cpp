@@ -201,6 +201,7 @@ private:
   bool selectBitsetALU(SDNode *N);
   bool selectComplementedALU(SDNode *N);
   bool selectReverseSubALU(SDNode *N);
+  bool selectShiftImmediateALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
   bool selectBinaryALU(SDNode *N);
@@ -5662,6 +5663,31 @@ bool LGGPUDAGToDAGISel::selectBitsetALU(SDNode *N) {
   return false;
 }
 
+// Reverse immediate shifts encode the value, not the count.  Only an explicit
+// first-lane count permits scalar execution.  LLVM's defined i32 shift count
+// range is 0..31; rotate counts are defined modulo 32.
+bool LGGPUDAGToDAGISel::selectShiftImmediateALU(SDNode *N) {
+  EVT VT = N->getValueType(0);
+  if (VT != MVT::i32 ||
+      (N->getOpcode() != ISD::SHL && N->getOpcode() != ISD::SRL &&
+       N->getOpcode() != ISD::SRA && N->getOpcode() != ISD::ROTR))
+    return false;
+  auto *Value = dyn_cast<ConstantSDNode>(N->getOperand(0));
+  SDValue Count = N->getOperand(1);
+  if (!Value || !isFirstLaneValue(Count))
+    return false;
+  unsigned Opcode = N->getOpcode() == ISD::SHL ? LGGPU::S_SLLREV_IMM_B32
+                    : N->getOpcode() == ISD::SRL ? LGGPU::S_SRLREV_IMM_B32
+                                                 : LGGPU::S_SRAREV_IMM_B32;
+  if (N->getOpcode() == ISD::ROTR)
+    Opcode = LGGPU::S_ROTRREV_IMM_B32;
+  SDLoc DL(N);
+  SDValue Ops[] = {Count, CurDAG->getTargetConstant(
+      uint32_t(Value->getZExtValue()), DL, MVT::i32)};
+  ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
+  return true;
+}
+
 // `0 - x` and `K - x` on one uniform value: the negate row, or the native
 // reverse-immediate form (register first, literal second, computes
 // literal-register).  Both wrap modulo 2^32 and leave SCC implicit.
@@ -5802,27 +5828,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
       }
     }
   }
-  if (VT == MVT::i32 &&
-      (N->getOpcode() == ISD::SHL || N->getOpcode() == ISD::SRL ||
-       N->getOpcode() == ISD::SRA || N->getOpcode() == ISD::ROTR)) {
-    // Reverse immediate shifts encode the value, not the count. Only an
-    // explicit first-lane count permits scalar execution. LLVM's defined
-    // i32 shift count range is 0..31; rotate counts are defined modulo 32.
-    auto *Value = dyn_cast<ConstantSDNode>(N->getOperand(0));
-    SDValue Count = N->getOperand(1);
-    if (Value && isFirstLaneValue(Count)) {
-      unsigned Opcode = N->getOpcode() == ISD::SHL ? LGGPU::S_SLLREV_IMM_B32
-                        : N->getOpcode() == ISD::SRL ? LGGPU::S_SRLREV_IMM_B32
-                                                    : LGGPU::S_SRAREV_IMM_B32;
-      if (N->getOpcode() == ISD::ROTR)
-        Opcode = LGGPU::S_ROTRREV_IMM_B32;
-      SDLoc DL(N);
-      SDValue Ops[] = {Count, CurDAG->getTargetConstant(
-          uint32_t(Value->getZExtValue()), DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
-      return true;
-    }
-  }
+  if (selectShiftImmediateALU(N))
+    return true;
   if (VT == MVT::i32 &&
       (N->getOpcode() == ISD::SMIN || N->getOpcode() == ISD::SMAX ||
        N->getOpcode() == ISD::UMIN || N->getOpcode() == ISD::UMAX)) {
