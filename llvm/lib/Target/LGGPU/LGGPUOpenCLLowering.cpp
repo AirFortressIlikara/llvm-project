@@ -1569,20 +1569,17 @@ public:
     }
     if (!Allocas.empty()) {
       if (!NativeGeometry || PrivateBase == 0)
-        report_fatal_error("native OpenCL private memory requires the native private pool",
-                           false);
+        reportUnsupported(F, "native OpenCL private memory requires the native private pool");
       const DataLayout &DL = F.getParent()->getDataLayout();
       uint64_t Frame = 0;
       for (AllocaInst *AI : Allocas) {
         if (!AI->isStaticAlloca())
-          report_fatal_error("native OpenCL dynamic private allocation is not implemented",
-                             false);
+          reportUnsupported(F, "native OpenCL dynamic private allocation is not implemented");
         Frame = alignTo(Frame, AI->getAlign().value());
         Frame += AI->getAllocationSize(DL)->getFixedValue();
       }
       if (Frame > PrivateStride)
-        report_fatal_error("native OpenCL private frame exceeds 4096 bytes per work-item",
-                           false);
+        reportUnsupported(F, "native OpenCL private frame exceeds 4096 bytes per work-item");
       Function *ThreadID = Intrinsic::getOrInsertDeclaration(
           F.getParent(), Intrinsic::lggpu_thread_id);
       uint64_t Offset = 0;
@@ -2107,8 +2104,7 @@ public:
         continue;
       }
       if (IntTy->isIntegerTy(64) && FpTy->isFloatingPointTy())
-        report_fatal_error("native OpenCL 64-bit integer <-> float conversion is not implemented",
-                           false);
+        reportUnsupported(F, "native OpenCL 64-bit integer <-> float conversion is not implemented");
     }
 
     // The catalogue has no half arithmetic rows (only conversions and
@@ -2328,7 +2324,7 @@ public:
       if (IsNativeWideRow(&I))
         NativeWideRows.insert(&I);
       if (isa<AllocaInst>(I))
-        report_fatal_error("native OpenCL private memory (alloca) is not implemented", false);
+        reportUnsupported(F, "native OpenCL private memory (alloca) is not implemented");
       // The buffer rows that carry an immediate byte offset return the 128-bit
       // operand itself (journal sections 146 and 148).  That is the same shape as
       // the vector loads this pass already lets through, not a per-lane vector
@@ -2384,11 +2380,11 @@ public:
         unsigned Args = Name.ends_with("12memory_scope") ? 2 : 1;
         if (!Call->getType()->isVoidTy() || Call->arg_size() != Args ||
             !Call->getArgOperand(0)->getType()->isIntegerTy(32))
-          report_fatal_error("LGGPU OpenCL barrier has an unsupported signature", false);
+          reportUnsupported(F, "LGGPU OpenCL barrier has an unsupported signature");
         if (Args == 2) {
           auto *Scope = dyn_cast<ConstantInt>(Call->getArgOperand(1));
           if (!Scope || !Scope->getType()->isIntegerTy(32) || Scope->getZExtValue() != 1)
-            report_fatal_error("LGGPU OpenCL barrier currently requires work-group memory scope", false);
+            reportUnsupported(F, "LGGPU OpenCL barrier currently requires work-group memory scope");
         }
         // Flags may be a run-time value. Waiting for all supported memory is
         // stronger than each valid subset, including flags=0. Keep convergence
@@ -2404,7 +2400,7 @@ public:
       if (!Call->getType()->isIntegerTy(WorkDim ? 32 : 64) ||
           Call->arg_size() != (WorkDim ? 0u : 1u) ||
           (!WorkDim && !Call->getArgOperand(0)->getType()->isIntegerTy(32)))
-        report_fatal_error("LGGPU OpenCL builtin has an unsupported signature", false);
+        reportUnsupported(F, "LGGPU OpenCL builtin has an unsupported signature");
       unsigned Dim = 0;
       bool ConstantDim = true;
       if (!WorkDim) {
@@ -2447,7 +2443,7 @@ public:
         DenseMap<unsigned, Value *> GeometryCache;
         auto Geometry = [&](unsigned Slot) -> Value * {
           if (Slot > 21)
-            report_fatal_error("LGGPU v5 geometry slot is out of range", false);
+            reportUnsupported(F, "LGGPU v5 geometry slot is out of range");
           const bool Invariant = Slot >= 9;
           if (Invariant) {
             auto It = GeometryCache.find(Slot);
@@ -2639,7 +2635,7 @@ public:
         report_fatal_error(Twine("LGGPU OpenCL async copy element type is not "
                                  "supported: ") + Name, false);
       if (!LoadGeometry)
-        report_fatal_error("LGGPU OpenCL async copy needs loaded geometry", false);
+        reportUnsupported(F, "LGGPU OpenCL async copy needs loaded geometry");
       // The event operand is dropped when the caller does not keep the handle
       // (async_work_group_copy(.., 0)), so both arities are valid.
       bool HasEvent = Call->arg_size() == Expected;
