@@ -192,6 +192,7 @@ private:
   bool selectSelectCC(SDNode *N);
   void selectBFE(SDNode *N, unsigned Opcode, SDValue Value,
                  SDValue Offset, unsigned Width);
+  bool selectMMA8816Zero(SDNode *N);
   bool selectIntrinsicWithChain(SDNode *N);
   bool selectIntrinsicWithoutChain(SDNode *N);
   bool selectScalarCarryAdd(SDNode *N);
@@ -3859,6 +3860,44 @@ bool LGGPUDAGToDAGISel::selectUnaryAndConvert(SDNode *N) {
   }
 }
 
+// The zero-accumulator 8816 MMA forms: A and B are the same constant
+// repeated-word quads, and ZERO is the explicitly requested accumulator, not
+// an untracked old destination.  The result quad keeps all four words live even
+// when one channel is consumed, and the chain orders the MMA with the
+// execution-mask transitions.
+bool LGGPUDAGToDAGISel::selectMMA8816Zero(SDNode *N) {
+  auto *ID = dyn_cast<ConstantSDNode>(N->getOperand(1));
+  if (!ID)
+    return false;
+  unsigned Opcode = 0;
+  switch (ID->getZExtValue()) {
+  case Intrinsic::lggpu_mma_8816_i8_i8_zero:
+    Opcode = LGGPU::V_MMA_8816_I8_I8_I32;
+    break;
+  case Intrinsic::lggpu_mma_8816_i8_u8_zero:
+    Opcode = LGGPU::V_MMA_8816_I8_U8_I32;
+    break;
+  case Intrinsic::lggpu_mma_8816_u8_i8_zero:
+    Opcode = LGGPU::V_MMA_8816_U8_I8_I32;
+    break;
+  case Intrinsic::lggpu_mma_8816_u8_u8_zero:
+    Opcode = LGGPU::V_MMA_8816_U8_U8_I32;
+    break;
+  default: break;
+  }
+  if (!Opcode)
+    return false;
+  SDLoc DL(N);
+  SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
+                  N->getOperand(2), N->getOperand(3),
+                  CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+                  CurDAG->getTargetConstant(0, DL, MVT::i32),
+                  CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
+  ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL,
+      CurDAG->getVTList(MVT::v4i32, MVT::Other), Ops));
+  return true;
+}
+
 bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
   // Raw SM accesses carry a chain even though their address is an integer
   // byte offset. Keep store/load ordering; this does not assign SM to LDS.
@@ -3939,39 +3978,8 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
         CurDAG->getVTList(MVT::i32, MVT::Other), Ops));
     return true;
   }
-  if (ID) {
-    unsigned Opcode = 0;
-    switch (ID->getZExtValue()) {
-    case Intrinsic::lggpu_mma_8816_i8_i8_zero:
-      Opcode = LGGPU::V_MMA_8816_I8_I8_I32;
-      break;
-    case Intrinsic::lggpu_mma_8816_i8_u8_zero:
-      Opcode = LGGPU::V_MMA_8816_I8_U8_I32;
-      break;
-    case Intrinsic::lggpu_mma_8816_u8_i8_zero:
-      Opcode = LGGPU::V_MMA_8816_U8_I8_I32;
-      break;
-    case Intrinsic::lggpu_mma_8816_u8_u8_zero:
-      Opcode = LGGPU::V_MMA_8816_U8_U8_I32;
-      break;
-    default: break;
-    }
-    if (Opcode) {
-      // Keep all four A/B words live. ZERO is the explicitly requested
-      // accumulator, not an untracked old destination. The result quad
-      // reserves every clobbered register, even when only one channel is
-      // consumed. The chain orders MMA with execution-mask transitions.
-      SDLoc DL(N);
-      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
-                      N->getOperand(2), N->getOperand(3),
-                      CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
-                      CurDAG->getTargetConstant(0, DL, MVT::i32),
-                      CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL,
-          CurDAG->getVTList(MVT::v4i32, MVT::Other), Ops));
-      return true;
-    }
-  }
+  if (selectMMA8816Zero(N))
+    return true;
   if (ID) {
     // In-place window forms. The hardware's accumulator is the 32-word
     // window at V64 and the destination is that same window, so an
