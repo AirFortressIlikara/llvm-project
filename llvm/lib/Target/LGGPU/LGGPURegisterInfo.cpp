@@ -9,6 +9,9 @@
 #include "LGGPUMachineFunctionInfo.h"
 #include "LGGPUSubtarget.h"
 #include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/IR/BasicBlock.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicsLGGPU.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -62,6 +65,30 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
       Reserved.set(Reg);
       markSuperRegs(Reserved, Reg);
     }
+  }
+  // The native dispatch preloads v0 with the work-item id.  ISel turns
+  // `llvm.lggpu.workitem.id` into a copy from it and declares it live-in on
+  // every block, because the machine scheduler may sink that copy into a block
+  // (D38).  A live-in of an allocatable register on a non-entry block is
+  // illegal, and the native group loop always gives an OpenCL kernel more than
+  // one block, so every `--abi 5` kernel used to abort with "MBB has
+  // allocatable live-in $v0".  Reserve v0 exactly when the function reads it:
+  // it is an ABI input like the geometry words above, not allocator scratch.
+  bool UsesWorkitemId = false;
+  for (const BasicBlock &BB : MF.getFunction()) {
+    for (const Instruction &I : BB) {
+      const auto *Call = dyn_cast<CallBase>(&I);
+      if (Call && Call->getIntrinsicID() == Intrinsic::lggpu_workitem_id) {
+        UsesWorkitemId = true;
+        break;
+      }
+    }
+    if (UsesWorkitemId)
+      break;
+  }
+  if (UsesWorkitemId) {
+    Reserved.set(LGGPU::V0);
+    markSuperRegs(Reserved, LGGPU::V0);
   }
   // Window-form MMA instructions read and write one of four 32-word physical
   // accumulator windows (V64..V95, V96..V127, V128..V159, V160..V191)

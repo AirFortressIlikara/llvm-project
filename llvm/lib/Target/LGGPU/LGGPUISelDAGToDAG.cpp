@@ -3854,6 +3854,9 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
     // register.  That is D38: `for (i<256) acc += (int)(P[i] & 255u);` failed with
     // "%N:vgpr = COPY $v0" in the .exit block while the float-accumulating version of the same
     // loop compiled, because only the integer form's copy got sunk.
+    // LGGPURegisterInfo reserves v0 for exactly these functions, so the blanket live-in is legal:
+    // the machine verifier rejects an *allocatable* live-in on a non-entry block, and every
+    // `--abi 5` kernel used to abort there.
     for (MachineBasicBlock &MBB : MF)
       if (!MBB.isLiveIn(LGGPU::V0))
         MBB.addLiveIn(LGGPU::V0);
