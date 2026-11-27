@@ -200,6 +200,8 @@ private:
   bool selectBitsetALU(SDNode *N);
   bool selectComplementedALU(SDNode *N);
   bool selectReverseSubALU(SDNode *N);
+  bool selectF32ImmediateALU(SDNode *N);
+  bool selectGenericBinaryRow(SDNode *N);
   bool selectBinaryALU(SDNode *N);
   bool selectUnaryAndConvert(SDNode *N);
 };
@@ -5392,6 +5394,119 @@ bool LGGPUDAGToDAGISel::selectScalarCarryAdd(SDNode *N) {
   return false;
 }
 
+// The f32 immediate rows the vendor actually emits: v_add_imm_f32 (3,951
+// corpus words) and v_mul_imm_f32 (4,917).  The literal is the f32 bit
+// pattern, so the constant no longer needs a VGPR of its own.  DAGCombine
+// already puts the constant on the right and rewrites a subtraction into
+// `fadd x, -C` with the sign inside the literal; explicit nnan nsz can recover
+// the direct subtraction row from a negative addend.
+bool LGGPUDAGToDAGISel::selectF32ImmediateALU(SDNode *N) {
+  if (N->getValueType(0) != MVT::f32)
+    return false;
+  auto *Literal = dyn_cast<ConstantFPSDNode>(N->getOperand(1));
+  if (!Literal)
+    return false;
+  unsigned Opcode = 0;
+  switch (N->getOpcode()) {
+  case ISD::FADD: Opcode = LGGPU::V_ADD_IMM_F32; break;
+  case ISD::FMUL:
+    Opcode = permitsLegacyF32(CurDAG, N) ? LGGPU::V_MUL_LEGACY_IMM_F32
+                                         : LGGPU::V_MUL_IMM_F32;
+    break;
+  default: break;
+  }
+  APInt Bits = Literal->getValueAPF().bitcastToAPInt();
+  // FSub against a literal becomes FAdd with its negated value in
+  // DAGCombine. With nnan nsz, recover the direct subtraction row
+  // from a negative addend. Flip only the sign bit of the literal;
+  // this leaves every magnitude bit and the source direction intact.
+  if (N->getOpcode() == ISD::FADD && Bits.getBitWidth() == 32 &&
+      Bits[31] && N->getFlags().hasNoNaNs() &&
+      N->getFlags().hasNoSignedZeros()) {
+    Opcode = LGGPU::V_SUB_IMM_F32;
+    Bits.flipBit(31);
+  }
+  if (!Opcode || Bits.getBitWidth() != 32)
+    return false;
+  SDLoc DL(N);
+  SDValue Ops[] = {
+      CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(0),
+      CurDAG->getTargetConstant(uint32_t(Bits.getZExtValue()), DL, MVT::i32)};
+  ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::f32, Ops));
+  return true;
+}
+
+// The plain register row: V_OP p0, src0, src1, [vcc], mod2, clmp1.  The
+// reverse f32 subtraction row and the unsigned `nuw` multiply row choose their
+// opcode here; everything else is binOpToOpcode.  All four min/max rows use
+// the same operand shape as the basic i32 ALU rows, so the operand list is
+// built once.
+bool LGGPUDAGToDAGISel::selectGenericBinaryRow(SDNode *N) {
+  EVT VT = N->getValueType(0);
+  unsigned Opcode = binOpToOpcode(N->getOpcode());
+  if (VT == MVT::f32 && N->getOpcode() == ISD::FMUL &&
+      permitsLegacyF32(CurDAG, N))
+    Opcode = LGGPU::V_MUL_LEGACY_F32;
+  if (Opcode == 0)
+    return false;
+  // Both subtraction rows compute left-right when their register sources
+  // are placed in the right order.  The reverse row computes GK-GJ, so
+  // swap the machine sources below.  `nnan nsz` gives this otherwise
+  // equivalent row a deliberate, readable IR entry point; ordinary fsub
+  // stays on the regular row.  KCD tests the direction with unequal finite
+  // operands, while the row-name check proves which encoding was used.
+  const bool ReverseF32Sub =
+      N->getOpcode() == ISD::FSUB && VT == MVT::f32 &&
+      N->getFlags().hasNoNaNs() && N->getFlags().hasNoSignedZeros();
+  if (ReverseF32Sub)
+    Opcode = LGGPU::V_SUBREV_F32;
+  // Low 32 product bits do not depend on signedness.  Keep ordinary `mul`
+  // on the signed row, and use the unsigned row when IR promises `nuw`.
+  // This gives the two ISA rows distinct, readable IR entry points without
+  // claiming that a low-word result alone can distinguish their semantics.
+  if (N->getOpcode() == ISD::MUL && VT == MVT::i32 &&
+      N->getFlags().hasNoUnsignedWrap())
+    Opcode = LGGPU::V_MUL_U32;
+  SDLoc DL(N);
+  // Binary op: dst = op src0, src1.  All four min/max rows use the same
+  // PJ2/GJ11/GK11/VD8/modifier operand shape as the basic i32 ALU rows.
+  // The .td operand lists now declare all operands matching rules.json:
+  //   outs: VD8 (dest VGPR)
+  //   ins:  PJ2 (pred), GJ11 (src0), GK11 (src1), [RD8 (vcc)], mod2, clmp1
+  // We must provide ALL operands so InstrEmitter's count matches.
+  // Defaults: pred=P0 (entry lane gate), vcc=ZERO (discard), modifiers=0.
+  // getMachineNode args after DL+VT are the explicit input operands;
+  // the output (VD8) is implicit via VT.
+  SDValue Src0 = N->getOperand(0);
+  SDValue Src1 = N->getOperand(1);
+  if (ReverseF32Sub)
+    std::swap(Src0, Src1);
+  // PJ2 uses P0, the function's initial active-lane gate.
+  SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+  // Vcc register (RD8): ZERO = "no vcc output" (value encodes as 102).
+  SDValue Vcc = CurDAG->getRegister(LGGPU::ZERO, MVT::i32);
+  // Modifier immediates: 0 = omitted
+  SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+  SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+
+  // Determine if this instruction has a Vcc operand (7 rules vs 6).
+  // Instructions with carry (add_i32, sub_i32, add_u32, etc.) have RD8/Vcc.
+  bool HasVcc = (N->getOpcode() == ISD::ADD || N->getOpcode() == ISD::SUB);
+
+  SmallVector<SDValue, 8> Ops;
+  Ops.push_back(Pred);     // PJ2 (Predicate2)
+  Ops.push_back(Src0);     // GJ11 (GeneralSource11)
+  Ops.push_back(Src1);     // GK11 (GeneralSource11)
+  if (HasVcc)
+    Ops.push_back(Vcc);    // RD8 (Vcc8)
+  Ops.push_back(Mod2);     // M.mod2 (Modifier)
+  Ops.push_back(Clmp1);    // M.clmp1 (Modifier)
+
+  SDNode *Res = CurDAG->getMachineNode(Opcode, DL, VT, Ops);
+  ReplaceNode(N, Res);
+  return true;
+}
+
 bool LGGPUDAGToDAGISel::selectNarrowBinaryALU(SDNode *N) {
   // A 16-bit add/sub/mul/logic result is the low half of the 32-bit
   // result, whatever the unused high half of each operand holds: the same
@@ -6861,116 +6976,9 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
       }
     }
   }
-  if (VT == MVT::f32) {
-    // The same shape for the two f32 rows the vendor actually emits:
-    // `v_add_imm_f32` (3,951 corpus words) and `v_mul_imm_f32` (4,917).  The
-    // literal is the f32 bit pattern, so the constant no longer needs a VGPR
-    // of its own.  DAGCombine already puts the constant on the right and
-    // rewrites a subtraction into `fadd x, -C` with the sign inside the
-    // literal. Unflagged subtraction keeps that add row; explicit nnan nsz
-    // subtraction can recover SUB below. The vendor's unflagged compiler
-    // emits the same add row for `fsub %a, 1.0`
-    // (`v_add.imm.f32 p0, v0, v0, 0xbf800000`), so the compiled word stays
-    // byte-identical.  Both rows are the same IEEE operation as their register
-    // form with the default modifiers; as with every f32 row in this backend,
-    // NaN/denormal behavior is not measured here.  Evidence:
-    // loonggpu-re/journal/lg200/llvm-f32-imm-20261008.md and
-    // loonggpu-re/journal/lg200/llvm-f32-subrev-20261008.md.
-    auto *Literal = dyn_cast<ConstantFPSDNode>(N->getOperand(1));
-    if (Literal) {
-      unsigned Opcode = 0;
-      switch (N->getOpcode()) {
-      case ISD::FADD: Opcode = LGGPU::V_ADD_IMM_F32; break;
-      case ISD::FMUL:
-        Opcode = permitsLegacyF32(CurDAG, N) ? LGGPU::V_MUL_LEGACY_IMM_F32
-                                             : LGGPU::V_MUL_IMM_F32;
-        break;
-      default: break;
-      }
-      APInt Bits = Literal->getValueAPF().bitcastToAPInt();
-      // FSub against a literal becomes FAdd with its negated value in
-      // DAGCombine. With nnan nsz, recover the direct subtraction row
-      // from a negative addend. Flip only the sign bit of the literal;
-      // this leaves every magnitude bit and the source direction intact.
-      if (N->getOpcode() == ISD::FADD && Bits.getBitWidth() == 32 &&
-          Bits[31] && N->getFlags().hasNoNaNs() &&
-          N->getFlags().hasNoSignedZeros()) {
-        Opcode = LGGPU::V_SUB_IMM_F32;
-        Bits.flipBit(31);
-      }
-      if (Opcode && Bits.getBitWidth() == 32) {
-        SDLoc DL(N);
-        SDValue Ops[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(0),
-            CurDAG->getTargetConstant(uint32_t(Bits.getZExtValue()), DL,
-                                      MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::f32, Ops));
-        return true;
-      }
-    }
-  }
-  unsigned Opcode = binOpToOpcode(N->getOpcode());
-  if (VT == MVT::f32 && N->getOpcode() == ISD::FMUL &&
-      permitsLegacyF32(CurDAG, N))
-    Opcode = LGGPU::V_MUL_LEGACY_F32;
-  if (Opcode == 0)
-    return false;
-  // Both subtraction rows compute left-right when their register sources
-  // are placed in the right order.  The reverse row computes GK-GJ, so
-  // swap the machine sources below.  `nnan nsz` gives this otherwise
-  // equivalent row a deliberate, readable IR entry point; ordinary fsub
-  // stays on the regular row.  KCD tests the direction with unequal finite
-  // operands, while the row-name check proves which encoding was used.
-  const bool ReverseF32Sub =
-      N->getOpcode() == ISD::FSUB && VT == MVT::f32 &&
-      N->getFlags().hasNoNaNs() && N->getFlags().hasNoSignedZeros();
-  if (ReverseF32Sub)
-    Opcode = LGGPU::V_SUBREV_F32;
-  // Low 32 product bits do not depend on signedness.  Keep ordinary `mul`
-  // on the signed row, and use the unsigned row when IR promises `nuw`.
-  // This gives the two ISA rows distinct, readable IR entry points without
-  // claiming that a low-word result alone can distinguish their semantics.
-  if (N->getOpcode() == ISD::MUL && VT == MVT::i32 &&
-      N->getFlags().hasNoUnsignedWrap())
-    Opcode = LGGPU::V_MUL_U32;
-  SDLoc DL(N);
-  // Binary op: dst = op src0, src1.  All four min/max rows use the same
-  // PJ2/GJ11/GK11/VD8/modifier operand shape as the basic i32 ALU rows.
-  // The .td operand lists now declare all operands matching rules.json:
-  //   outs: VD8 (dest VGPR)
-  //   ins:  PJ2 (pred), GJ11 (src0), GK11 (src1), [RD8 (vcc)], mod2, clmp1
-  // We must provide ALL operands so InstrEmitter's count matches.
-  // Defaults: pred=P0 (entry lane gate), vcc=ZERO (discard), modifiers=0.
-  // getMachineNode args after DL+VT are the explicit input operands;
-  // the output (VD8) is implicit via VT.
-  SDValue Src0 = N->getOperand(0);
-  SDValue Src1 = N->getOperand(1);
-  if (ReverseF32Sub)
-    std::swap(Src0, Src1);
-  // PJ2 uses P0, the function's initial active-lane gate.
-  SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
-  // Vcc register (RD8): ZERO = "no vcc output" (value encodes as 102).
-  SDValue Vcc = CurDAG->getRegister(LGGPU::ZERO, MVT::i32);
-  // Modifier immediates: 0 = omitted
-  SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-  SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-
-  // Determine if this instruction has a Vcc operand (7 rules vs 6).
-  // Instructions with carry (add_i32, sub_i32, add_u32, etc.) have RD8/Vcc.
-  bool HasVcc = (N->getOpcode() == ISD::ADD || N->getOpcode() == ISD::SUB);
-
-  SmallVector<SDValue, 8> Ops;
-  Ops.push_back(Pred);     // PJ2 (Predicate2)
-  Ops.push_back(Src0);     // GJ11 (GeneralSource11)
-  Ops.push_back(Src1);     // GK11 (GeneralSource11)
-  if (HasVcc)
-    Ops.push_back(Vcc);    // RD8 (Vcc8)
-  Ops.push_back(Mod2);     // M.mod2 (Modifier)
-  Ops.push_back(Clmp1);    // M.clmp1 (Modifier)
-
-  SDNode *Res = CurDAG->getMachineNode(Opcode, DL, VT, Ops);
-  ReplaceNode(N, Res);
-  return true;
+  if (selectF32ImmediateALU(N))
+    return true;
+  return selectGenericBinaryRow(N);
 }
 
 FunctionPass *llvm::createLGGPUISelDag(LGGPUTargetMachine &TM) {
