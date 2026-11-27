@@ -42,6 +42,22 @@
 
 using namespace llvm;
 
+/// Refuse a user-facing shape, naming the entry point that asked for it.
+///
+/// This stays a fatal error instead of becoming DiagnosticInfoUnsupported on
+/// purpose: llc's LLCDiagnosticHandler prints a DS_Error and returns, so the
+/// rejected function continues into the legalizer and fails again with a less
+/// specific message (the measured pair is "error: ... not implemented" followed
+/// by "LLVM ERROR: phase 2 does not model ...", see the note in
+/// LGGPUUnmodelledCheck.cpp).  Keep one line, and keep it fatal.
+[[noreturn]] static void reportUnsupported(const Function &F, const Twine &Msg) {
+  std::string Text;
+  raw_string_ostream OS(Text);
+  OS << Msg << " (in @" << F.getName() << ")";
+  OS.flush();
+  report_fatal_error(StringRef(Text), /*GenCrashDiag=*/false);
+}
+
 /// Metadata tag: this value is the same in every work-item of the group.
 ///
 /// The native launcher hands one argument record to the whole group, so a read
@@ -1790,18 +1806,16 @@ public:
         Value *SrcOrVal = Call->getArgOperand(1);
         auto *Len = dyn_cast<ConstantInt>(Call->getArgOperand(2));
         if (!Len)
-          report_fatal_error("native OpenCL variable-length memcpy/memset is not implemented",
-                             false);
+          reportUnsupported(F, "native OpenCL variable-length memcpy/memset is not implemented");
         uint64_t N = Len->getZExtValue();
         if (N > 65536)
-          report_fatal_error("native OpenCL memcpy/memset is too large", false);
+          reportUnsupported(F, "native OpenCL memcpy/memset is too large");
         IRBuilder<> B(Call);
         uint64_t Off = 0;
         if (IsSet) {
           auto *Val = dyn_cast<ConstantInt>(SrcOrVal);
           if (!Val)
-            report_fatal_error("native OpenCL memset with a runtime value is not implemented",
-                               false);
+            reportUnsupported(F, "native OpenCL memset with a runtime value is not implemented");
           uint8_t Byte = uint8_t(Val->getZExtValue());
           uint32_t Word = Byte * 0x01010101u;
           for (; Off + 4 <= N; Off += 4) {
