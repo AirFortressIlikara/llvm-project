@@ -62,6 +62,14 @@ public:
     // Ordinary llc arguments have no such promise, so keep this mode explicit.
     if (isa<Argument>(V))
       return InstructionUniformity::AlwaysUniform;
+    // Reads the OpenCL lowering took from that shared record carry this tag.
+    // They are the lowered form of a kernel argument, so they are exactly as
+    // uniform as the argument itself; the generic load rule below -- a load may
+    // observe another lane's write -- must not override the ABI contract.  An
+    // ordinary load has no tag and keeps failing the admission check.
+    if (const auto *I = dyn_cast<Instruction>(V))
+      if (I->getMetadata("lggpu.uniform"))
+        return InstructionUniformity::AlwaysUniform;
     // Freeze may choose a different value in each invocation. Unknown memory
     // and target state reads must not inherit uniformity from an empty input
     // list or a common address alone.

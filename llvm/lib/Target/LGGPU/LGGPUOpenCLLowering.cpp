@@ -31,6 +31,7 @@
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
+#include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/InitializePasses.h"
@@ -40,6 +41,46 @@
 #include "llvm/Transforms/Utils/Cloning.h"
 
 using namespace llvm;
+
+/// Metadata tag: this value is the same in every work-item of the group.
+///
+/// The native launcher hands one argument record to the whole group, so a read
+/// from it cannot differ between lanes.  The lowering below turns kernel
+/// arguments into such reads.  Without the tag the uniformity admission check
+/// classifies them as ordinary loads -- which are NeverUniform, because a load
+/// may observe another lane's write -- and then rejects every branch on a
+/// scalar kernel argument, which is what an ordinary bounds check looks like.
+static const char LGGPUUniformMD[] = "lggpu.uniform";
+
+static void markLGGPUUniform(Instruction *I) {
+  I->setMetadata(LGGPUUniformMD, MDNode::get(I->getContext(), {}));
+}
+
+/// Tag every load that reads through \p Base, following the GEP/cast chain a
+/// by-value struct argument is accessed with.  This is only for the argument
+/// record itself: a pointer *argument* is uniform, but the loads through it
+/// touch per-work-item memory and must keep the ordinary load rule.  The depth
+/// bound only protects against a pathological IR shape.
+static void markLGGPUUniformLoads(Value *Base, unsigned Depth = 0) {
+  if (Depth > 8)
+    return;
+  for (User *U : Base->users()) {
+    if (auto *Load = dyn_cast<LoadInst>(U)) {
+      // stripPointerCasts() also folds a zero-offset GEP, so compare the direct
+      // use first: the load's pointer may be the chain node itself.
+      Value *Ptr = Load->getPointerOperand();
+      if (Ptr == Base || Ptr->stripPointerCasts() == Base)
+        markLGGPUUniform(Load);
+      continue;
+    }
+    auto *I = dyn_cast<Instruction>(U);
+    if (!I || !I->getType()->isPointerTy())
+      continue;
+    if (isa<GetElementPtrInst>(I) || isa<BitCastInst>(I) ||
+        isa<AddrSpaceCastInst>(I))
+      markLGGPUUniformLoads(I, Depth + 1);
+  }
+}
 
 bool llvm::isLGGPUNativeAtomicRMW(const AtomicRMWInst &I) {
   const Function *F = I.getFunction();
@@ -1580,6 +1621,8 @@ public:
             continue;
           Type *Ty = Arg->getType();
           Value *Word = B.CreateCall(Read, B.getInt32(uint32_t(Offsets[i])));
+          // The read is from the shared argument record; see LGGPUUniformMD.
+          markLGGPUUniform(cast<Instruction>(Word));
           Value *Value = nullptr;
           if (Ty->isPointerTy()) {
             Value = B.CreateIntToPtr(Word, Ty);
@@ -1644,7 +1687,11 @@ public:
           IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
           Value *Address = ConstantInt::get(Type::getInt64Ty(F.getContext()),
                                             KernelArgumentBase + Byte);
-          Arg->replaceAllUsesWith(B.CreateIntToPtr(Address, Ty));
+          Value *Ptr = B.CreateIntToPtr(Address, Ty);
+          Arg->replaceAllUsesWith(Ptr);
+          // The struct lives in the shared argument record; its field loads are
+          // the same for every work-item.
+          markLGGPUUniformLoads(Ptr);
           continue;
         }
         Align LoadAlign = Layout.getABITypeAlign(Ty);
@@ -1665,6 +1712,8 @@ public:
           Value *Ptr = B.CreateIntToPtr(Address, B.getPtrTy());
           LoadInst *Load = B.CreateLoad(Ty, Ptr);
           Load->setAlignment(LoadAlign);
+          // Read from the shared argument record: uniform across the group.
+          markLGGPUUniform(Load);
           Value *AsInt = B.CreatePtrToInt(Load, B.getInt64Ty());
           B.CreateAssumption(B.CreateICmpEQ(
               B.CreateAnd(AsInt, B.getInt64(15)), B.getInt64(0)));
@@ -1685,6 +1734,8 @@ public:
           Value *Ptr = B.CreateIntToPtr(Address, B.getPtrTy());
           LoadInst *Load = B.CreateLoad(Ty, Ptr);
           Load->setAlignment(LoadAlign);
+          // Every lane re-reads the same argument word: uniform by contract.
+          markLGGPUUniform(Load);
           U.set(Load);
         }
       }
