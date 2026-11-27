@@ -2442,6 +2442,44 @@ bool LGGPUDAGToDAGISel::selectBranch(SDNode *N) {
         SDValue CmpOps[] = {Pred, LHS, RHS, Mod2, Clmp1};
         Mask = SDValue(CurDAG->getMachineNode(CmpOpc, DL, CmpVTs, CmpOps), 0);
       }
+    } else if ((CC == ISD::SETEQ || CC == ISD::SETNE) &&
+               LHS.getValueType() == MVT::i1 &&
+               RHS.getValueType() == MVT::i1 &&
+               (LHS.getOpcode() == ISD::TRUNCATE ||
+                RHS.getOpcode() == ISD::TRUNCATE)) {
+      // `br i1 (trunc iN W to i1)`: the condition is bit 0 of W.  BR_CC is
+      // legal for i1, so DAGCombine keeps that branch as a compare against 0
+      // (or against -1, which is i1 true) instead of folding it back into a
+      // BRCOND -- and the i1 form has no compare row of its own.  That is
+      // D32's remaining half: an ordinary `if (i & 1)` reached selection as
+      // `br_cc seteq t17, Constant:i1<0>` and aborted the compiler.  Only the
+      // truncate shape is admitted; a load or an i1 argument still fails by
+      // name, which test/Phase2/unsupported/br_cc_load.ll pins.
+      SDValue Value = LHS;
+      auto *Constant = dyn_cast<ConstantSDNode>(RHS);
+      if (!Constant) {
+        Value = RHS;
+        Constant = dyn_cast<ConstantSDNode>(LHS);
+      }
+      if (!Constant || Value.getOpcode() != ISD::TRUNCATE)
+        return false;
+      SDValue ValueMask = booleanMask(Value, DL);
+      if (!ValueMask)
+        return false;
+      // mask = NOT(DAG condition): czb branches when the mask is empty, so the
+      // mask must mark the lanes where the branch's own condition is false.
+      // On the one-bit domain, NOT(Value CC Constant) is the value itself
+      // exactly when (CC == SETEQ) == (Constant is zero).
+      const bool MaskIsValue = (CC == ISD::SETEQ) == Constant->isZero();
+      if (MaskIsValue) {
+        Mask = ValueMask;
+      } else {
+        SDValue Ones = CurDAG->getTargetConstant(0xffffffffu, DL, MVT::i32);
+        SDValue XorOps[] = {Pred, ValueMask, Ones};
+        Mask = SDValue(CurDAG->getMachineNode(LGGPU::V_XOR_IMM_B32, DL,
+                                              MVT::i32, XorOps),
+                       0);
+      }
     } else if (CC == ISD::SETEQ || CC == ISD::SETNE) {
       SDValue Value = LHS;
       auto *Constant = dyn_cast<ConstantSDNode>(RHS);
