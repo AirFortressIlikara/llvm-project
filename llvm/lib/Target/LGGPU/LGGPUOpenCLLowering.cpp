@@ -430,6 +430,13 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     // A full-width aligned vector *store* is a wide memory row too, and so is the chain that builds its value.  The pass used to protect only loads, which is why a
     // kernel that computes its output could never reach STORE_V_FLAT_B128 while a pure copy could: the lane rewrite took the store apart, and four word stores
     // are what survived.  The extracts this chain reads out of a wide load are already protected with the load, and constant-index extraction is a supported row.
+    //
+    // The protection is only valid while the stored value *is* the memory row: a
+    // wide load, or an insert/bitcast chain over one.  A value built by vector
+    // arithmetic (`and`/`mul`/`or` of int4, which q4unpack.cl writes) has no
+    // whole-vector row, so the pass has to scalarise the arithmetic and the store
+    // together; protecting the store there erased a value that was still stored
+    // and aborted with "Use still stuck around after Def is destroyed".
     for (Instruction &I : instructions(F)) {
       auto *SI = dyn_cast<StoreInst>(&I);
       if (!SI || !SI->isSimple() || !SI->getValueOperand()->getType()->isVectorTy())
@@ -437,23 +444,34 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       if (!isWideMemoryVector(SI->getValueOperand()->getType()) ||
           SI->getAlign().value() < 16)
         continue;
-      WideMem.insert(SI);
       SmallVector<Instruction *, 8> Work;
-      auto *V = dyn_cast<Instruction>(SI->getValueOperand());
-      if (!V)
-        continue;
-      Work.push_back(V);
+      SmallVector<Instruction *, 8> Chain;
+      DenseSet<Instruction *> Seen;
+      if (auto *V = dyn_cast<Instruction>(SI->getValueOperand()))
+        Work.push_back(V);
+      bool Protectable = true;
       while (!Work.empty()) {
         Instruction *Cur = Work.pop_back_val();
-        if (WideMem.count(Cur))
+        if (!Seen.insert(Cur).second)
           continue;
-        if (!isa<InsertElementInst>(Cur) && !isa<BitCastInst>(Cur))
+        if (isa<InsertElementInst>(Cur) || isa<BitCastInst>(Cur)) {
+          Chain.push_back(Cur);
+          for (Value *Op : Cur->operands())
+            if (auto *OI = dyn_cast<Instruction>(Op))
+              if (OI->getType()->isVectorTy())
+                Work.push_back(OI);
           continue;
-        WideMem.insert(Cur);
-        for (Value *Op : Cur->operands())
-          if (auto *OI = dyn_cast<Instruction>(Op))
-            Work.push_back(OI);
+        }
+        if (auto *LI = dyn_cast<LoadInst>(Cur))
+          if (isWideMemoryVector(LI->getType()))
+            continue; // protected with the load below
+        Protectable = false;
+        break;
       }
+      if (!Protectable)
+        continue;
+      WideMem.insert(SI);
+      WideMem.insert(Chain.begin(), Chain.end());
     }
     for (Instruction &I : instructions(F)) {
       // The offset-carrying buffer rows are wide memory too: one instruction moves
