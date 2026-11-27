@@ -1833,9 +1833,19 @@ bool LGGPUDAGToDAGISel::selectAtomic(SDNode *N) {
         CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
     auto *Result = CurDAG->getMachineNode(
         Wide ? LGGPU::ATOMIC_V_FLAT_CMPSWAP_B64 : LGGPU::ATOMIC_V_FLAT_CMPSWAP_B32,
-        DL, CurDAG->getVTList(ValueType, MVT::Other), Ops);
+        DL, CurDAG->getVTList(Wide ? EVT(MVT::v4i32) : EVT(MVT::i64),
+                              MVT::Other),
+        Ops);
     CurDAG->setNodeMemRefs(Result, {Atomic->getMemOperand()});
-    ReplaceNode(N, Result);
+    // The tied destination carries the whole compare/replacement tuple (the
+    // hardware returns the old cell through the data operand), so only its low
+    // word (b32) or low pair (b64) is the IR value.  Returning the tuple
+    // directly is what needed a 64-bit def tied to a 128-bit operand before.
+    SDValue Old = CurDAG->getTargetExtractSubreg(
+        Wide ? sublo64 : sub0, DL, ValueType, SDValue(Result, 0));
+    CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 0), Old);
+    CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 1), SDValue(Result, 1));
+    CurDAG->RemoveDeadNode(N);
     return true;
   }
   case ISD::ATOMIC_LOAD_ADD:
