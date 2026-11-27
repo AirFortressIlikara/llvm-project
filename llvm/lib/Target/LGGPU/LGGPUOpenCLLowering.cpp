@@ -463,8 +463,9 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           continue;
         }
         if (auto *LI = dyn_cast<LoadInst>(Cur))
-          if (isWideMemoryVector(LI->getType()))
-            continue; // protected with the load below
+          if (isWideMemoryVector(LI->getType()) &&
+              LI->getAlign().value() >= 16 && !ForceScalarLoads.count(LI))
+            continue; // protected with the load below (same 16-byte row)
         Protectable = false;
         break;
       }
