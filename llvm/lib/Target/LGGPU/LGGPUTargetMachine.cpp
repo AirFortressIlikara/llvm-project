@@ -65,14 +65,7 @@ MachineFunctionInfo *LGGPUTargetMachine::createMachineFunctionInfo(
 }
 
 // Per-function scheduling choice, in the shape the other GPU backend uses: the decision is read from the machine function
-// rather than from a global flag, so it can differ per subtarget and per function.  The attribute is honoured only when it
-// names the one strategy this target has; an unknown value falls back to the generic scheduler rather than failing, because
-// a scheduler choice should never be able to break compilation.
-//
-// Nothing opts in today.  The default is nullptr (generic scheduler), so this changes no generated code; it exists so that a
-// per-chip or per-kernel difference has somewhere to be expressed when a measurement calls for one.  No processor name is
-// special-cased here on purpose -- neither of the two processors this backend defines has been measured to need a different
-// scheduler, and inventing that distinction ahead of evidence is what the note in LGGPUSubtarget.h warns against.
+// rather than from a global flag, so it can differ per subtarget and per function.
 //
 // 2026-11-13: this used to return nullptr unless the function carried lggpu-sched-strategy="occ", which meant that turning
 // the pass on gave the *generic* strategy and left LGGPUSchedStrategy -- the only one with the revert stage -- unreached.

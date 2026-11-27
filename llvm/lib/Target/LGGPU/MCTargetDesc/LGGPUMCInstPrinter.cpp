@@ -64,10 +64,8 @@ void LGGPUMCInstPrinter::printInst(const MCInst *MI, uint64_t /*Address*/,
 std::pair<const char *, uint64_t>
 LGGPUMCInstPrinter::getMnemonic(const MCInst &MI) const {
   const unsigned row = lgpu::rowForOpcode(MI.getOpcode());
-  static std::string buf;
   const char *m = row == ~0u ? nullptr : lgpu::mnemonicForRow(row);
-  buf = m ? m : "<bad>";
-  return {buf.c_str(), 0};
+  return {m ? m : "<bad>", 0};
 }
 
 MCInstPrinter *llvm::createLGGPUMCInstPrinter(const Triple & /*T*/,

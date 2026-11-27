@@ -2,6 +2,8 @@
 #include "LGGPUSubtarget.h"
 #include "LGGPUTargetMachine.h"
 #include "llvm/Support/CommandLine.h"
+#include <algorithm>
+#include <mutex>
 
 #define DEBUG_TYPE "lggpu-subtarget"
 
@@ -43,7 +45,7 @@ const InstrItineraryData *LGGPUSubtarget::getInstrItineraryData() const {
   //
   // The extra stage at the end is the end marker: getStageLatency walks [FirstStage, LastStage), and the last class's
   // LastStage is NumClasses, so Stages must have room for it.
-  if (ItinData.isEmpty()) {
+  std::call_once(ItinOnce, [&]() {
     unsigned NumClasses = getSchedModel().NumSchedClasses;
     ItinStages.assign(NumClasses + 1, InstrStage{0, 0, 0, InstrStage::Required});
     ItinTable.assign(NumClasses + 1, InstrItinerary{0, 0, 0, 0, 0});
@@ -59,6 +61,6 @@ const InstrItineraryData *LGGPUSubtarget::getInstrItineraryData() const {
     ItinData = InstrItineraryData(getSchedModel(), ItinStages.data(), nullptr, nullptr);
     // The constructor takes Itineraries from the model, which has none; point it at the table just built.
     ItinData.Itineraries = ItinTable.data();
-  }
+  });
   return &ItinData;
 }

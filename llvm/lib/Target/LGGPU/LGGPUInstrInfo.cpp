@@ -194,6 +194,8 @@ void LGGPUInstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                  const DebugLoc &DL, Register DestReg,
                                  Register SrcReg, bool KillSrc,
                                  bool RenamableDest, bool RenamableSrc) const {
+  if (DestReg == SrcReg)
+    return;
   const MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
   const TargetRegisterClass *RC =
       DestReg.isVirtual() ? MRI.getRegClass(DestReg)
@@ -224,7 +226,12 @@ void LGGPUInstrInfo::copyPhysReg(MachineBasicBlock &MBB,
     Parts = ArrayRef<unsigned>(Words).take_front(2);
 
   if (!Parts.empty()) {
-    for (unsigned Sub : Parts) {
+    const bool Reverse =
+        RegisterInfo.regsOverlap(DestReg, SrcReg) &&
+        RegisterInfo.getSubReg(DestReg, Parts.front()) >
+            RegisterInfo.getSubReg(SrcReg, Parts.front());
+    for (size_t Idx = 0, E = Parts.size(); Idx != E; ++Idx) {
+      unsigned Sub = Parts[Reverse ? (E - 1 - Idx) : Idx];
       Register DestPart = RegisterInfo.getSubReg(DestReg, Sub);
       Register SrcPart = RegisterInfo.getSubReg(SrcReg, Sub);
       assert(DestPart && SrcPart && "tuple COPY requires every child");

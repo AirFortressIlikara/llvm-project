@@ -57,28 +57,33 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
       markSuperRegs(Reserved, Reg);
     }
   }
-  // A window-form MMA defines V64..V95 (or the window at V96/V128/V160) implicitly, and the tensor unit reads and writes those
-  // registers by virtue of the instruction rather than through operands the allocator can see.  If an ordinary value lands there
-  // its live range crosses a definition the selector inserted, and the machine verifier reports a COPY of a killed window
-  // register -- which is what an 8-block int4 kernel hit.  Reserving the whole window whenever the function uses a window MMA
-  // keeps ordinary values out; thirty-two registers is the price, and a kernel that uses the window could not use them anyway.
-  // The check goes through the instruction name because the opcode enums live in the generated instruction info, which this file
-  // does not include.
-  bool UsesWindow = false;
+  // Window-form MMA instructions read and write one of four 32-word physical
+  // accumulator windows (V64..V95, V96..V127, V128..V159, V160..V191)
+  // implicitly rather than through explicit register operands. Reserve every
+  // window used by the function so the allocator keeps ordinary values out of
+  // those live ranges.
+  bool UsesWin[4] = {false, false, false, false};
   const MCInstrInfo &MCII = *MF.getSubtarget().getInstrInfo();
   for (const MachineBasicBlock &MBB : MF) {
     for (const MachineInstr &MI : MBB) {
       StringRef Name = MCII.getName(MI.getOpcode());
-      if (Name.contains("mma_323216") && Name.contains("acc_win")) {
-        UsesWindow = true;
-        break;
-      }
+      if (!Name.contains("MMA323216_"))
+        continue;
+      if (Name.ends_with("_ACC_WIN"))
+        UsesWin[0] = true;
+      else if (Name.ends_with("_ACC_WIN2"))
+        UsesWin[1] = true;
+      else if (Name.ends_with("_ACC_WIN3"))
+        UsesWin[2] = true;
+      else if (Name.ends_with("_ACC_WIN4"))
+        UsesWin[3] = true;
     }
-    if (UsesWindow)
-      break;
   }
-  if (UsesWindow) {
-    for (unsigned Reg = LGGPU::V64; Reg <= LGGPU::V95; ++Reg) {
+  constexpr unsigned WinBases[4] = {LGGPU::V64, LGGPU::V96, LGGPU::V128, LGGPU::V160};
+  for (unsigned W = 0; W < 4; ++W) {
+    if (!UsesWin[W])
+      continue;
+    for (unsigned Reg = WinBases[W]; Reg < WinBases[W] + 32; ++Reg) {
       Reserved.set(Reg);
       markSuperRegs(Reserved, Reg);
     }

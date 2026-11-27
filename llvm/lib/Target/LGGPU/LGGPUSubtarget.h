@@ -9,6 +9,7 @@
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/Target/TargetMachine.h"
+#include <mutex>
 
 #define GET_SUBTARGETINFO_HEADER
 #include "LGGPUGenSubtargetInfo.inc"
@@ -110,6 +111,7 @@ public:
 private:
   // Storage for the itinerary view of the scheduling model, built on first use.  Mutable because the accessor is const
   // and the pipeline asks for it once per function.
+  mutable std::once_flag ItinOnce;
   mutable InstrItineraryData ItinData;
   mutable SmallVector<InstrStage, 32> ItinStages;
   mutable SmallVector<InstrItinerary, 32> ItinTable;

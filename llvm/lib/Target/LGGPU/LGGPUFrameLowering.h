@@ -15,7 +15,8 @@ public:
                             /*StackAlignment=*/Align(8),
                             /*LocalAreaOffset=*/0) {}
 
-  // This backend does not implement a stack ABI, spills or stack arguments.
+  // This backend does not implement a stack frame or stack arguments; register
+  // spilling uses per-lane scratch slots in LGGPUInstrInfo.cpp.
   // This is an implementation boundary, not a general GPU/LLVM restriction.
   bool hasReservedCallFrame(const MachineFunction &MF) const override {
     return true;

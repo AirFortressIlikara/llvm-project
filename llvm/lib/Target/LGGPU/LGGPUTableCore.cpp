@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <mutex>
 
 using namespace llvm;
 
@@ -40,7 +41,7 @@ std::map<std::string, unsigned> g_rowByName;
 std::vector<unsigned> g_rowByOpcode;
 std::map<std::string, unsigned> g_regByName;
 std::vector<std::string> g_regText;
-bool g_init = false;
+std::once_flag g_initOnce;
 
 std::string upperMnemonic(const char *m) {
   std::string s;
@@ -648,35 +649,34 @@ std::string formatOpd(const Opd &op, const GenRule &r) {
 
 // --------------------------------------------------------------------------
 void initMaps(const MCSubtargetInfo &STI) {
-  if (g_init)
-    return;
-  g_init = true;
-  std::unique_ptr<MCInstrInfo> mii(getTheLGGPUTarget().createMCInstrInfo());
-  std::unique_ptr<MCRegisterInfo> mri(
-      getTheLGGPUTarget().createMCRegInfo(STI.getTargetTriple()));
-  for (unsigned r = 0; r < kGenRowCount; ++r)
-    g_rowByName[kGenRows[r].mnemonic] = r;
-  g_rowByOpcode.assign(mii->getNumOpcodes(), ~0u);
-  for (unsigned op = 0; op < mii->getNumOpcodes(); ++op) {
-    // Def names are uppercased mnemonics; map back through the row table.
+  std::call_once(g_initOnce, [&]() {
+    std::unique_ptr<MCInstrInfo> mii(getTheLGGPUTarget().createMCInstrInfo());
+    std::unique_ptr<MCRegisterInfo> mri(
+        getTheLGGPUTarget().createMCRegInfo(STI.getTargetTriple()));
     for (unsigned r = 0; r < kGenRowCount; ++r)
-      if (upperMnemonic(kGenRows[r].mnemonic) == mii->getName(op)) {
-        g_rowByOpcode[op] = r;
-        break;
-      }
-  }
-  const unsigned nregs = mri->getNumRegs();
-  g_regText.resize(nregs);
-  for (unsigned i = 1; i < nregs; ++i) {
-    const char *n = mri->getName(i);
-    if (n == nullptr)
-      continue;
-    std::string t;
-    for (const char *p = n; *p; ++p)
-      t += (char)std::tolower((unsigned char)*p);
-    g_regText[i] = t;
-    g_regByName[n] = i;
-  }
+      g_rowByName[kGenRows[r].mnemonic] = r;
+    g_rowByOpcode.assign(mii->getNumOpcodes(), ~0u);
+    for (unsigned op = 0; op < mii->getNumOpcodes(); ++op) {
+      // Def names are uppercased mnemonics; map back through the row table.
+      for (unsigned r = 0; r < kGenRowCount; ++r)
+        if (upperMnemonic(kGenRows[r].mnemonic) == mii->getName(op)) {
+          g_rowByOpcode[op] = r;
+          break;
+        }
+    }
+    const unsigned nregs = mri->getNumRegs();
+    g_regText.resize(nregs);
+    for (unsigned i = 1; i < nregs; ++i) {
+      const char *n = mri->getName(i);
+      if (n == nullptr)
+        continue;
+      std::string t;
+      for (const char *p = n; *p; ++p)
+        t += (char)std::tolower((unsigned char)*p);
+      g_regText[i] = t;
+      g_regByName[n] = i;
+    }
+  });
 }
 
 unsigned rowForOpcode(unsigned opcode) {

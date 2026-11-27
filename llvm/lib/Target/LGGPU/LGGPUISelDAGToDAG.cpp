@@ -6536,13 +6536,14 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       if (!K || (CC != ISD::SETEQ && CC != ISD::SETNE)) break;
       Mask = booleanMask(LHS, DL);
       if (!Mask) {
-        if (::getenv("LGGPU_SELECT_TRACE"))
+        if (::getenv("LGGPU_SELECT_TRACE")) {
           errs() << "lggpu-select: no mask for LHS opcode " << LHS->getOperationName(CurDAG)
                  << " vt " << LHS.getValueType();
           if (LHS->getNumOperands() > 0)
             errs() << " operand0 vt " << LHS.getOperand(0).getValueType()
                    << " op " << LHS.getOperand(0)->getOperationName(CurDAG);
           errs() << "\n";
+        }
         break;
       }
       if ((CC == ISD::SETEQ) == K->isZero()) {
