@@ -196,6 +196,7 @@ private:
   bool selectIntrinsicWithoutChain(SDNode *N);
   bool selectScalarCarryAdd(SDNode *N);
   bool selectExtendTrunc(SDNode *N);
+  bool selectNarrowBinaryALU(SDNode *N);
   bool selectBinaryALU(SDNode *N);
   bool selectUnaryAndConvert(SDNode *N);
 };
@@ -5388,7 +5389,7 @@ bool LGGPUDAGToDAGISel::selectScalarCarryAdd(SDNode *N) {
   return false;
 }
 
-bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
+bool LGGPUDAGToDAGISel::selectNarrowBinaryALU(SDNode *N) {
   // A 16-bit add/sub/mul/logic result is the low half of the 32-bit
   // result, whatever the unused high half of each operand holds: the same
   // VGPR row computes it. The DAG combiner re-narrows arithmetic after
@@ -5439,6 +5440,12 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
       break;
     }
   }
+  return false;
+}
+
+bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
+  if (selectNarrowBinaryALU(N))
+    return true;
   // Only the 32-bit scalar/float forms are modelled here.  Anything else
   // (f64 and other unsupported widths) has no lowering, so fall through to SelectCode and
   // fail with the ordinary "Cannot select" diagnostic rather than build a
