@@ -570,7 +570,7 @@ std::string Triple::computeDataLayout(StringRef ABIName) const {
            "i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-"
            "v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048";
   case Triple::lggpu:
-    return "e-p1:32:32-p2:32:32-p3:64:64-i64:64-n32";
+    return "e-p:64:64-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n32-S64";
   case Triple::loongarch32:
   case Triple::loongarch64:
     return computeLoongArchDataLayout(*this);
