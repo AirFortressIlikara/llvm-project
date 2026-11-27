@@ -26,6 +26,9 @@ attributes #0 = { "lggpu-opencl-geometry-base"="0x700010818" }
 ; CHECK: groups.chunk.empty = icmp eq i32 %groups.chunk, 0
 ; CHECK: groups.count = select i1 %groups.chunk.empty, i32 1, i32 %groups.chunk
 ; Every other record read is loop invariant, and work_dim stays a byte.
+; The get_global_id word is loop invariant too, so it is hoisted here and the
+; body only adds it to the loop index.
+; CHECK: %gx = call i32 @llvm.lggpu.opencl.geometry(i32 6)
 ; CHECK: %dim = call i32 @llvm.lggpu.opencl.geometry(i32 18)
 ; CHECK: groups.workdim = and i32 %dim, 255
 ; CHECK: br label %groups.head
@@ -33,11 +36,15 @@ attributes #0 = { "lggpu-opencl-geometry-base"="0x700010818" }
 ; CHECK: groups.index = phi i32 [ 0, %groups.entry ], [ %groups.next, %groups.latch ]
 ; CHECK: br label %entry
 ; CHECK: groups.latch:
-; CHECK: groups.next = add i32 %groups.index, 1
+; The step is a PHI even when this kernel has a single body: a kernel whose
+; fast path inlines K bodies and whose slow path keeps one reaches the same
+; latch with step K or 1, and the latch names both.  Do not expect a literal 1
+; here -- the value is folded into the loop only when there is one predecessor.
+; CHECK: groups.step = phi i32 [ 1, %entry ]
+; CHECK: groups.next = add i32 %groups.index, %groups.step
 ; CHECK: icmp ult i32 %groups.next, %groups.count
 ; CHECK: br i1 %0, label %groups.head, label %groups.exit
 ; CHECK: groups.exit:
 ; The work-group offset steps by one per iteration inside the body.
 ; CHECK: entry:
-; CHECK: %gx = call i32 @llvm.lggpu.opencl.geometry(i32 6)
 ; CHECK: groups.offset = add i32 %gx, %groups.index
