@@ -1720,7 +1720,13 @@ public:
     // (journal section 60).  The lazy per-use load below stays the default
     // because a 1024-byte parameter list cannot keep every argument live from
     // entry to exit in 128 VGPRs, so the eager form is bounded to small lists.
-    if (KernelArgumentBase && KernargIntrinsic) {
+    // ABI 6 leaves KernelArgumentBase at zero, so this branch used to be dead
+    // code there even though --abi 6 keeps the intrinsic on: every argument then
+    // went through the lazy per-use load below.  That was not a style problem --
+    // the lazy shape is what produced the 148 four-word tuple spills (33208 B,
+    // 4135 lines) in the MMA family, while the intrinsic shape is the ~20 KB form
+    // that lifts the reads into the work-group preheader (journal section 60).
+    if ((KernelArgumentBase || Dynamic) && KernargIntrinsic) {
       const DataLayout &Layout = F.getParent()->getDataLayout();
       SmallVector<uint64_t, 16> Offsets;
       uint64_t Offset = 0;
@@ -1790,28 +1796,33 @@ public:
       // Static mode keeps the compile-time constants it always had, so the
       // default path is untouched.
       Value *DynamicBase = nullptr;
-      // Created whether or not the kernarg intrinsic is in use.  The intrinsic
-      // path materialises its own base in the selector (dynamicFlatAddress), but
-      // every ordinary argument use goes through argumentAddress below, and with
-      // Dynamic set and this value null that lambda falls back to
-      // KernelArgumentBase -- which ABI 6 leaves at zero, so the kernel read its
-      // arguments from absolute offset 0 and the first 64-bit pointer load
-      // faulted at address 0 (D41, journal/lg200/abi6-phase3-simt-and-torch-20261128.md
-      // section 11).
-      if (Dynamic) {
-        IRBuilder<> EntryBuilder(&*F.getEntryBlock().getFirstInsertionPt());
-        DynamicBase = createLGGPUDynamicKernargBase(EntryBuilder);
-      }
+      // Created lazily.  With -lggpu-opencl-kernarg-intrinsic every argument is
+      // read through llvm.lggpu.opencl.kernarg, whose address the selector
+      // materialises itself, so an eagerly created base would leave a
+      // side-effecting getsgpr(s6:s7) pair that nothing reads.
+      auto dynamicBase = [&]() -> Value * {
+        if (!DynamicBase) {
+          IRBuilder<> EntryBuilder(&*F.getEntryBlock().getFirstInsertionPt());
+          DynamicBase = createLGGPUDynamicKernargBase(EntryBuilder);
+        }
+        return DynamicBase;
+      };
       // Static mode: a constant absolute address, exactly as before. ABI 6: the
-      // same byte offset applied to the preloaded base, so the code object is
-      // independent of which kernarg slot the launcher fills.
+      // argument record's offset inside the page the dispatch preloaded, so the
+      // code object is independent of which kernarg slot the launcher fills.
+      // s6:s7 is the *page* base (0x700010000); the record starts at KernargOffset
+      // (0x800) inside it, which is the offset the geometry record and the
+      // selector's intrinsic path both add.  Leaving it out read arguments from
+      // page+0, where the launcher's hidden grid/work-group block lives, and went
+      // unnoticed only because that launcher copies the blob to both addresses.
       auto argumentAddress = [&](IRBuilder<> &B, uint64_t Byte) -> Value * {
-        if (DynamicBase) {
+        if (Dynamic) {
+          Value *Base = dynamicBase();
           // The base is created at the top of the entry block. A builder that
           // was placed at that same point would insert the address *before* the
           // base it uses, so move it just past the base. A builder sitting at a
           // later use site already dominates the base and stays where it is.
-          if (auto *BaseInst = dyn_cast<Instruction>(DynamicBase)) {
+          if (auto *BaseInst = dyn_cast<Instruction>(Base)) {
             BasicBlock *BB = B.GetInsertBlock();
             BasicBlock::iterator It = B.GetInsertPoint();
             const bool BeforeBase =
@@ -1821,11 +1832,11 @@ public:
             if (BeforeBase)
               B.SetInsertPoint(BaseInst->getNextNode());
           }
-          // One shared base, created at the top of the entry block.  Re-reading
-          // the pair per use was measured too: it bloats the image (31528 B,
-          // 148 sm spills) and lands in the same slow shape, so the base stays
-          // a single value.
-          return B.CreateAdd(DynamicBase, B.getInt64(Byte));
+          // One shared base, created once at the top of the entry block.
+          // Re-reading the pair per use was measured too: it bloats the image
+          // (31528 B, 148 sm spills) and lands in the same slow shape, so the
+          // base stays a single value.
+          return B.CreateAdd(Base, B.getInt64(KernargOffset + Byte));
         }
         return ConstantInt::get(Type::getInt64Ty(F.getContext()),
                                 KernelArgumentBase + Byte);
