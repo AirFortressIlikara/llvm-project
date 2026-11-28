@@ -144,41 +144,41 @@ static Register spillAddress(MachineBasicBlock &MBB,
                            " exceeds the modelled scratch area (SPILL_MAX_SLOT)",
                        false);
   // The shift amount is a register operand on this ISA, not an immediate.
-  Register Shift = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  // These three registers are reserved for exactly this arithmetic, so the chain
+  // is fixed code rather than a set of virtual registers minted in the middle of
+  // allocation (see getReservedRegs; D40, journal section 18).
+  const Register Shift = LGGPU::V202;
   BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_MOV_IMM_B32), Shift)
       .addReg(LGGPU::P0)
       .addImm(SPILL_LANE_SHIFT);
-  Register Lane = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  const Register Lane = LGGPU::V200;
   BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_THREADID_U32), Lane).addReg(LGGPU::P0);
   // v_threadid_u32 is not the lane index alone: an unmasked value made the slot
   // address run past the 128 KiB scratch object and faulted the GPU on the first
   // hardware run (journal section 76). Mask to 0..31 before scaling.
-  Register Mask = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  const Register Mask = LGGPU::V201;
   BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_MOV_IMM_B32), Mask)
       .addReg(LGGPU::P0)
       .addImm(31);
-  Register LaneIdx = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
-  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_AND_B32), LaneIdx)
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_AND_B32), Lane)
       .addReg(LGGPU::P0)
       .addReg(Lane)
       .addReg(Mask)
       .addImm(0)
       .addImm(0);
-  Register Scaled = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
-  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_SLL_B32), Scaled)
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_SLL_B32), Lane)
       .addReg(LGGPU::P0)
-      .addReg(LaneIdx)
+      .addReg(Lane)
       .addReg(Shift)
       .addImm(0)
       .addImm(0);
-  Register Addr = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
-  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_ADD_IMM_U32), Addr)
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_ADD_IMM_U32), Lane)
       .addReg(LGGPU::P0)
-      .addReg(Scaled)
+      .addReg(Lane)
       .addImm(static_cast<int64_t>(SPILL_BASE) +
               (static_cast<int64_t>(FrameIndex) << SPILL_SLAB_SHIFT) +
               static_cast<int64_t>(ByteOffset));
-  return Addr;
+  return Lane;
 }
 
 /// Advance an already materialised spill address by \p ByteOffset in place.

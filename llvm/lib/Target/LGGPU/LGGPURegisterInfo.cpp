@@ -134,6 +134,20 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
       markSuperRegs(Reserved, Reg);
     }
   }
+  // Three registers are the scratch area's address arithmetic and nothing else.
+  // Spill code is inserted *during* register allocation, and its address chain
+  // used to be built from virtual registers created at that moment.  Those are
+  // allocated after the reloads they sit next to, so one of them could be handed
+  // a register that the first half of a four-word tuple had just been reloaded
+  // into -- measured in the ABI 6 gemm32 image, the `& 31` mask landed in the A
+  // quad and the tensor unit multiplied spill address arithmetic (D40, journal
+  // section 18).  A physical register that the allocator can never assign to a
+  // virtual register removes the whole class: the chain cannot destroy a live
+  // value, because nothing live is ever placed here.
+  for (unsigned Reg : {LGGPU::V200, LGGPU::V201, LGGPU::V202}) {
+    Reserved.set(Reg);
+    markSuperRegs(Reserved, Reg);
+  }
   return Reserved;
 }
 
