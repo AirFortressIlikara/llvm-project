@@ -40,7 +40,12 @@ class SIMTBuilder {
   Function &F;
   LLVMContext &C;
   const DataLayout &DL;
-  uint64_t Base;
+  // ABI 5: the absolute workspace address, used as an i64 constant. ABI 6: the
+  // byte offset of the workspace from the preloaded kernarg base; Base then
+  // holds `s6:s7 + Offset` and every frame address adds to that value.
+  uint64_t BaseOffset;
+  bool DynamicBase;
+  Value *Base = nullptr;
   SmallVector<BasicBlock *, 16> Source;
   DenseMap<BasicBlock *, unsigned> IDs;
   DenseMap<Value *, AllocaInst *> Slots;
@@ -178,7 +183,7 @@ class SIMTBuilder {
     Index->addIncoming(B.getInt32(0), Before);
     Bits->addIncoming(B.getInt32(0), Before);
     Value *Address = B.CreateAdd(
-        B.getInt64(Base), B.CreateShl(B.CreateZExt(Index, B.getInt64Ty()), 5));
+        Base, B.CreateShl(B.CreateZExt(Index, B.getInt64Ty()), 5));
     Value *Ptr = B.CreateIntToPtr(Address, PointerType::get(C, 1));
     Value *Combined = B.CreateOr(Bits, B.CreateLoad(B.getInt32Ty(), Ptr));
     Value *Next = B.CreateAdd(Index, B.getInt32(1));
@@ -202,8 +207,9 @@ class SIMTBuilder {
   }
 
 public:
-  SIMTBuilder(Function &F, uint64_t Base)
-      : F(F), C(F.getContext()), DL(F.getDataLayout()), Base(Base) {}
+  SIMTBuilder(Function &F, uint64_t BaseOffset, bool DynamicBase)
+      : F(F), C(F.getContext()), DL(F.getDataLayout()),
+        BaseOffset(BaseOffset), DynamicBase(DynamicBase) {}
   void run() {
     // Separate barriers into their own source blocks. A lane waiting there
     // cannot advance until all real work-items have reached that same phase.
@@ -259,12 +265,20 @@ public:
     }
     BasicBlock *Entry = BasicBlock::Create(C, "simt.entry", &F, Source.front());
     IRBuilder<> B(Entry);
+    // ABI 6: the workspace has no compile-time address. Read the preloaded base
+    // here, in this new entry block, so it dominates every frame address and
+    // the values the rest of the function derives from them.
+    if (DynamicBase)
+      Base = B.CreateAdd(createLGGPUDynamicKernargBase(B),
+                         B.getInt64(BaseOffset));
+    else
+      Base = B.getInt64(BaseOffset);
     PC = B.CreateAlloca(B.getInt32Ty(), nullptr, "simt.pc");
     Frame.push_back(PC);
     B.CreateStore(B.getInt32(IDs[Source.front()]), PC);
     Value *Lane = B.CreateCall(intrinsic(Intrinsic::lggpu_thread_id));
     Value *Address = B.CreateAdd(
-        B.getInt64(Base), B.CreateShl(B.CreateZExt(Lane, B.getInt64Ty()), 5));
+        Base, B.CreateShl(B.CreateZExt(Lane, B.getInt64Ty()), 5));
     FlagPointer = B.CreateIntToPtr(Address, PointerType::get(C, 1));
     FallbackAddress = B.CreateAdd(Address, B.getInt64(Fallback));
 
@@ -461,7 +475,8 @@ public:
     AU.addRequired<UniformityInfoWrapperPass>();
   }
   bool runOnFunction(Function &F) override {
-    if (!F.hasFnAttribute("lggpu-opencl-workspace-base"))
+    if (!F.hasFnAttribute("lggpu-opencl-workspace-base") &&
+        !F.hasFnAttribute("lggpu-opencl-workspace-offset"))
       return false;
     const auto &UI =
         getAnalysis<UniformityInfoWrapperPass>().getUniformityInfo();
@@ -473,13 +488,22 @@ public:
       return false;
     if (!F.getReturnType()->isVoidTy())
       report_fatal_error("LGGPU SIMT requires a void OpenCL kernel", false);
+    // ABI 6 names the workspace as an offset from the preloaded kernarg base;
+    // ABI 5/4 name it as an absolute address. They never mix (the lowering
+    // refuses both at once), so the attribute that is present selects the form.
+    const bool DynamicBase = F.hasFnAttribute("lggpu-opencl-kernarg-dynamic");
+    const StringRef Kind =
+        DynamicBase ? "lggpu-opencl-workspace-offset" : "lggpu-opencl-workspace-base";
     uint64_t Base;
-    if (F.getFnAttribute("lggpu-opencl-workspace-base")
-            .getValueAsString()
-            .getAsInteger(10, Base) ||
-        !Base || (Base & (Stride - 1)) || Base > UINT64_MAX - Lanes * Stride)
+    if (F.getFnAttribute(Kind).getValueAsString().getAsInteger(10, Base) ||
+        (Base & (Stride - 1)) || Base > UINT64_MAX - Lanes * Stride)
       report_fatal_error("invalid LGGPU SIMT workspace address", false);
-    SIMTBuilder(F, Base).run();
+    // The static address must exist; the dynamic one may legitimately be zero
+    // only if the workspace starts inside the argument page, which it never
+    // does (the record's copy occupies it), so require a nonzero offset too.
+    if (!Base)
+      report_fatal_error("invalid LGGPU SIMT workspace address", false);
+    SIMTBuilder(F, Base, DynamicBase).run();
     return true;
   }
 };

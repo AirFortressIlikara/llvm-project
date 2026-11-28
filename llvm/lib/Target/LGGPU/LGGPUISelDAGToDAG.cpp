@@ -196,6 +196,10 @@ private:
   bool selectMMA8816Zero(SDNode *N);
   bool selectIntrinsicWithChain(SDNode *N);
   bool selectIntrinsicWithoutChain(SDNode *N);
+  // ABI 6: s6:s7 + Offset as a 64-bit VGPR pair, for the flat row's address
+  // operand. Shared by the geometry record and the kernarg intrinsic so both
+  // read the one dispatch-provided base the same way.
+  SDValue dynamicFlatAddress(uint64_t Offset, const SDLoc &DL);
   bool selectScalarCarryAdd(SDNode *N);
   bool selectExtendTrunc(SDNode *N);
   bool selectNarrowBinaryALU(SDNode *N);
@@ -4844,6 +4848,44 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
   return false;
 }
 
+// ABI 6: the flat row's address operand is a VGPR pair, so copy the two scalar
+// halves of the preloaded base in and add the offset there. The kernel never
+// writes s6/s7 and both are reserved in this mode, so the copies read the
+// dispatch's own values. Used by the geometry record and, since the argument
+// record needs the same treatment, by the kernarg intrinsic.
+SDValue LGGPUDAGToDAGISel::dynamicFlatAddress(uint64_t Offset, const SDLoc &DL) {
+  SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+  auto MoveReg = [&](unsigned Reg) {
+    SDValue Ops[] = {Pred, CurDAG->getRegister(Reg, MVT::i32),
+                     CurDAG->getTargetConstant(0, DL, MVT::i32),
+                     CurDAG->getTargetConstant(0, DL, MVT::i32)};
+    return SDValue(CurDAG->getMachineNode(LGGPU::V_MOV_B32, DL, MVT::i32, Ops),
+                   0);
+  };
+  auto MoveImm = [&](uint32_t Word) {
+    SDValue Ops[] = {Pred, CurDAG->getTargetConstant(Word, DL, MVT::i32)};
+    return SDValue(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                                          Ops), 0);
+  };
+  SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+  SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+  SDValue LowOps[] = {Pred, MoveReg(LGGPU::S6), MoveImm(uint32_t(Offset)), Mod2,
+                      Clmp1};
+  SDNode *LowAdd = CurDAG->getMachineNode(
+      LGGPU::V_ADD_U32, DL, CurDAG->getVTList(MVT::i32, MVT::i32), LowOps);
+  SDValue Carry(LowAdd, 1);
+  SDValue HighOps[] = {Pred, MoveReg(LGGPU::S7),
+                       MoveImm(uint32_t(Offset >> 32)), Carry, Mod2, Clmp1};
+  SDNode *HighAdd = CurDAG->getMachineNode(LGGPU::V_ADDC_U32, DL, MVT::i32,
+                                          HighOps);
+  SDValue PairOps[] = {
+      CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+      SDValue(LowAdd, 0), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+      SDValue(HighAdd, 0), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+  return SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64,
+                                        PairOps), 0);
+}
+
 bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
   // Target intrinsics retain explicit hardware semantics instead of
   // pretending to be ordinary arithmetic or a software function call.
@@ -4985,15 +5027,36 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
     auto *Offset = dyn_cast<ConstantSDNode>(N->getOperand(1));
     MachineFunction &MF = CurDAG->getMachineFunction();
     const Function &F = MF.getFunction();
-    // ABI 6 never takes this path: the OpenCL lowering replaces every argument
-    // with a load through the dynamic base and refuses
-    // -lggpu-opencl-kernarg-intrinsic, whose fixed-address read would be wrong
-    // on any slot but the one the address came from.
-    if (F.hasFnAttribute("lggpu-opencl-kernarg-dynamic"))
-      report_fatal_error("LGGPU kernarg intrinsic cannot use the dynamic "
-                         "(ABI 6) base; use -lggpu-opencl-kernarg-dynamic "
-                         "without -lggpu-opencl-kernarg-intrinsic",
-                         false);
+    // ABI 6: the record's base is s6:s7 and the launcher's copy of the argument
+    // blob sits at a fixed offset inside that page, so the address is
+    // s6:s7 + (kernarg offset + argument offset). Keeping this intrinsic on the
+    // dynamic ABI matters for more than tidiness: the kernels that use the
+    // tile/MMA family compile differently when their pointer arguments are
+    // ordinary loads, and that shape is not correct on this board yet
+    // (loonggpu-re/authority/lg200/experiments.md D30).
+    if (F.hasFnAttribute("lggpu-opencl-kernarg-dynamic")) {
+      uint64_t KernargOffset = 0;
+      const Attribute OffAttr =
+          F.getFnAttribute("lggpu-opencl-kernarg-offset");
+      if (!Offset || !OffAttr.isValid() ||
+          OffAttr.getValueAsString().getAsInteger(10, KernargOffset))
+        report_fatal_error("ABI 6 kernarg read requires the kernarg offset",
+                           false);
+      const uint64_t TargetOffset = KernargOffset + Offset->getZExtValue();
+      if (TargetOffset != uint32_t(TargetOffset))
+        report_fatal_error("ABI 6 kernarg offset does not fit one word", false);
+      SDLoc DL(N);
+      SDValue Addr = dynamicFlatAddress(TargetOffset, DL);
+      SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
+      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), Addr, Scalar,
+                       CurDAG->getTargetConstant(1, DL, MVT::i32),
+                       CurDAG->getTargetConstant(0, DL, MVT::i32),
+                       CurDAG->getEntryNode()};
+      MachineSDNode *Res = CurDAG->getMachineNode(LGGPU::LOAD_V_FLAT_B64, DL,
+          CurDAG->getVTList(MVT::i64, MVT::Other), Ops);
+      ReplaceNode(N, Res);
+      return true;
+    }
     Attribute Base = F.getFnAttribute("lggpu-opencl-kernarg-base");
     if (!Offset || !Base.isValid() || Base.getValueAsString().empty())
       report_fatal_error("LGGPU kernarg read requires the native OpenCL ABI",

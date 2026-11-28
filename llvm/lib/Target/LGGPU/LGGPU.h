@@ -27,6 +27,13 @@ class PassRegistry;
 class Value;
 class BlockAddress;
 class AtomicRMWInst;
+class IRBuilderBase;
+
+// ABI 6: read the kernarg base (s6:s7) with the given builder and return the
+// composed i64. Inserted by the OpenCL lowering for the argument record and by
+// the SIMT pass for its per-lane frames, so the one implementation of the read
+// (and of the uniformity marking) is shared.
+Value *createLGGPUDynamicKernargBase(IRBuilderBase &B);
 
 // Shared admission for the native OpenCL system-scope atomic path. Keep SIMT
 // memory redirection and the general IR check on the same operation contract.

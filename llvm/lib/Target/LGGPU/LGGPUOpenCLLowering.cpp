@@ -198,9 +198,10 @@ static cl::opt<uint64_t> GeometryOffset(
     cl::desc("ABI 6: byte offset of the geometry record from the argument record"),
     cl::init(0));
 
-// ABI 6 has no absolute per-lane workspace address. The SIMT logical-PC
-// scheduler needs one, so asking for it in dynamic mode is refused by name
-// rather than given a wrong address.
+// ABI 6 has no absolute per-lane workspace address: the workspace is a fixed
+// offset from the same preloaded pair the argument record uses
+// (`0x700011000 - 0x700010000` for the cleanroom launcher), so the SIMT
+// scheduler computes its frames from s6:s7 + offset instead of a constant.
 static cl::opt<uint64_t> WorkspaceOffset(
     "lggpu-opencl-workspace-offset", cl::Hidden,
     cl::desc("ABI 6: byte offset of the per-lane workspace from s6:s7"),
@@ -218,10 +219,14 @@ static cl::opt<uint64_t> WorkspaceOffset(
 /// per-group loop from re-reading s6:s7 at every iteration: the group-loop pass
 /// only hoists loop-invariant *loads*, and it must not move a side-effecting
 /// read.
-static Value *createDynamicKernargBase(Function &F) {
-  Function *Read = Intrinsic::getOrInsertDeclaration(F.getParent(),
+///
+/// The builder is passed in because the SIMT logical-PC pass runs later and
+/// inserts its own entry block; it materialises the base there so the read
+/// dominates every frame address it creates.
+Value *llvm::createLGGPUDynamicKernargBase(IRBuilderBase &B) {
+  Function *F = B.GetInsertBlock()->getParent();
+  Function *Read = Intrinsic::getOrInsertDeclaration(F->getParent(),
                                                      Intrinsic::lggpu_getsgpr);
-  IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
   Value *Lo = B.CreateCall(Read, B.getInt32(6));
   Value *Hi = B.CreateCall(Read, B.getInt32(7));
   markLGGPUUniform(cast<Instruction>(Lo));
@@ -1400,21 +1405,13 @@ public:
     // absolute and dynamic forms describe the same bytes, so asking for both is
     // a contradiction, not a merge.
     const bool Dynamic = KernargDynamic;
-    if (Dynamic && (KernelArgumentBase || GeometryBase))
+    if (Dynamic && (KernelArgumentBase || GeometryBase || WorkspaceBase))
       reportUnsupported(F,
                         "dynamic kernarg base cannot be combined with an "
-                        "absolute -lggpu-opencl-{kernarg,geometry}-base");
-    if (Dynamic && WorkspaceOffset)
-      reportUnsupported(F,
-                        "ABI 6 SIMT workspace has no runtime base: build this "
-                        "kernel without -lggpu-opencl-workspace-offset (the "
-                        "logical-PC scheduler needs an absolute address)");
+                        "absolute -lggpu-opencl-{kernarg,geometry}-base or "
+                        "-lggpu-opencl-workspace-base");
     if (Dynamic && !NativeGeometry)
       reportUnsupported(F, "ABI 6 requires the native OpenCL kernel ABI");
-    if (Dynamic && KernargIntrinsic)
-      reportUnsupported(F,
-                        "ABI 6 reads arguments through the dynamic base; build "
-                        "without -lggpu-opencl-kernarg-intrinsic");
     bool LoadGeometry =
         NativeGeometry && (GeometryBase != 0 || (Dynamic && GeometryOffset != 0));
     bool LegacyGeometry = NativeGeometry && !LoadGeometry;
@@ -1478,6 +1475,16 @@ public:
       AddedGeometry = true;
       if (WorkspaceBase)
         F.addFnAttr("lggpu-opencl-workspace-base", Twine(WorkspaceBase).str());
+      if (Dynamic && WorkspaceOffset) {
+        // The launcher's per-lane workspace follows the same preloaded page
+        // (0x700011000 = 0x700010000 + 0x1000 for the cleanroom launcher), so
+        // in ABI 6 the scheduler addresses it as s6:s7 + offset. The "0" base
+        // attribute is not an address here: isLGGPUNativeAtomicRMW requires
+        // both attributes to admit the native RMW row, and the SIMT pass
+        // switches to the dynamic form when the kernarg attribute is present.
+        F.addFnAttr("lggpu-opencl-workspace-base", Twine(uint64_t(0)).str());
+        F.addFnAttr("lggpu-opencl-workspace-offset", Twine(WorkspaceOffset).str());
+      }
     }
     // Module-level variables need storage this backend only provides for the
     // work-group local pool (addrspace 3, ABI 5). Private and constant module
@@ -1782,7 +1789,11 @@ public:
       // ABI 6: one runtime base value, shared by every argument read below.
       // Static mode keeps the compile-time constants it always had, so the
       // default path is untouched.
-      Value *DynamicBase = Dynamic ? createDynamicKernargBase(F) : nullptr;
+      Value *DynamicBase = nullptr;
+      if (Dynamic && !KernargIntrinsic) {
+        IRBuilder<> EntryBuilder(&*F.getEntryBlock().getFirstInsertionPt());
+        DynamicBase = createLGGPUDynamicKernargBase(EntryBuilder);
+      }
       // Static mode: a constant absolute address, exactly as before. ABI 6: the
       // same byte offset applied to the preloaded base, so the code object is
       // independent of which kernarg slot the launcher fills.
