@@ -217,6 +217,7 @@ private:
   bool selectDot4ALU(SDNode *N);
   bool selectMadALU(SDNode *N);
   bool selectFloatImmediateSrcALU(SDNode *N);
+  bool selectSubFamilyALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6147,6 +6148,66 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// The three i32 subtraction rows that are not the ordinary binary subtract: the
+// unary `0 - x` negate, `literal - register` (the only form whose literal stays on
+// the left), and the nuw two-register reverse row, which takes b first and a
+// second.  Order matters: a zero left operand is the negate, not the reverse
+// immediate, and a right-hand literal belongs to the ordinary subtract path.
+//
+// Extracted from selectBinaryALU, where they sat after the MAD row; bodies
+// unchanged.
+bool LGGPUDAGToDAGISel::selectSubFamilyALU(SDNode *N) {
+  if (N->getOpcode() != ISD::SUB || N->getValueType(0) != MVT::i32)
+    return false;
+  {
+    // `0 - x` is the unary two's-complement negate row.  Check the zero
+    // explicitly; the ordinary subtraction path still handles every other
+    // left operand, including a variable register that happens to be zero.
+    auto *Zero = dyn_cast<ConstantSDNode>(N->getOperand(0));
+    if (Zero && Zero->isZero()) {
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_INEG_I32, DL,
+                                            MVT::i32, Ops));
+      return true;
+    }
+    if (auto *Literal = dyn_cast<ConstantSDNode>(N->getOperand(0))) {
+      // The reverse-immediate row computes IK32 - register.  Keep zero on
+      // the unary negate path above, and leave register - constant to its
+      // existing add-immediate lowering.  This ordering matters because
+      // only the first form has the literal on the left in LLVM IR.
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
+          CurDAG->getTargetConstant(uint32_t(Literal->getZExtValue()),
+                                    DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SUBREV_IMM_U32, DL,
+                                            MVT::i32, Ops));
+      return true;
+    }
+    if (N->getFlags().hasNoUnsignedWrap() &&
+        !isa<ConstantSDNode>(N->getOperand(1))) {
+      // For a two-register `a - b`, the reverse row takes b first and a
+      // second.  Require two registers as well as nuw; a right-hand
+      // literal belongs to the existing immediate path below.
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32),
+          N->getOperand(1), N->getOperand(0),
+          CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SUBREV_U32, DL,
+                                            MVT::i32, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
 // The three f32 rows whose immediate is a bit pattern in IK32 rather than a small
 // integer: copysign (IK32 supplies magnitude, the register supplies sign -- KCD
 // showed the swapped form returns the wrong sign), ldexp (IK32 is the exponent's
@@ -6797,52 +6858,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectMadALU(N))
     return true;
-  if (N->getOpcode() == ISD::SUB && VT == MVT::i32) {
-    // `0 - x` is the unary two's-complement negate row.  Check the zero
-    // explicitly; the ordinary subtraction path still handles every other
-    // left operand, including a variable register that happens to be zero.
-    auto *Zero = dyn_cast<ConstantSDNode>(N->getOperand(0));
-    if (Zero && Zero->isZero()) {
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
-          CurDAG->getTargetConstant(0, DL, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_INEG_I32, DL,
-                                            MVT::i32, Ops));
-      return true;
-    }
-    if (auto *Literal = dyn_cast<ConstantSDNode>(N->getOperand(0))) {
-      // The reverse-immediate row computes IK32 - register.  Keep zero on
-      // the unary negate path above, and leave register - constant to its
-      // existing add-immediate lowering.  This ordering matters because
-      // only the first form has the literal on the left in LLVM IR.
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
-          CurDAG->getTargetConstant(uint32_t(Literal->getZExtValue()),
-                                    DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SUBREV_IMM_U32, DL,
-                                            MVT::i32, Ops));
-      return true;
-    }
-    if (N->getFlags().hasNoUnsignedWrap() &&
-        !isa<ConstantSDNode>(N->getOperand(1))) {
-      // For a two-register `a - b`, the reverse row takes b first and a
-      // second.  Require two registers as well as nuw; a right-hand
-      // literal belongs to the existing immediate path below.
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32),
-          N->getOperand(1), N->getOperand(0),
-          CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SUBREV_U32, DL,
-                                            MVT::i32, Ops));
-      return true;
-    }
-  }
+  if (selectSubFamilyALU(N))
+    return true;
   if (N->getOpcode() == ISD::XOR && VT == MVT::i32) {
     // A complete i32 mask is bitwise NOT.  Keep this ordinary IR shape
     // distinct from XOR with a general second input.
