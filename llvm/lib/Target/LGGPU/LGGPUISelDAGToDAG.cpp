@@ -207,6 +207,8 @@ private:
   bool selectComplementedALU(SDNode *N);
   bool selectReverseSubALU(SDNode *N);
   bool selectShiftImmediateALU(SDNode *N);
+  bool selectCommutativeImmediateALU(SDNode *N);
+  bool selectPackedHalfOr(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -5789,6 +5791,97 @@ bool LGGPUDAGToDAGISel::selectShiftImmediateALU(SDNode *N) {
   return true;
 }
 
+// The three commutative-immediate rows: add, integer min/max, and multiply with
+// a literal on either side.  They share one shape -- find the constant operand,
+// require the other side to be an explicitly first-active-lane value, pick the
+// row from the operation and its flags, and replace the node -- and they used to
+// be ~60 lines of inline bodies in the middle of selectBinaryALU, between the
+// shift row and the scalar-op table.  Extracted so selectBinaryALU reads as a
+// dispatch table: one line per shape, in the same order as before.
+bool LGGPUDAGToDAGISel::selectCommutativeImmediateALU(SDNode *N) {
+  EVT VT = N->getValueType(0);
+  if (VT != MVT::i32)
+    return false;
+  if (N->getOpcode() == ISD::ADD) {
+    // ADD commutes. Keep an explicitly uniform value in SGPRs and encode
+    // the literal as its exact 32-bit pattern; ordinary ADD wraps modulo
+    // 2^32, including negative constants. SCC is an implicit definition.
+    for (unsigned I = 0; I != 2; ++I) {
+      auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(I));
+      SDValue Value = N->getOperand(1 - I);
+      if (!Imm || !isFirstLaneValue(Value))
+        continue;
+      SDLoc DL(N);
+      // LLVM canonicalizes x-C to x+(-C). A negative addend can use
+      // native subtraction of its modulo-2^32 magnitude, including INT_MIN.
+      const uint32_t K = uint32_t(Imm->getZExtValue());
+      const bool Subtract = (K & 0x80000000u) != 0;
+      const uint32_t Encoded = Subtract ? uint32_t(0u - K) : K;
+      // nsw names the signed value domain, even after x-C becomes x+(-C).
+      // SCC remains only an implicit clobber; no overflow value is returned.
+      const bool Signed = N->getFlags().hasNoSignedWrap();
+      unsigned Opcode = Subtract
+          ? (Signed ? LGGPU::S_SUB_IMM_I32 : LGGPU::S_SUB_IMM_U32)
+          : (Signed ? LGGPU::S_ADD_IMM_I32 : LGGPU::S_ADD_IMM_U32);
+      SDValue Ops[] = {Value, CurDAG->getTargetConstant(Encoded, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
+      return true;
+    }
+    return false;
+  }
+  if (N->getOpcode() == ISD::SMIN || N->getOpcode() == ISD::SMAX ||
+      N->getOpcode() == ISD::UMIN || N->getOpcode() == ISD::UMAX) {
+    // Integer min/max commute. Signedness belongs to the LLVM operation,
+    // while the literal is encoded as its exact 32-bit pattern.
+    for (unsigned I = 0; I != 2; ++I) {
+      auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(I));
+      SDValue Value = N->getOperand(1 - I);
+      if (!Imm || !isFirstLaneValue(Value))
+        continue;
+      unsigned Opcode;
+      switch (N->getOpcode()) {
+      case ISD::SMIN: Opcode = LGGPU::S_MIN_IMM_I32; break;
+      case ISD::SMAX: Opcode = LGGPU::S_MAX_IMM_I32; break;
+      case ISD::UMIN: Opcode = LGGPU::S_MIN_IMM_U32; break;
+      case ISD::UMAX: Opcode = LGGPU::S_MAX_IMM_U32; break;
+      default: llvm_unreachable("integer min/max checked above");
+      }
+      SDLoc DL(N);
+      SDValue Ops[] = {Value, CurDAG->getTargetConstant(
+          uint32_t(Imm->getZExtValue()), DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
+      return true;
+    }
+    return false;
+  }
+  if (N->getOpcode() == ISD::MUL || N->getOpcode() == ISD::MULHS ||
+      N->getOpcode() == ISD::MULHU) {
+    // Low multiplication wraps; nuw selects the unsigned row on its
+    // defined domain. High multiplication instead preserves bits 63:32
+    // of the signed/unsigned widened product. Keep negative literals as
+    // exact two's-complement bits; the opcode supplies their signedness.
+    for (unsigned I = 0; I != 2; ++I) {
+      auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(I));
+      SDValue Value = N->getOperand(1 - I);
+      if (!Imm || !isFirstLaneValue(Value))
+        continue;
+      unsigned Opcode = N->getFlags().hasNoUnsignedWrap()
+                            ? LGGPU::S_MUL_IMM_U32 : LGGPU::S_MUL_IMM_I32;
+      if (N->getOpcode() == ISD::MULHS)
+        Opcode = LGGPU::S_MUL_HI_IMM_I32;
+      else if (N->getOpcode() == ISD::MULHU)
+        Opcode = LGGPU::S_MUL_HI_IMM_U32;
+      SDLoc DL(N);
+      SDValue Ops[] = {Value, CurDAG->getTargetConstant(
+          uint32_t(Imm->getZExtValue()), DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
 // `0 - x` and `K - x` on one uniform value: the negate row, or the native
 // reverse-immediate form (register first, literal second, computes
 // literal-register).  Both wrap modulo 2^32 and leave SCC implicit.
@@ -5820,6 +5913,160 @@ bool LGGPUDAGToDAGISel::selectReverseSubALU(SDNode *N) {
   return true;
 }
 
+// i32 OR as a u16 pack: one half comes from `shl x, 16` (or a 16-bit-shifted
+// literal) and the other from an expression that fits 16 bits, which the PACK
+// row builds in one instruction.  Extracted from selectBinaryALU, where it was
+// 144 lines between the narrowing rows and the MUL24 rows; the body is
+// unchanged, including the commutative half swap and the constant-folding
+// rejections (a literal with low bits set is not a high component).
+bool LGGPUDAGToDAGISel::selectPackedHalfOr(SDNode *N) {
+  if (N->getValueType(0) != MVT::i32 || N->getOpcode() != ISD::OR)
+    return false;
+  // OR is commutative; hardware sources are ordered low half, high half.
+  for (unsigned I = 0; I != 2; ++I) {
+    SDValue Hi = N->getOperand(I), Lo = N->getOperand(1 - I);
+    auto *HighConstant = dyn_cast<ConstantSDNode>(Hi);
+    SDValue HighValue;
+    if (HighConstant) {
+      // Constant folding has already formed the high half. A literal
+      // with low bits set is not a separate high component.
+      if (HighConstant->getZExtValue() & 0xffffu)
+        continue;
+    } else {
+      if (Hi.getOpcode() != ISD::SHL || !Hi.getNode()->hasOneUse())
+        continue;
+      auto *Count = dyn_cast<ConstantSDNode>(Hi.getOperand(1));
+      if (!Count || Count->getZExtValue() != 16)
+        continue;
+      HighValue = Hi.getOperand(0);
+    }
+    if (HighConstant) {
+      SDValue A = normalized16Source(Lo);
+      if (A) {
+        // The IR constant is already a quantized high half. Recover a
+        // normalized f32 representative, because PACK_IMM consumes float
+        // bits rather than the integer field itself. Both integers are
+        // exact in f32. Rounding H/65535 to f32 changes its scaled value
+        // by less than 1/256, so nearest conversion returns H for every
+        // H in [0,65535]. APFloat fixes the host-independent rounding mode.
+        unsigned H = uint32_t(HighConstant->getZExtValue()) >> 16;
+        APFloat Literal{float(H)};
+        Literal.divide(APFloat(65535.0f), APFloat::rmNearestTiesToEven);
+        SDLoc DL(N);
+        SDValue Ops[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32), A,
+            CurDAG->getTargetConstant(Literal.bitcastToAPInt(), DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_PACK_IMM_UNORM16_F32,
+                                            DL, MVT::i32, Ops));
+        return true;
+      }
+    } else {
+      SDValue NormA = normalized16Source(Lo);
+      SDValue NormB = normalized16Source(HighValue);
+      if (NormA && NormB) {
+        SDLoc DL(N);
+        SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), NormA, NormB,
+                        CurDAG->getTargetConstant(0, DL, MVT::i32),
+                        CurDAG->getTargetConstant(0, DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_PACK_UNORM16_F32,
+                                            DL, MVT::i32, Ops));
+        return true;
+      }
+      SDValue A = packedRTZSource(Lo, false);
+      SDValue B = packedRTZSource(HighValue, true);
+      if (A && B) {
+        SDLoc DL(N);
+        SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
+                        CurDAG->getTargetConstant(0, DL, MVT::i32),
+                        CurDAG->getTargetConstant(0, DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_PACK_F16RTZ_F32,
+                                            DL, MVT::i32, Ops));
+        return true;
+      }
+    }
+    for (bool Signed : {false, true}) {
+      SDValue LowValue = Lo;
+      if (Signed) {
+        // Clear sign extension before OR: a negative low half must
+        // not force all bits of the high half to one.
+        if (Lo.getOpcode() != ISD::AND || !Lo.getNode()->hasOneUse())
+          continue;
+        auto *Mask = dyn_cast<ConstantSDNode>(Lo.getOperand(1));
+        if (!Mask || Mask->getZExtValue() != 0xffffu)
+          continue;
+        LowValue = Lo.getOperand(0);
+      }
+      if (Signed && HighConstant) {
+        SDValue A = normalized16Source(LowValue, true);
+        int32_t H = int16_t(uint32_t(HighConstant->getZExtValue()) >> 16);
+        // SNORM saturates at -32767. The field -32768 has no normalized
+        // representative, so it must remain an ordinary integer OR.
+        if (A && H != -32768) {
+          // H and 32767 are exact f32 integers. Nearest f32 division
+          // changes the scaled representative by less than 1/256;
+          // the native nearest conversion therefore recovers H.
+          APFloat Literal{float(H)};
+          Literal.divide(APFloat(32767.0f), APFloat::rmNearestTiesToEven);
+          SDLoc DL(N);
+          SDValue Ops[] = {
+              CurDAG->getRegister(LGGPU::P0, MVT::i32), A,
+              CurDAG->getTargetConstant(Literal.bitcastToAPInt(), DL, MVT::i32)};
+          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_PACK_IMM_SNORM16_F32,
+                                              DL, MVT::i32, Ops));
+          return true;
+        }
+      }
+      if (Signed && !HighConstant) {
+        SDValue NormA = normalized16Source(LowValue, true);
+        SDValue NormB = normalized16Source(HighValue, true);
+        if (NormA && NormB) {
+          // The low AND above prevents sign extension from overwriting
+          // the high component. PACK produces the two fields directly.
+          SDLoc DL(N);
+          SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), NormA, NormB,
+                          CurDAG->getTargetConstant(0, DL, MVT::i32),
+                          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_PACK_SNORM16_F32,
+                                              DL, MVT::i32, Ops));
+          return true;
+        }
+      }
+      SDValue A = saturatedInteger(LowValue, Signed, 16);
+      if (!A)
+        continue;
+      SDLoc DL(N);
+      if (HighConstant) {
+        // Recover the component before the shift. Signed PACK must see
+        // its sign-extended i32 value: 0xfffe means -2, not +65534.
+        uint32_t Bits = uint32_t(HighConstant->getZExtValue()) >> 16;
+        if (Signed && (Bits & 0x8000u))
+          Bits |= 0xffff0000u;
+        SDValue Ops[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32), A,
+            CurDAG->getTargetConstant(Bits, DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(
+                           Signed ? LGGPU::V_PACK_IMM_I16_I32
+                                  : LGGPU::V_PACK_IMM_U16_U32,
+                           DL, MVT::i32, Ops));
+        return true;
+      }
+      SDValue B = saturatedInteger(HighValue, Signed, 16);
+      if (!B)
+        continue;
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(
+                         Signed ? LGGPU::V_PACK_I16_I32
+                                : LGGPU::V_PACK_U16_U32,
+                         DL, MVT::i32, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
 bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
   if (selectNarrowBinaryALU(N))
     return true;
@@ -5835,86 +6082,12 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectComplementedALU(N))
     return true;
-  if (VT == MVT::i32 && N->getOpcode() == ISD::ADD) {
-    // ADD commutes. Keep an explicitly uniform value in SGPRs and encode
-    // the literal as its exact 32-bit pattern; ordinary ADD wraps modulo
-    // 2^32, including negative constants. SCC is an implicit definition.
-    for (unsigned I = 0; I != 2; ++I) {
-      auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(I));
-      SDValue Value = N->getOperand(1 - I);
-      if (!Imm || !isFirstLaneValue(Value))
-        continue;
-      SDLoc DL(N);
-      // LLVM canonicalizes x-C to x+(-C). A negative addend can use
-      // native subtraction of its modulo-2^32 magnitude, including INT_MIN.
-      const uint32_t K = uint32_t(Imm->getZExtValue());
-      const bool Subtract = (K & 0x80000000u) != 0;
-      const uint32_t Encoded = Subtract ? uint32_t(0u - K) : K;
-      // nsw names the signed value domain, even after x-C becomes x+(-C).
-      // SCC remains only an implicit clobber; no overflow value is returned.
-      const bool Signed = N->getFlags().hasNoSignedWrap();
-      unsigned Opcode = Subtract
-          ? (Signed ? LGGPU::S_SUB_IMM_I32 : LGGPU::S_SUB_IMM_U32)
-          : (Signed ? LGGPU::S_ADD_IMM_I32 : LGGPU::S_ADD_IMM_U32);
-      SDValue Ops[] = {Value, CurDAG->getTargetConstant(Encoded, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
-      return true;
-    }
-  }
+  if (selectCommutativeImmediateALU(N))
+    return true;
   if (selectImmediateLogicALU(N))
     return true;
   if (selectShiftImmediateALU(N))
     return true;
-  if (VT == MVT::i32 &&
-      (N->getOpcode() == ISD::SMIN || N->getOpcode() == ISD::SMAX ||
-       N->getOpcode() == ISD::UMIN || N->getOpcode() == ISD::UMAX)) {
-    // Integer min/max commute. Signedness belongs to the LLVM operation,
-    // while the literal is encoded as its exact 32-bit pattern.
-    for (unsigned I = 0; I != 2; ++I) {
-      auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(I));
-      SDValue Value = N->getOperand(1 - I);
-      if (!Imm || !isFirstLaneValue(Value))
-        continue;
-      unsigned Opcode;
-      switch (N->getOpcode()) {
-      case ISD::SMIN: Opcode = LGGPU::S_MIN_IMM_I32; break;
-      case ISD::SMAX: Opcode = LGGPU::S_MAX_IMM_I32; break;
-      case ISD::UMIN: Opcode = LGGPU::S_MIN_IMM_U32; break;
-      case ISD::UMAX: Opcode = LGGPU::S_MAX_IMM_U32; break;
-      default: llvm_unreachable("integer min/max checked above");
-      }
-      SDLoc DL(N);
-      SDValue Ops[] = {Value, CurDAG->getTargetConstant(
-          uint32_t(Imm->getZExtValue()), DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
-      return true;
-    }
-  }
-  if (VT == MVT::i32 &&
-      (N->getOpcode() == ISD::MUL || N->getOpcode() == ISD::MULHS ||
-       N->getOpcode() == ISD::MULHU)) {
-    // Low multiplication wraps; nuw selects the unsigned row on its
-    // defined domain. High multiplication instead preserves bits 63:32
-    // of the signed/unsigned widened product. Keep negative literals as
-    // exact two's-complement bits; the opcode supplies their signedness.
-    for (unsigned I = 0; I != 2; ++I) {
-      auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(I));
-      SDValue Value = N->getOperand(1 - I);
-      if (!Imm || !isFirstLaneValue(Value))
-        continue;
-      unsigned Opcode = N->getFlags().hasNoUnsignedWrap()
-                            ? LGGPU::S_MUL_IMM_U32 : LGGPU::S_MUL_IMM_I32;
-      if (N->getOpcode() == ISD::MULHS)
-        Opcode = LGGPU::S_MUL_HI_IMM_I32;
-      else if (N->getOpcode() == ISD::MULHU)
-        Opcode = LGGPU::S_MUL_HI_IMM_U32;
-      SDLoc DL(N);
-      SDValue Ops[] = {Value, CurDAG->getTargetConstant(
-          uint32_t(Imm->getZExtValue()), DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
-      return true;
-    }
-  }
   // Scalar operations require two explicit first-active-lane results.
   // A single uniform input does not make a varying expression uniform.
   // Keep the rule local and visible instead of inferring wave uniformity.
@@ -6086,150 +6259,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
       return true;
     }
   }
-  if (VT == MVT::i32 && N->getOpcode() == ISD::OR) {
-    // OR is commutative; hardware sources are ordered low half, high half.
-    for (unsigned I = 0; I != 2; ++I) {
-      SDValue Hi = N->getOperand(I), Lo = N->getOperand(1 - I);
-      auto *HighConstant = dyn_cast<ConstantSDNode>(Hi);
-      SDValue HighValue;
-      if (HighConstant) {
-        // Constant folding has already formed the high half. A literal
-        // with low bits set is not a separate high component.
-        if (HighConstant->getZExtValue() & 0xffffu)
-          continue;
-      } else {
-        if (Hi.getOpcode() != ISD::SHL || !Hi.getNode()->hasOneUse())
-          continue;
-        auto *Count = dyn_cast<ConstantSDNode>(Hi.getOperand(1));
-        if (!Count || Count->getZExtValue() != 16)
-          continue;
-        HighValue = Hi.getOperand(0);
-      }
-      if (HighConstant) {
-        SDValue A = normalized16Source(Lo);
-        if (A) {
-          // The IR constant is already a quantized high half. Recover a
-          // normalized f32 representative, because PACK_IMM consumes float
-          // bits rather than the integer field itself. Both integers are
-          // exact in f32. Rounding H/65535 to f32 changes its scaled value
-          // by less than 1/256, so nearest conversion returns H for every
-          // H in [0,65535]. APFloat fixes the host-independent rounding mode.
-          unsigned H = uint32_t(HighConstant->getZExtValue()) >> 16;
-          APFloat Literal{float(H)};
-          Literal.divide(APFloat(65535.0f), APFloat::rmNearestTiesToEven);
-          SDLoc DL(N);
-          SDValue Ops[] = {
-              CurDAG->getRegister(LGGPU::P0, MVT::i32), A,
-              CurDAG->getTargetConstant(Literal.bitcastToAPInt(), DL, MVT::i32)};
-          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_PACK_IMM_UNORM16_F32,
-                                              DL, MVT::i32, Ops));
-          return true;
-        }
-      } else {
-        SDValue NormA = normalized16Source(Lo);
-        SDValue NormB = normalized16Source(HighValue);
-        if (NormA && NormB) {
-          SDLoc DL(N);
-          SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), NormA, NormB,
-                          CurDAG->getTargetConstant(0, DL, MVT::i32),
-                          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_PACK_UNORM16_F32,
-                                              DL, MVT::i32, Ops));
-          return true;
-        }
-        SDValue A = packedRTZSource(Lo, false);
-        SDValue B = packedRTZSource(HighValue, true);
-        if (A && B) {
-          SDLoc DL(N);
-          SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
-                          CurDAG->getTargetConstant(0, DL, MVT::i32),
-                          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_PACK_F16RTZ_F32,
-                                              DL, MVT::i32, Ops));
-          return true;
-        }
-      }
-      for (bool Signed : {false, true}) {
-        SDValue LowValue = Lo;
-        if (Signed) {
-          // Clear sign extension before OR: a negative low half must
-          // not force all bits of the high half to one.
-          if (Lo.getOpcode() != ISD::AND || !Lo.getNode()->hasOneUse())
-            continue;
-          auto *Mask = dyn_cast<ConstantSDNode>(Lo.getOperand(1));
-          if (!Mask || Mask->getZExtValue() != 0xffffu)
-            continue;
-          LowValue = Lo.getOperand(0);
-        }
-        if (Signed && HighConstant) {
-          SDValue A = normalized16Source(LowValue, true);
-          int32_t H = int16_t(uint32_t(HighConstant->getZExtValue()) >> 16);
-          // SNORM saturates at -32767. The field -32768 has no normalized
-          // representative, so it must remain an ordinary integer OR.
-          if (A && H != -32768) {
-            // H and 32767 are exact f32 integers. Nearest f32 division
-            // changes the scaled representative by less than 1/256;
-            // the native nearest conversion therefore recovers H.
-            APFloat Literal{float(H)};
-            Literal.divide(APFloat(32767.0f), APFloat::rmNearestTiesToEven);
-            SDLoc DL(N);
-            SDValue Ops[] = {
-                CurDAG->getRegister(LGGPU::P0, MVT::i32), A,
-                CurDAG->getTargetConstant(Literal.bitcastToAPInt(), DL, MVT::i32)};
-            ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_PACK_IMM_SNORM16_F32,
-                                                DL, MVT::i32, Ops));
-            return true;
-          }
-        }
-        if (Signed && !HighConstant) {
-          SDValue NormA = normalized16Source(LowValue, true);
-          SDValue NormB = normalized16Source(HighValue, true);
-          if (NormA && NormB) {
-            // The low AND above prevents sign extension from overwriting
-            // the high component. PACK produces the two fields directly.
-            SDLoc DL(N);
-            SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), NormA, NormB,
-                            CurDAG->getTargetConstant(0, DL, MVT::i32),
-                            CurDAG->getTargetConstant(0, DL, MVT::i32)};
-            ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_PACK_SNORM16_F32,
-                                                DL, MVT::i32, Ops));
-            return true;
-          }
-        }
-        SDValue A = saturatedInteger(LowValue, Signed, 16);
-        if (!A)
-          continue;
-        SDLoc DL(N);
-        if (HighConstant) {
-          // Recover the component before the shift. Signed PACK must see
-          // its sign-extended i32 value: 0xfffe means -2, not +65534.
-          uint32_t Bits = uint32_t(HighConstant->getZExtValue()) >> 16;
-          if (Signed && (Bits & 0x8000u))
-            Bits |= 0xffff0000u;
-          SDValue Ops[] = {
-              CurDAG->getRegister(LGGPU::P0, MVT::i32), A,
-              CurDAG->getTargetConstant(Bits, DL, MVT::i32)};
-          ReplaceNode(N, CurDAG->getMachineNode(
-                             Signed ? LGGPU::V_PACK_IMM_I16_I32
-                                    : LGGPU::V_PACK_IMM_U16_U32,
-                             DL, MVT::i32, Ops));
-          return true;
-        }
-        SDValue B = saturatedInteger(HighValue, Signed, 16);
-        if (!B)
-          continue;
-        SDValue Ops[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
-            CurDAG->getTargetConstant(0, DL, MVT::i32),
-            CurDAG->getTargetConstant(0, DL, MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(
-                           Signed ? LGGPU::V_PACK_I16_I32
-                                  : LGGPU::V_PACK_U16_U32,
-                           DL, MVT::i32, Ops));
-        return true;
-      }
-    }
-  }
+  if (selectPackedHalfOr(N))
+    return true;
   if (N->getOpcode() == ISD::MUL && VT == MVT::i32) {
     for (bool Signed : {false, true}) {
       SDValue A = source24(N->getOperand(0), Signed);
