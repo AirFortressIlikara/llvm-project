@@ -108,6 +108,38 @@ def SCALAR_BITCMPREV1_IMM_B32 : LGGPUScalarBitCompareImmediate;
 def MMA323Input : RegisterClass<"LGGPU", [v4i32], 128, (trunc VGPR128, 16)>;
 def MMA323InputOp : RegisterOperand<MMA323Input>;
 
+// A four-word tuple does not fit one scratch access, and the spiller records only
+// the last instruction it inserts for a reload.  Splitting the reload into two
+// sub-register definitions therefore left the first half out of LiveIntervals:
+// the machine verifier reports "No live segment at use/def", and the allocator,
+// unable to see those registers as live, put the address chain's temporaries on
+// top of them -- the corruption chased through D40 (journal section 18).  One
+// pseudo per direction keeps the whole tuple in one definition, and
+// expandPostRAPseudo turns it into the address advance plus two scratch accesses
+// after allocation, when the registers are physical.
+//
+// $src/$dst is a VGPR128 operand: the spiller hands over either a VGPR128 or an
+// MMA323Input virtual register, the latter being a subset of the former, so the
+// class widens rather than conflicts.  The pseudo never reaches the encoder.
+def SPILL_SAVE_V128 : Instruction {
+  let Namespace = "LGGPU";
+  let OutOperandList = (outs);
+  let InOperandList = (ins VGPR128Op:$src, VGPROp:$addr);
+  let isPseudo = 1;
+  let mayStore = 1;
+  let hasSideEffects = 0;
+  let Size = 8;
+}
+def SPILL_RESTORE_V128 : Instruction {
+  let Namespace = "LGGPU";
+  let OutOperandList = (outs VGPR128Op:$dst);
+  let InOperandList = (ins VGPROp:$addr);
+  let isPseudo = 1;
+  let mayLoad = 1;
+  let hasSideEffects = 0;
+  let Size = 8;
+}
+
 // Until its exact footprint is known, kill every VGPR and read only V64.
 // This intentionally sacrifices register reuse instead of preserving stale
 // SSA values. V64 separates the output from the input windows V0..V63.

@@ -144,59 +144,94 @@ static Register spillAddress(MachineBasicBlock &MBB,
                            " exceeds the modelled scratch area (SPILL_MAX_SLOT)",
                        false);
   // The shift amount is a register operand on this ISA, not an immediate.
-  // These three registers are reserved for exactly this arithmetic, so the chain
-  // is fixed code rather than a set of virtual registers minted in the middle of
-  // allocation (see getReservedRegs; D40, journal section 18).
-  const Register Shift = LGGPU::V202;
+  //
+  // These are ordinary virtual registers again: while spilling, the danger was
+  // never the chain's own addresses but the *spilled value's* liveness, which the
+  // single spill pseudo now states properly (D45).  Reserving physical scratch for
+  // the chain worked, but it also pushed any spilling kernel past the ~200 VGPR
+  // occupancy cliff and renumbered ABI 5, so it is gone.
+  Register Shift = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
   BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_MOV_IMM_B32), Shift)
       .addReg(LGGPU::P0)
       .addImm(SPILL_LANE_SHIFT);
-  const Register Lane = LGGPU::V200;
+  Register Lane = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
   BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_THREADID_U32), Lane).addReg(LGGPU::P0);
   // v_threadid_u32 is not the lane index alone: an unmasked value made the slot
   // address run past the 128 KiB scratch object and faulted the GPU on the first
   // hardware run (journal section 76). Mask to 0..31 before scaling.
-  const Register Mask = LGGPU::V201;
+  Register Mask = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
   BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_MOV_IMM_B32), Mask)
       .addReg(LGGPU::P0)
       .addImm(31);
-  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_AND_B32), Lane)
+  Register LaneIdx = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_AND_B32), LaneIdx)
       .addReg(LGGPU::P0)
       .addReg(Lane)
       .addReg(Mask)
       .addImm(0)
       .addImm(0);
-  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_SLL_B32), Lane)
+  Register Scaled = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_SLL_B32), Scaled)
       .addReg(LGGPU::P0)
-      .addReg(Lane)
+      .addReg(LaneIdx)
       .addReg(Shift)
       .addImm(0)
       .addImm(0);
-  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_ADD_IMM_U32), Lane)
+  Register Addr = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_ADD_IMM_U32), Addr)
       .addReg(LGGPU::P0)
-      .addReg(Lane)
+      .addReg(Scaled)
       .addImm(static_cast<int64_t>(SPILL_BASE) +
               (static_cast<int64_t>(FrameIndex) << SPILL_SLAB_SHIFT) +
               static_cast<int64_t>(ByteOffset));
-  return Lane;
+  return Addr;
 }
 
-/// Advance an already materialised spill address by \p ByteOffset in place.
+/// Expand a four-word spill pseudo after register allocation.
 ///
-/// Deliberately creates no virtual register: temporaries minted while spilling
-/// are allocated after the reloads they sit next to, so a fresh chain emitted
-/// between the two halves of a tuple can be given the registers the first half
-/// was just loaded into.  Reading and writing the same address register cannot
-/// collide with anything.
-static void bumpSpillAddress(MachineBasicBlock &MBB,
-                             MachineBasicBlock::iterator MI, Register Addr,
-                             unsigned ByteOffset, const LGGPUInstrInfo &TII) {
-  if (ByteOffset == 0)
-    return;
-  BuildMI(MBB, MI, spillLoc(MBB, MI), TII.get(LGGPU::V_ADD_IMM_U32), Addr)
-      .addReg(LGGPU::P0)
-      .addReg(Addr)
-      .addImm(static_cast<int64_t>(ByteOffset));
+/// The address is a physical register by then and its operand was killed at the
+/// pseudo, so the in-place advance below cannot collide with anything.  While
+/// spilling the same arithmetic has to stay inside the pseudo instead: registers
+/// minted there are allocated after the reloads they sit next to, which is how
+/// the address temporaries once landed on top of a reloaded tuple (D40, journal
+/// sections 18 and 20).
+bool LGGPUInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
+  const unsigned Opcode = MI.getOpcode();
+  if (Opcode != LGGPU::SPILL_SAVE_V128 &&
+      Opcode != LGGPU::SPILL_RESTORE_V128)
+    return false;
+  const bool Save = Opcode == LGGPU::SPILL_SAVE_V128;
+  MachineBasicBlock &MBB = *MI.getParent();
+  const DebugLoc DL = MI.getDebugLoc();
+  MachineBasicBlock::iterator InsertPt = MI.getIterator();
+  const Register Data = MI.getOperand(0).getReg();
+  const Register Addr = MI.getOperand(1).getReg();
+  // One drain orders both reads against the store that filled the slot; it is a
+  // no-op for the store direction.
+  if (!Save)
+    BuildMI(MBB, InsertPt, DL, get(LGGPU::CHECK)).addImm(15);
+  for (unsigned I = 0; I != 2; ++I) {
+    const Register Half =
+        RegisterInfo.getSubReg(Data, I == 0 ? sublo64 : subhi64);
+    if (Save) {
+      BuildMI(MBB, InsertPt, DL, get(LGGPU::STORE_SM_B64))
+          .addReg(LGGPU::P0)
+          .addReg(Half)
+          .addReg(Addr);
+    } else {
+      BuildMI(MBB, InsertPt, DL, get(LGGPU::LOAD_SM_B64))
+          .addReg(Half, RegState::Define)
+          .addReg(LGGPU::P0)
+          .addReg(Addr);
+    }
+    if (I == 0)
+      BuildMI(MBB, InsertPt, DL, get(LGGPU::V_ADD_IMM_U32), Addr)
+          .addReg(LGGPU::P0)
+          .addReg(Addr)
+          .addImm(8);
+  }
+  MI.eraseFromParent();
+  return true;
 }
 
 void LGGPUInstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
@@ -209,31 +244,19 @@ void LGGPUInstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
   checkSpillScope(*MBB.getParent());
   checkSpillWidth(RegisterInfo, RC);
   // A four-word tuple is defined as two pairs (see copyPhysReg), so its store is
-  // two b64 writes eight bytes apart.  Storing only SrcReg, as this did, saved
-  // the low word and left the other three registers live across the spill: the
-  // MMA input quads came back half old data, which is what made the runtime-base
-  // GEMM accumulate blended rows (D40).  The address immediate carries the
-  // eight-byte offset, so both halves are private to the same lane.
+  // two b32-pair writes eight bytes apart.  Storing only SrcReg, as this once
+  // did, saved the low word and left the other three registers live across the
+  // spill: the MMA input quads came back half old data, which is what made the
+  // runtime-base GEMM accumulate blended rows (D40).  The pair is emitted as one
+  // pseudo that names the whole tuple, because the spiller records only the last
+  // instruction it inserts -- two sub-register definitions of the same virtual
+  // register left the first half out of LiveIntervals (D45, journal section 20).
   if (LGGPU::VGPR128RegClass.hasSubClassEq(RC) ||
       LGGPU::MMA323InputRegClass.hasSubClassEq(RC)) {
-    const unsigned Halves[] = {sublo64, subhi64};
-    // One address chain for both halves, advanced in place.  A second chain
-    // emitted between the two accesses is unsafe: its temporaries are virtual
-    // registers created *during* allocation, so the allocator can hand them the
-    // very registers the first half has just been reloaded into -- measured, it
-    // put the 0x1f mask in the middle of the A quad and the tensor unit then
-    // multiplied the address arithmetic (journal section 18).
     Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
-    for (unsigned I = 0; I != 2; ++I) {
-      // The spiller hands over a virtual register, so the half is named on the
-      // operand instead of being resolved to a physical register here.
-      BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::STORE_SM_B64))
-          .addReg(LGGPU::P0)
-          .addReg(SrcReg, getKillRegState(isKill), Halves[I])
-          .addReg(Addr);
-      if (I == 0)
-        bumpSpillAddress(MBB, MI, Addr, 8, *this);
-    }
+    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::SPILL_SAVE_V128))
+        .addReg(SrcReg, getKillRegState(isKill))
+        .addReg(Addr, RegState::Kill);
     return;
   }
   // The scratch rows take the value first and the address second (the order the
@@ -267,28 +290,16 @@ void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
   // function prologue uses.
   if (LGGPU::VGPR128RegClass.hasSubClassEq(RC) ||
       LGGPU::MMA323InputRegClass.hasSubClassEq(RC)) {
-    const unsigned Halves[] = {sublo64, subhi64};
-    // One address chain, advanced in place: the reload defines the tuple's
-    // registers, so any temporary created after the first load can be allocated
-    // on top of them and the tensor unit then consumes address arithmetic
-    // (measured at the A quad, journal section 18).
+    // One pseudo defining the whole tuple: the expansion after allocation emits
+    // the completion drain and both scratch reads, and because the definition is
+    // a single instruction the spiller records every one of the four registers
+    // (D45, journal section 20).  The drain is emitted once for the pair -- the
+    // second read is after the first in program order -- and it matters: without
+    // it the accumulator came back as zero and the whole kernel computed zeros
+    // (journal section 83).
     Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
-    // One drain for the pair: it orders the loads against the store that filled
-    // the slot, and the second load is after the first in program order, so a
-    // second fence would buy nothing and costs 148 of them in one gemm32 image.
-    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::CHECK)).addImm(15);
-    for (unsigned I = 0; I != 2; ++I) {
-      // Both halves are defined by separate loads, so each is named as a
-      // sub-register def of the tuple; resolving to a physical register here
-      // would assert, because during allocation DestReg is still virtual.
-      MachineInstrBuilder MIB =
-          BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::LOAD_SM_B64));
-      MIB.addReg(DestReg, RegState::Define, Halves[I]);
-      MIB.addReg(LGGPU::P0);
-      MIB.addReg(Addr);
-      if (I == 0)
-        bumpSpillAddress(MBB, MI, Addr, 8, *this);
-    }
+    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::SPILL_RESTORE_V128), DestReg)
+        .addReg(Addr, RegState::Kill);
     return;
   }
   Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
