@@ -273,11 +273,14 @@ void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
     // on top of them and the tensor unit then consumes address arithmetic
     // (measured at the A quad, journal section 18).
     Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
+    // One drain for the pair: it orders the loads against the store that filled
+    // the slot, and the second load is after the first in program order, so a
+    // second fence would buy nothing and costs 148 of them in one gemm32 image.
+    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::CHECK)).addImm(15);
     for (unsigned I = 0; I != 2; ++I) {
       // Both halves are defined by separate loads, so each is named as a
       // sub-register def of the tuple; resolving to a physical register here
       // would assert, because during allocation DestReg is still virtual.
-      BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::CHECK)).addImm(15);
       MachineInstrBuilder MIB =
           BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::LOAD_SM_B64));
       MIB.addReg(DestReg, RegState::Define, Halves[I]);
