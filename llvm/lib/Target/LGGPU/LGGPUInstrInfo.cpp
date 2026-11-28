@@ -33,7 +33,14 @@ LGGPUInstrInfo::LGGPUInstrInfo(const LGGPUSubtarget &STI)
 //
 // Spills go to the raw scratch space, one private slot block per lane:
 //
-//   address = SPILL_BASE + (lane << SPILL_LANE_SHIFT) + 4 * frameindex
+//   address = SPILL_BASE + (lane << SPILL_LANE_SHIFT) + (slot << SPILL_SLAB_SHIFT)
+//                             ^ 16 bytes per lane            ^ 512 bytes per slot
+//
+// Sixteen bytes per lane because a four-word tuple (VGPR128, the shape the MMA
+// input operands use) is the widest thing that can land here; with the old
+// eight-byte stride its upper half aliased the next lane's slot.  A kernel that
+// now needs more slots than the object holds is refused at compile time rather
+// than silently sharing a slab, and SPILL_MAX_SLOT is derived, not guessed.
 //
 // The scratch is the only address space this backend can write without a
 // buffer binding, and it is per work-group, so the lane term is what makes the
@@ -47,8 +54,8 @@ LGGPUInstrInfo::LGGPUInstrInfo(const LGGPUSubtarget &STI)
 // with "needs register spills" (journal section 65).  The wall was never the
 // hardware but this missing hook.
 static constexpr unsigned SPILL_BASE = 0x1000;  // clear of the staged operand areas
-static constexpr unsigned SPILL_LANE_SHIFT = 3; // 8 bytes per lane inside a slab
-static constexpr unsigned SPILL_SLAB_SHIFT = 8; // 256 bytes per slot index (32 lanes)
+static constexpr unsigned SPILL_LANE_SHIFT = 4; // 16 bytes per lane inside a slab
+static constexpr unsigned SPILL_SLAB_SHIFT = 9; // 512 bytes per slot index (32 lanes)
 // The budget is bounded by the shared object the launcher allocates, not by the vendor kernels'
 // footprint.  `lggpu_kcd_launch.c` allocates SCRATCH_BYTES = 0x20000 (128 KiB), and a probe that
 // stores a lane word at SMOFF + lane*4 and reads it back returns the same value at 0x1000, 0x4000,
@@ -87,6 +94,22 @@ static void checkSpillScope(const MachineFunction &MF) {
                        false);
 }
 
+/// Refuse a class this layout cannot describe instead of writing one word of it
+/// and calling the value saved.  A four-word tuple that reaches the store path
+/// is handled as two pairs; anything wider than sixteen bytes has no slot.
+static void checkSpillWidth(const TargetRegisterInfo &TRI,
+                            const TargetRegisterClass *RC) {
+  const unsigned Bytes = TRI.getSpillSize(*RC);
+  if (getenv("LGGPU_SPILL_TRACE"))
+    errs() << "spill width " << Bytes << " class " << TRI.getRegClassName(RC)
+           << "\n";
+  if (Bytes != 4 && Bytes != 8 && Bytes != 16)
+    report_fatal_error("spilling a " + Twine(Bytes) +
+                           "-byte register class is not modelled "
+                           "(only 4, 8 and 16 are)",
+                       false);
+}
+
 /// Debug location for spill code.  The inline spiller also asks for a spill at a
 /// block boundary, where \p MI is the end iterator; dereferencing that trips the
 /// ilist sentinel assertion, so fall back to the last instruction, or to nothing
@@ -101,18 +124,21 @@ static DebugLoc spillLoc(const MachineBasicBlock &MBB,
 }
 
 /// Materialise the spill-slot address for \p FrameIndex into a fresh VGPR.
+/// \p ByteOffset selects a word inside a multi-word slot; it is folded into the
+/// immediate add so one address register serves a four-word tuple as well.
 static Register spillAddress(MachineBasicBlock &MBB,
                              MachineBasicBlock::iterator MI, int FrameIndex,
-                             const LGGPUInstrInfo &TII) {
+                             unsigned ByteOffset, const LGGPUInstrInfo &TII) {
   MachineFunction *MF = MBB.getParent();
   MachineRegisterInfo &MRI = MF->getRegInfo();
   const DebugLoc DL = spillLoc(MBB, MI);
   const TargetInstrInfo &TII2 = *MF->getSubtarget().getInstrInfo();
   (void)TII;
-  // The area models SPILL_MAX_SLOT slabs of 256 bytes from SPILL_BASE, which keeps
-  // the highest address under the 16 KiB shared-memory window the vendor kernels
-  // also fit in. A kernel that needs more slots must widen the layout rather than
-  // run off the end (journal section 76).
+  // The area models SPILL_MAX_SLOT slabs of 512 bytes from SPILL_BASE. Widening
+  // the slab to 512 (from 256) halves the slot count, which is the price of a
+  // four-word tuple fitting inside one lane's sixteen bytes; a kernel that needs
+  // more slabs than this now stops at compile time with this message instead of
+  // sharing a slab.
   if (static_cast<unsigned>(FrameIndex) > SPILL_MAX_SLOT)
     report_fatal_error("register spill slot " + Twine(FrameIndex) +
                            " exceeds the modelled scratch area (SPILL_MAX_SLOT)",
@@ -150,7 +176,8 @@ static Register spillAddress(MachineBasicBlock &MBB,
       .addReg(LGGPU::P0)
       .addReg(Scaled)
       .addImm(static_cast<int64_t>(SPILL_BASE) +
-              (static_cast<int64_t>(FrameIndex) << SPILL_SLAB_SHIFT));
+              (static_cast<int64_t>(FrameIndex) << SPILL_SLAB_SHIFT) +
+              static_cast<int64_t>(ByteOffset));
   return Addr;
 }
 
@@ -162,10 +189,34 @@ void LGGPUInstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
                                          Register VReg,
                                          MachineInstr::MIFlag Flags) const {
   checkSpillScope(*MBB.getParent());
-  Register Addr = spillAddress(MBB, MI, FrameIndex, *this);
+  checkSpillWidth(RegisterInfo, RC);
+  // A four-word tuple is defined as two pairs (see copyPhysReg), so its store is
+  // two b64 writes eight bytes apart.  Storing only SrcReg, as this did, saved
+  // the low word and left the other three registers live across the spill: the
+  // MMA input quads came back half old data, which is what made the runtime-base
+  // GEMM accumulate blended rows (D40).  The address immediate carries the
+  // eight-byte offset, so both halves are private to the same lane.
+  if (LGGPU::VGPR128RegClass.hasSubClassEq(RC) ||
+      LGGPU::MMA323InputRegClass.hasSubClassEq(RC)) {
+    const unsigned Halves[] = {sublo64, subhi64};
+    for (unsigned I = 0; I != 2; ++I) {
+      // The spiller hands over a virtual register, so the half is named on the
+      // operand instead of being resolved to a physical register here.
+      Register Addr = spillAddress(MBB, MI, FrameIndex, I * 8, *this);
+      BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::STORE_SM_B64))
+          .addReg(LGGPU::P0)
+          .addReg(SrcReg, getKillRegState(isKill), Halves[I])
+          .addReg(Addr);
+    }
+    return;
+  }
   // The scratch rows take the value first and the address second (the order the
-  // selector uses for store.sm), and carry the memory chain explicitly.
-  const unsigned Opcode = isPairClass(RC) ? LGGPU::STORE_SM_B64 : LGGPU::STORE_SM_B32;
+  // selector uses for store.sm), and carry the memory chain explicitly.  The
+  // width decides the instruction, not the class identity: a subclass of the pair
+  // class used to fall through to the 32-bit row and lose its high word.
+  const unsigned Opcode =
+      RegisterInfo.getSpillSize(*RC) == 8 ? LGGPU::STORE_SM_B64 : LGGPU::STORE_SM_B32;
+  Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
   BuildMI(MBB, MI, spillLoc(MBB, MI), get(Opcode))
       .addReg(LGGPU::P0)
       .addReg(SrcReg, getKillRegState(isKill))
@@ -179,7 +230,7 @@ void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
                                           Register VReg, unsigned SubReg,
                                           MachineInstr::MIFlag Flags) const {
   checkSpillScope(*MBB.getParent());
-  Register Addr = spillAddress(MBB, MI, FrameIndex, *this);
+  checkSpillWidth(RegisterInfo, RC);
   // Spill code is inserted *during* register allocation, which is after the pass
   // that puts a completion CHECK in front of every flat-load consumer, so nothing
   // else orders this reload against the store that wrote the slot.  Without the
@@ -188,8 +239,27 @@ void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
   // zeros while the same kernel with an early return, which allocates no spills,
   // was correct.  Mask 15 drains every class, the same conservative choice the
   // function prologue uses.
+  if (LGGPU::VGPR128RegClass.hasSubClassEq(RC) ||
+      LGGPU::MMA323InputRegClass.hasSubClassEq(RC)) {
+    const unsigned Halves[] = {sublo64, subhi64};
+    for (unsigned I = 0; I != 2; ++I) {
+      // Both halves are defined by separate loads, so each is named as a
+      // sub-register def of the tuple; resolving to a physical register here
+      // would assert, because during allocation DestReg is still virtual.
+      Register Addr = spillAddress(MBB, MI, FrameIndex, I * 8, *this);
+      MachineInstrBuilder MIB =
+          BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::LOAD_SM_B64));
+      MIB.addReg(DestReg, RegState::Define, Halves[I]);
+      MIB.addReg(LGGPU::P0);
+      MIB.addReg(Addr);
+    }
+    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::CHECK)).addImm(15);
+    return;
+  }
+  Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
   BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::CHECK)).addImm(15);
-  const unsigned Opcode = isPairClass(RC) ? LGGPU::LOAD_SM_B64 : LGGPU::LOAD_SM_B32;
+  const unsigned Opcode =
+      RegisterInfo.getSpillSize(*RC) == 8 ? LGGPU::LOAD_SM_B64 : LGGPU::LOAD_SM_B32;
   BuildMI(MBB, MI, spillLoc(MBB, MI), get(Opcode), DestReg)
       .addReg(LGGPU::P0)
       .addReg(Addr);
