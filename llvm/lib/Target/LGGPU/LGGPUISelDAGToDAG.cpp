@@ -192,6 +192,7 @@ private:
   bool selectSelectCC(SDNode *N);
   void selectBFE(SDNode *N, unsigned Opcode, SDValue Value,
                  SDValue Offset, unsigned Width);
+  bool selectScalarFlatLoad(SDNode *N, ConstantSDNode *ID);
   bool selectMMA8816Zero(SDNode *N);
   bool selectIntrinsicWithChain(SDNode *N);
   bool selectIntrinsicWithoutChain(SDNode *N);
@@ -3900,6 +3901,31 @@ bool LGGPUDAGToDAGISel::selectMMA8816Zero(SDNode *N) {
   return true;
 }
 
+// Wide scalar flat loads: keep both address words live as one SGPR64 pair.
+// The raw probe uses offset ZERO + literal zero; no vector address is encoded
+// as scalar.
+bool LGGPUDAGToDAGISel::selectScalarFlatLoad(SDNode *N, ConstantSDNode *ID) {
+  if (!ID)
+    return false;
+  unsigned Opcode = 0;
+  switch (ID->getZExtValue()) {
+  case Intrinsic::lggpu_load_scalar_flat_w1: Opcode = LGGPU::LOAD_S_FLAT_W1; break;
+  case Intrinsic::lggpu_load_scalar_flat_w2: Opcode = LGGPU::LOAD_S_FLAT_W2; break;
+  case Intrinsic::lggpu_load_scalar_flat_w4: Opcode = LGGPU::LOAD_S_FLAT_W4; break;
+  case Intrinsic::lggpu_load_scalar_flat_w8: Opcode = LGGPU::LOAD_S_FLAT_W8; break;
+  case Intrinsic::lggpu_load_scalar_flat_w16: Opcode = LGGPU::LOAD_S_FLAT_W16; break;
+  default: return false;
+  }
+  SDLoc DL(N);
+  SDValue Address = readFirstLaneI64(N->getOperand(2), DL);
+  SDValue Ops[] = {Address, CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+                   CurDAG->getTargetConstant(0, DL, MVT::i32),
+                   N->getOperand(0)};
+  ReplaceNode(N, CurDAG->getMachineNode(
+      Opcode, DL, CurDAG->getVTList(N->getValueType(0), MVT::Other), Ops));
+  return true;
+}
+
 bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
   // Raw SM accesses carry a chain even though their address is an integer
   // byte offset. Keep store/load ordering; this does not assign SM to LDS.
@@ -4406,32 +4432,8 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
                                          MVT::Other, N->getOperand(0)));
     return true;
   }
-  if (ID && (ID->getZExtValue() == Intrinsic::lggpu_load_scalar_flat_w1 ||
-             ID->getZExtValue() == Intrinsic::lggpu_load_scalar_flat_w2 ||
-             ID->getZExtValue() == Intrinsic::lggpu_load_scalar_flat_w4 ||
-             ID->getZExtValue() == Intrinsic::lggpu_load_scalar_flat_w8 ||
-             ID->getZExtValue() == Intrinsic::lggpu_load_scalar_flat_w16)) {
-    SDLoc DL(N);
-    unsigned Opcode = LGGPU::LOAD_S_FLAT_W1;
-    if (ID->getZExtValue() == Intrinsic::lggpu_load_scalar_flat_w2)
-      Opcode = LGGPU::LOAD_S_FLAT_W2;
-    else if (ID->getZExtValue() == Intrinsic::lggpu_load_scalar_flat_w4)
-      Opcode = LGGPU::LOAD_S_FLAT_W4;
-    else if (ID->getZExtValue() == Intrinsic::lggpu_load_scalar_flat_w8)
-      Opcode = LGGPU::LOAD_S_FLAT_W8;
-    else if (ID->getZExtValue() == Intrinsic::lggpu_load_scalar_flat_w16)
-      Opcode = LGGPU::LOAD_S_FLAT_W16;
-    // Keep both address words live as one SGPR64 pair. The raw probe uses
-    // offset ZERO + literal zero; no vector address is encoded as scalar.
-    SDValue Address = readFirstLaneI64(N->getOperand(2), DL);
-    SDValue Ops[] = {Address, CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
-                    CurDAG->getTargetConstant(0, DL, MVT::i32),
-                    N->getOperand(0)};
-    ReplaceNode(N, CurDAG->getMachineNode(
-        Opcode, DL,
-        CurDAG->getVTList(N->getValueType(0), MVT::Other), Ops));
+  if (selectScalarFlatLoad(N, ID))
     return true;
-  }
   unsigned BufferOpcode = 0;
   // True for the *_off intrinsics: their operand 1 is the immediate byte offset
   // that belongs in the instruction's $uo12 field (journal section 146).
