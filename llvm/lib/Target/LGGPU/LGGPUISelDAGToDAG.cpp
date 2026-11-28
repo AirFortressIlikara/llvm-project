@@ -213,6 +213,7 @@ private:
   bool selectBitSelectALU(SDNode *N);
   bool selectMaskConstructALU(SDNode *N);
   bool selectBFENarrowALU(SDNode *N);
+  bool selectByteReplaceALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6143,6 +6144,115 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// Replace one byte of a word while keeping the other three: `shl <v>, 8 | (keep &
+// 0xffff00ff)`.  PACK8 takes value, byte index, original word, and saturates, so
+// the value has to be clamped first; three spellings reach here (unsigned,
+// signed -- which needs its low byte masked so a negative does not overwrite the
+// later bytes -- and the float clamp that lowers to FMINNUM/FMAXNUM or the strict
+// FMINIMUM/FMAXIMUM form).
+//
+// Extracted from selectBinaryALU, where it sat between the BFE rows and the
+// bit-select row; the body is unchanged.
+bool LGGPUDAGToDAGISel::selectByteReplaceALU(SDNode *N) {
+  if (N->getOpcode() != ISD::OR || N->getValueType(0) != MVT::i32)
+    return false;
+  {
+    // Replace one byte while preserving the other three. PACK8 takes
+    // value, byte index, original word; it saturates the full value.
+    for (unsigned I = 0; I != 2; ++I) {
+      SDValue Byte = N->getOperand(I), Keep = N->getOperand(1 - I);
+      if (Byte.getOpcode() != ISD::SHL ||
+          !Byte.getNode()->hasOneUse() || Keep.getOpcode() != ISD::AND ||
+          !Keep.getNode()->hasOneUse())
+        continue;
+      auto *Shift = dyn_cast<ConstantSDNode>(Byte.getOperand(1));
+      auto *Mask = dyn_cast<ConstantSDNode>(Keep.getOperand(1));
+      if (!Shift || !Mask || Shift->getZExtValue() != 8 ||
+          Mask->getZExtValue() != 0xffff00ffu)
+        continue;
+      // Float PACK8 truncates after clamping to [0,255]. Recognize that
+      // exact conversion before the integer saturation forms below. Both
+      // bounds must waive NaNs: the hardware's NaN result is not part of
+      // this selection contract. Signed zero converts to integer zero.
+      SDValue FloatSource;
+      SDValue Converted = Byte.getOperand(0);
+      if (Converted.getOpcode() == ISD::FP_TO_UINT &&
+          Converted.getNode()->hasOneUse()) {
+        auto FloatBound = [](SDValue V, unsigned Opcode,
+                             double Bound) -> SDValue {
+          // FMINIMUM/FMAXIMUM as well as FMINNUM/FMAXNUM: the float clamp that
+          // precedes a saturating float->u8 conversion reaches the selector as the
+          // strict form (the custom lowering rewrites minnum under nnan+nsz), so
+          // accepting only FMINNUM left V_PACK_U8_F32 unreachable -- the last dead
+          // selection found by the corpus audit (journal section 302).
+          const bool Min = Opcode == ISD::FMINNUM;
+          const bool Max = Opcode == ISD::FMAXNUM;
+          const bool OpcodeOk =
+              Min ? (V.getOpcode() == ISD::FMINNUM ||
+                     V.getOpcode() == ISD::FMINIMUM)
+                  : Max ? (V.getOpcode() == ISD::FMAXNUM ||
+                           V.getOpcode() == ISD::FMAXIMUM)
+                        : V.getOpcode() == Opcode;
+          if (!OpcodeOk || !V.getNode()->hasOneUse() ||
+              !V.getNode()->getFlags().hasNoNaNs())
+            return SDValue();
+          for (unsigned J = 0; J != 2; ++J)
+            if (auto *C = dyn_cast<ConstantFPSDNode>(V.getOperand(J)))
+              if (C->getValueAPF().isExactlyValue(Bound))
+                return V.getOperand(1 - J);
+          return SDValue();
+        };
+        SDValue Clamp = Converted.getOperand(0);
+        if (Clamp.getValueType() == MVT::f32) {
+          if (SDValue Inner = FloatBound(Clamp, ISD::FMINNUM, 255.0))
+            FloatSource = FloatBound(Inner, ISD::FMAXNUM, 0.0);
+          if (!FloatSource)
+            if (SDValue Inner = FloatBound(Clamp, ISD::FMAXNUM, 0.0))
+              FloatSource = FloatBound(Inner, ISD::FMINNUM, 255.0);
+        }
+      }
+      for (unsigned Form = 0; Form != 3; ++Form) {
+        bool Signed = Form == 1;
+        bool Float = Form == 2;
+        SDValue Value = Byte.getOperand(0);
+        if (Signed) {
+          // Negative signed bytes must not overwrite the later bytes.
+          if (Value.getOpcode() != ISD::AND ||
+              !Value.getNode()->hasOneUse())
+            continue;
+          auto *LowMask = dyn_cast<ConstantSDNode>(Value.getOperand(1));
+          if (!LowMask || LowMask->getZExtValue() != 0xffu)
+            continue;
+          Value = Value.getOperand(0);
+        }
+        SDValue Source = Float ? FloatSource
+                               : saturatedInteger(Value, Signed, 8);
+        if (!Source)
+          continue;
+        SDLoc DL(N);
+        // This index is created during selection, so emit its VGPR move
+        // here rather than relying on another DAG selection visit.
+        SDValue IndexOps[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
+                              CurDAG->getTargetConstant(1, DL, MVT::i32)};
+        SDValue Index(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32,
+                                             DL, MVT::i32, IndexOps), 0);
+        SDValue Ops[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32), Source,
+            Index, Keep.getOperand(0),
+            CurDAG->getTargetConstant(0, DL, MVT::i32),
+            CurDAG->getTargetConstant(0, DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(
+                           Float ? LGGPU::V_PACK_U8_F32
+                                 : Signed ? LGGPU::V_PACK_I8_I32
+                                          : LGGPU::V_PACK_U8_U32,
+                           DL, MVT::i32, Ops));
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // The two BFE narrowing shapes: `(x >> offset) & mask` with a contiguous low-bit
 // mask (unsigned extraction) and `ashr(shl(ashr(x, offset), K), K)` (sign
 // extension of a 32-K field, which survives as a shift chain instead of
@@ -6509,100 +6619,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectBFENarrowALU(N))
     return true;
-  if (N->getOpcode() == ISD::OR && VT == MVT::i32) {
-    // Replace one byte while preserving the other three. PACK8 takes
-    // value, byte index, original word; it saturates the full value.
-    for (unsigned I = 0; I != 2; ++I) {
-      SDValue Byte = N->getOperand(I), Keep = N->getOperand(1 - I);
-      if (Byte.getOpcode() != ISD::SHL ||
-          !Byte.getNode()->hasOneUse() || Keep.getOpcode() != ISD::AND ||
-          !Keep.getNode()->hasOneUse())
-        continue;
-      auto *Shift = dyn_cast<ConstantSDNode>(Byte.getOperand(1));
-      auto *Mask = dyn_cast<ConstantSDNode>(Keep.getOperand(1));
-      if (!Shift || !Mask || Shift->getZExtValue() != 8 ||
-          Mask->getZExtValue() != 0xffff00ffu)
-        continue;
-      // Float PACK8 truncates after clamping to [0,255]. Recognize that
-      // exact conversion before the integer saturation forms below. Both
-      // bounds must waive NaNs: the hardware's NaN result is not part of
-      // this selection contract. Signed zero converts to integer zero.
-      SDValue FloatSource;
-      SDValue Converted = Byte.getOperand(0);
-      if (Converted.getOpcode() == ISD::FP_TO_UINT &&
-          Converted.getNode()->hasOneUse()) {
-        auto FloatBound = [](SDValue V, unsigned Opcode,
-                             double Bound) -> SDValue {
-          // FMINIMUM/FMAXIMUM as well as FMINNUM/FMAXNUM: the float clamp that
-          // precedes a saturating float->u8 conversion reaches the selector as the
-          // strict form (the custom lowering rewrites minnum under nnan+nsz), so
-          // accepting only FMINNUM left V_PACK_U8_F32 unreachable -- the last dead
-          // selection found by the corpus audit (journal section 302).
-          const bool Min = Opcode == ISD::FMINNUM;
-          const bool Max = Opcode == ISD::FMAXNUM;
-          const bool OpcodeOk =
-              Min ? (V.getOpcode() == ISD::FMINNUM ||
-                     V.getOpcode() == ISD::FMINIMUM)
-                  : Max ? (V.getOpcode() == ISD::FMAXNUM ||
-                           V.getOpcode() == ISD::FMAXIMUM)
-                        : V.getOpcode() == Opcode;
-          if (!OpcodeOk || !V.getNode()->hasOneUse() ||
-              !V.getNode()->getFlags().hasNoNaNs())
-            return SDValue();
-          for (unsigned J = 0; J != 2; ++J)
-            if (auto *C = dyn_cast<ConstantFPSDNode>(V.getOperand(J)))
-              if (C->getValueAPF().isExactlyValue(Bound))
-                return V.getOperand(1 - J);
-          return SDValue();
-        };
-        SDValue Clamp = Converted.getOperand(0);
-        if (Clamp.getValueType() == MVT::f32) {
-          if (SDValue Inner = FloatBound(Clamp, ISD::FMINNUM, 255.0))
-            FloatSource = FloatBound(Inner, ISD::FMAXNUM, 0.0);
-          if (!FloatSource)
-            if (SDValue Inner = FloatBound(Clamp, ISD::FMAXNUM, 0.0))
-              FloatSource = FloatBound(Inner, ISD::FMINNUM, 255.0);
-        }
-      }
-      for (unsigned Form = 0; Form != 3; ++Form) {
-        bool Signed = Form == 1;
-        bool Float = Form == 2;
-        SDValue Value = Byte.getOperand(0);
-        if (Signed) {
-          // Negative signed bytes must not overwrite the later bytes.
-          if (Value.getOpcode() != ISD::AND ||
-              !Value.getNode()->hasOneUse())
-            continue;
-          auto *LowMask = dyn_cast<ConstantSDNode>(Value.getOperand(1));
-          if (!LowMask || LowMask->getZExtValue() != 0xffu)
-            continue;
-          Value = Value.getOperand(0);
-        }
-        SDValue Source = Float ? FloatSource
-                               : saturatedInteger(Value, Signed, 8);
-        if (!Source)
-          continue;
-        SDLoc DL(N);
-        // This index is created during selection, so emit its VGPR move
-        // here rather than relying on another DAG selection visit.
-        SDValue IndexOps[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
-                              CurDAG->getTargetConstant(1, DL, MVT::i32)};
-        SDValue Index(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32,
-                                             DL, MVT::i32, IndexOps), 0);
-        SDValue Ops[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32), Source,
-            Index, Keep.getOperand(0),
-            CurDAG->getTargetConstant(0, DL, MVT::i32),
-            CurDAG->getTargetConstant(0, DL, MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(
-                           Float ? LGGPU::V_PACK_U8_F32
-                                 : Signed ? LGGPU::V_PACK_I8_I32
-                                          : LGGPU::V_PACK_U8_U32,
-                           DL, MVT::i32, Ops));
-        return true;
-      }
-    }
-  }
+  if (selectByteReplaceALU(N))
+    return true;
   if (selectBitSelectALU(N))
     return true;
   if (N->getOpcode() == ISD::ADD && VT == MVT::i32) {
