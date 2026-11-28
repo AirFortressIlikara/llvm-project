@@ -214,6 +214,8 @@ private:
   bool selectMaskConstructALU(SDNode *N);
   bool selectBFENarrowALU(SDNode *N);
   bool selectByteReplaceALU(SDNode *N);
+  bool selectDot4ALU(SDNode *N);
+  bool selectMadALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6144,6 +6146,95 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// Packed four-byte dot product: `add(mul(sext/zext pairs))` over the four i8 lanes
+// of each word, which is one DP4A row.  KCD proves GA11 is an encoded third
+// source, and unlike MAC, DP4A does not read its destination, so no tied SSA
+// operand is needed.
+//
+// Extracted from selectBinaryALU, where it sat before the MAD row; body
+// unchanged.
+bool LGGPUDAGToDAGISel::selectDot4ALU(SDNode *N) {
+  if (N->getOpcode() != ISD::ADD || N->getValueType(0) != MVT::i32)
+    return false;
+  {
+    SDValue A, B, Acc;
+    bool ASigned = false, BSigned = false;
+    if (packedDot4(SDValue(N, 0), A, B, Acc, ASigned, BSigned)) {
+      SDLoc DL(N);
+      if (!Acc)
+        // This node is created during selection, so use the physical zero
+        // source directly; an unselected DAG constant is not a register.
+        Acc = CurDAG->getRegister(LGGPU::ZERO, MVT::i32);
+      unsigned Row = ASigned
+          ? (BSigned ? LGGPU::V_DP4A_I8_I8_I32 : LGGPU::V_DP4A_I8_U8_I32)
+          : (BSigned ? LGGPU::V_DP4A_U8_I8_I32 : LGGPU::V_DP4A_U8_U8_I32);
+      // KCD proves GA11 is an encoded third source. Unlike MAC, DP4A
+      // does not read its destination and needs no tied SSA operand.
+      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B, Acc,
+                      CurDAG->getTargetConstant(0, DL, MVT::i32),
+                      CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(Row, DL, MVT::i32, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
+// A multiply consumed only by this add is one three-source integer MAD.  The 24-bit
+// form absorbs both explicit narrowings; otherwise the low 32 bits of a signed and
+// an unsigned product are identical, so the unsigned row is used only when *both*
+// IR operations promise no unsigned wrap.
+//
+// Extracted from selectBinaryALU, where it sat after the DP4A row; body
+// unchanged.
+bool LGGPUDAGToDAGISel::selectMadALU(SDNode *N) {
+  if (N->getOpcode() != ISD::ADD || N->getValueType(0) != MVT::i32)
+    return false;
+  {
+    // A multiply consumed only by this add is one three-source integer MAD.
+    // Keep the third source explicit so the normal constant materialiser
+    // handles it; the MAD row itself has three general register sources.
+    // The low 32 bits of signed and unsigned products are identical.  Use
+    // the unsigned row only when *both* IR operations promise no unsigned
+    // wrap; otherwise the ordinary wrapping expression uses the i32 row.
+    SDValue A = N->getOperand(0), B = N->getOperand(1);
+    SDValue Mul = A.getOpcode() == ISD::MUL ? A : B;
+    SDValue Addend = A.getOpcode() == ISD::MUL ? B : A;
+    if (Mul.getOpcode() == ISD::MUL && Mul.getNode()->hasOneUse()) {
+      // Absorb both explicit 24-bit narrowings and the add together.  Keep
+      // wrapping i32 semantics; the hardware adds the full third source.
+      for (bool Signed : {false, true}) {
+        SDValue A24 = source24(Mul.getOperand(0), Signed);
+        SDValue B24 = source24(Mul.getOperand(1), Signed);
+        if (!A24 || !B24)
+          continue;
+        SDLoc DL(N);
+        SDValue Ops[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32), A24, B24, Addend,
+            CurDAG->getTargetConstant(0, DL, MVT::i32),
+            CurDAG->getTargetConstant(0, DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(
+                           Signed ? LGGPU::V_MAD24_I32 : LGGPU::V_MAD24_U32,
+                           DL, MVT::i32, Ops));
+        return true;
+      }
+      unsigned Opcode =
+          N->getFlags().hasNoUnsignedWrap() &&
+                  Mul.getNode()->getFlags().hasNoUnsignedWrap()
+              ? LGGPU::V_MAD_U32 : LGGPU::V_MAD_I32;
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32),
+          Mul.getOperand(0), Mul.getOperand(1), Addend,
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
 // Replace one byte of a word while keeping the other three: `shl <v>, 8 | (keep &
 // 0xffff00ff)`.  PACK8 takes value, byte index, original word, and saturates, so
 // the value has to be clamped first; three spellings reach here (unsigned,
@@ -6623,69 +6714,10 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectBitSelectALU(N))
     return true;
-  if (N->getOpcode() == ISD::ADD && VT == MVT::i32) {
-    SDValue A, B, Acc;
-    bool ASigned = false, BSigned = false;
-    if (packedDot4(SDValue(N, 0), A, B, Acc, ASigned, BSigned)) {
-      SDLoc DL(N);
-      if (!Acc)
-        // This node is created during selection, so use the physical zero
-        // source directly; an unselected DAG constant is not a register.
-        Acc = CurDAG->getRegister(LGGPU::ZERO, MVT::i32);
-      unsigned Row = ASigned
-          ? (BSigned ? LGGPU::V_DP4A_I8_I8_I32 : LGGPU::V_DP4A_I8_U8_I32)
-          : (BSigned ? LGGPU::V_DP4A_U8_I8_I32 : LGGPU::V_DP4A_U8_U8_I32);
-      // KCD proves GA11 is an encoded third source. Unlike MAC, DP4A
-      // does not read its destination and needs no tied SSA operand.
-      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B, Acc,
-                      CurDAG->getTargetConstant(0, DL, MVT::i32),
-                      CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(Row, DL, MVT::i32, Ops));
-      return true;
-    }
-  }
-  if (N->getOpcode() == ISD::ADD && VT == MVT::i32) {
-    // A multiply consumed only by this add is one three-source integer MAD.
-    // Keep the third source explicit so the normal constant materialiser
-    // handles it; the MAD row itself has three general register sources.
-    // The low 32 bits of signed and unsigned products are identical.  Use
-    // the unsigned row only when *both* IR operations promise no unsigned
-    // wrap; otherwise the ordinary wrapping expression uses the i32 row.
-    SDValue A = N->getOperand(0), B = N->getOperand(1);
-    SDValue Mul = A.getOpcode() == ISD::MUL ? A : B;
-    SDValue Addend = A.getOpcode() == ISD::MUL ? B : A;
-    if (Mul.getOpcode() == ISD::MUL && Mul.getNode()->hasOneUse()) {
-      // Absorb both explicit 24-bit narrowings and the add together.  Keep
-      // wrapping i32 semantics; the hardware adds the full third source.
-      for (bool Signed : {false, true}) {
-        SDValue A24 = source24(Mul.getOperand(0), Signed);
-        SDValue B24 = source24(Mul.getOperand(1), Signed);
-        if (!A24 || !B24)
-          continue;
-        SDLoc DL(N);
-        SDValue Ops[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32), A24, B24, Addend,
-            CurDAG->getTargetConstant(0, DL, MVT::i32),
-            CurDAG->getTargetConstant(0, DL, MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(
-                           Signed ? LGGPU::V_MAD24_I32 : LGGPU::V_MAD24_U32,
-                           DL, MVT::i32, Ops));
-        return true;
-      }
-      unsigned Opcode =
-          N->getFlags().hasNoUnsignedWrap() &&
-                  Mul.getNode()->getFlags().hasNoUnsignedWrap()
-              ? LGGPU::V_MAD_U32 : LGGPU::V_MAD_I32;
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32),
-          Mul.getOperand(0), Mul.getOperand(1), Addend,
-          CurDAG->getTargetConstant(0, DL, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
-      return true;
-    }
-  }
+  if (selectDot4ALU(N))
+    return true;
+  if (selectMadALU(N))
+    return true;
   if (N->getOpcode() == ISD::SUB && VT == MVT::i32) {
     // `0 - x` is the unary two's-complement negate row.  Check the zero
     // explicitly; the ordinary subtraction path still handles every other
