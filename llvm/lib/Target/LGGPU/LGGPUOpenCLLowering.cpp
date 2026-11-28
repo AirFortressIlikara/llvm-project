@@ -255,10 +255,9 @@ static bool isWideMemoryVector(Type *T) {
   return N == 3 || N == 4;
 }
 
-[[noreturn]] static void rejectNarrow(const char *What) {
-  report_fatal_error(Twine("native OpenCL narrow vector ") + What +
-                         " is not implemented",
-                     false);
+[[noreturn]] static void rejectNarrow(const Function &F, const char *What) {
+  reportUnsupported(F, Twine("native OpenCL narrow vector ") + What +
+                          " is not implemented");
 }
 
 // Flatten a module-constant initialiser (integers, floats, arrays, structs,
@@ -591,7 +590,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       if (It != Lanes.end())
         return It->second;
       if (ArgBase == 0)
-        rejectNarrow("argument");
+        rejectNarrow(F, "argument");
       unsigned Index = Arg->getArgNo();
       Type *Vec = Arg->getType();
       Type *Lane = laneType(Vec);
@@ -670,7 +669,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         VI->print(OS);
         errs() << "LGGPU narrow vector operand: " << OS.str() << "\n";
       }
-      rejectNarrow("operand");
+      rejectNarrow(F, "operand");
       return It->second;
     };
 
@@ -688,7 +687,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           // the wide-access refusal.
           for (User *U : LI->users())
             if (!isa<StoreInst>(U))
-              rejectNarrow("unaligned vector load");
+              rejectNarrow(F, "unaligned vector load");
           NeedScalar = true;
         }
         if (!NeedScalar)
@@ -774,7 +773,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         if (!scalarize(EE->getVectorOperandType()))
           continue;
         if (EE->getType()->isHalfTy())
-          rejectNarrow("half extract");
+          rejectNarrow(F, "half extract");
         LaneVec &Base = lanesOf(EE->getVectorOperand());
         IRBuilder<> B(EE);
         Value *Index = EE->getIndexOperand();
@@ -802,7 +801,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         if (!SrcTy->isVectorTy() ||
             cast<VectorType>(SrcTy)->getElementCount() !=
                 cast<VectorType>(DstTy)->getElementCount())
-          rejectNarrow("vector cast");
+          rejectNarrow(F, "vector cast");
         LaneVec &A = lanesOf(CI->getOperand(0));
         LaneVec Result;
         IRBuilder<> B(CI);
@@ -820,18 +819,14 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           if (L->getType()->isIntegerTy(64) && DstLane->isFloatingPointTy() &&
               !(DstLane->isFloatTy() &&
                 (Op == Instruction::SIToFP || Op == Instruction::UIToFP)))
-            report_fatal_error(
-                "native OpenCL 64-bit integer <-> float conversion is not implemented",
-                false);
+            reportUnsupported(F, "native OpenCL 64-bit integer <-> float conversion is not implemented");
           if (DstLane->isIntegerTy(64) && L->getType()->isFloatTy()) {
             V = lggpuF32ToI64(B, L, Op == Instruction::FPToSI);
             Result.push_back(V);
             continue;
           }
           if (DstLane->isIntegerTy(64) && L->getType()->isFloatingPointTy())
-            report_fatal_error(
-                "native OpenCL 64-bit integer <-> float conversion is not implemented",
-                false);
+            reportUnsupported(F, "native OpenCL 64-bit integer <-> float conversion is not implemented");
           switch (Op) {
           case Instruction::SIToFP:
             V = B.CreateSIToFP(narrowTo32(L, true), DstLane);
@@ -870,7 +865,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
             break;
           }
           if (!V)
-            rejectNarrow("vector cast");
+            rejectNarrow(F, "vector cast");
           Result.push_back(V);
         }
         Lanes[CI] = Result;
@@ -886,7 +881,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
             Layout.getTypeSizeInBits(Src) != Layout.getTypeSizeInBits(BC->getType()) ||
             Layout.getTypeSizeInBits(laneType(Src)) !=
                 Layout.getTypeSizeInBits(laneType(BC->getType())))
-          rejectNarrow("bitcast");
+          rejectNarrow(F, "bitcast");
         LaneVec &Source = lanesOf(BC->getOperand(0));
         Type *DstLane = laneType(BC->getType());
         LaneVec Result;
@@ -969,7 +964,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           case Instruction::Xor:
             break;
           default:
-            rejectNarrow(BO->getOpcodeName());
+            rejectNarrow(F, BO->getOpcodeName());
           }
         }
         LaneVec &A = lanesOf(BO->getOperand(0));
@@ -1000,7 +995,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           default: break;
           }
           if (!V)
-            rejectNarrow(BO->getOpcodeName());
+            rejectNarrow(F, BO->getOpcodeName());
           Result.push_back(V);
         }
         Lanes[BO] = Result;
@@ -1013,7 +1008,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         if (!VT->isVectorTy() || !scalarize(Cmp->getType()))
           continue;
         if (isNarrowVector(VT))
-          rejectNarrow("icmp");
+          rejectNarrow(F, "icmp");
         LaneVec &A = lanesOf(Cmp->getOperand(0));
         LaneVec &C = lanesOf(Cmp->getOperand(1));
         LaneVec Result;
@@ -1030,7 +1025,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         if (!VT->isVectorTy() || !scalarize(Cmp->getType()))
           continue;
         if (isNarrowVector(VT))
-          rejectNarrow("fcmp");
+          rejectNarrow(F, "fcmp");
         LaneVec &A = lanesOf(Cmp->getOperand(0));
         LaneVec &C = lanesOf(Cmp->getOperand(1));
         LaneVec Result;
@@ -1046,7 +1041,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         if (!Sel->getType()->isVectorTy() || !scalarize(Sel->getType()))
           continue;
         if (isNarrowVector(Sel->getType()))
-          rejectNarrow("select");
+          rejectNarrow(F, "select");
         LaneVec &T = lanesOf(Sel->getOperand(1));
         LaneVec &F = lanesOf(Sel->getOperand(2));
         LaneVec Result;
@@ -1078,7 +1073,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
             continue;
         }
         if (isNarrowVector(C->getType()))
-          rejectNarrow("vector call");
+          rejectNarrow(F, "vector call");
         Function *Callee = C->getCalledFunction();
         Intrinsic::ID ID = Callee ? Callee->getIntrinsicID() : Intrinsic::not_intrinsic;
         // A fused multiply-add has one scalar row per lane and the same shape
@@ -1104,7 +1099,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         }
         if (C->arg_size() != 2 || (ID != Intrinsic::smin && ID != Intrinsic::smax &&
                                    ID != Intrinsic::umin && ID != Intrinsic::umax)) {
-          rejectNarrow("vector call");
+          rejectNarrow(F, "vector call");
         }
         LaneVec &A = lanesOf(C->getArgOperand(0));
         LaneVec &Bv = lanesOf(C->getArgOperand(1));
@@ -1131,7 +1126,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
             !scalarize(U->getType()))
           continue;
         if (isNarrowVector(U->getType()))
-          rejectNarrow("fneg");
+          rejectNarrow(F, "fneg");
         LaneVec &A = lanesOf(U->getOperand(0));
         LaneVec Result;
         IRBuilder<> B(U);
@@ -1145,7 +1140,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       // Any other producer or user of a scalarised vector value is not
       // modelled (e.g. vector arithmetic mixed with lane manipulation).
       if (scalarize(I.getType()))
-        rejectNarrow(I.getOpcodeName());
+        rejectNarrow(F, I.getOpcodeName());
       for (const Use &U : I.operands())
         if (scalarize(U->getType()) && !isWideMemValue(U)) {
           // Name both ends.  "narrow vector operation is not implemented" alone does not say which
@@ -1157,7 +1152,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           U->print(OperandOS);
           errs() << "LGGPU narrow vector operand of: " << OS.str() << "\n    operand: " << OperandOS.str()
                  << "\n";
-          rejectNarrow("operation");
+          rejectNarrow(F, "operation");
         }
     }
     // Users were collected after their producers, so erase in reverse order to
@@ -1210,7 +1205,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           LateErase.push_back(&I);
           continue;
         }
-        rejectNarrow(I.getOpcodeName());
+        rejectNarrow(F, I.getOpcodeName());
       }
       for (const Use &U : I.operands())
         if (scalarize(U->getType()) && !isWideMemValue(U)) {
@@ -1221,7 +1216,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           U->print(OperandOS);
           errs() << "LGGPU narrow vector operand of (late): " << OS.str() << "\n    operand: "
                  << OperandOS.str() << "\n";
-          rejectNarrow("operation");
+          rejectNarrow(F, "operation");
         }
     }
     // Erase in use-def order: an instruction can go once every user is gone.
@@ -1331,11 +1326,11 @@ public:
     if (!OneGroup && !NativeGeometry)
       return false;
     if (OneGroup && NativeGeometry)
-      report_fatal_error("select exactly one LGGPU OpenCL ABI", false);
+      reportUnsupported(F, "select exactly one LGGPU OpenCL ABI");
     bool LoadGeometry = NativeGeometry && GeometryBase != 0;
     bool LegacyGeometry = NativeGeometry && !LoadGeometry;
     if (LoadGeometry && !KernelArgumentBase)
-      report_fatal_error("v5 geometry requires the native argument-buffer base", false);
+      reportUnsupported(F, "v5 geometry requires the native argument-buffer base");
 
     // Buffer arguments are 4096-byte aligned by construction, and the IR does not know it.
     //
@@ -1368,7 +1363,7 @@ public:
       F.addFnAttr("lggpu-opencl-geometry-base", Twine(GeometryBase).str());
     if (KernelArgumentBase) {
       if (!NativeGeometry || F.getCallingConv() != CallingConv::SPIR_KERNEL)
-        report_fatal_error("buffer arguments require a native OpenCL kernel", false);
+        reportUnsupported(F, "buffer arguments require a native OpenCL kernel");
       F.addFnAttr("lggpu-opencl-kernarg-base", Twine(KernelArgumentBase).str());
       AddedGeometry = true;
       if (WorkspaceBase)
@@ -1389,34 +1384,31 @@ public:
       if (GV.use_empty())
         continue;
       if (AS == 0)
-        report_fatal_error(Twine("native OpenCL private module global is not implemented: ") +
-                               GV.getName(), false);
+        reportUnsupported(F, Twine("native OpenCL private module global is not implemented: ") +
+                               GV.getName());
       if (AS == 2) {
         if (!GV.hasInitializer() ||
             !flattenConstantBytes(GV.getInitializer(), TmpBytes,
                                   F.getParent()->getDataLayout()))
-          report_fatal_error(Twine("native OpenCL module constant has an unsupported initialiser: ") +
-                                 GV.getName(), false);
+          reportUnsupported(F, Twine("native OpenCL module constant has an unsupported initialiser: ") +
+                                 GV.getName());
         ModuleConstants.push_back(&GV);
         continue;
       }
       if (AS != 3)
-        report_fatal_error(Twine("native OpenCL module-level global is not implemented: ") +
-                               GV.getName(), false);
+        reportUnsupported(F, Twine("native OpenCL module-level global is not implemented: ") +
+                               GV.getName());
       StaticLocal = true;
     }
     if (StaticLocal) {
       if (!NativeGeometry || GeometryBase == 0 || LocalBase == 0)
-        report_fatal_error("native OpenCL static local memory requires ABI 5 and the local pool base",
-                           false);
+        reportUnsupported(F, "native OpenCL static local memory requires ABI 5 and the local pool base");
       F.addFnAttr("lggpu-opencl-local-base", Twine(LocalBase).str());
     }
 
     if (!ModuleConstants.empty()) {
       if (!NativeGeometry || GeometryBase == 0 || LocalBase == 0)
-        report_fatal_error(
-            "native OpenCL module constants require ABI 5 and the local pool base",
-            false);
+        reportUnsupported(F, "native OpenCL module constants require ABI 5 and the local pool base");
       F.addFnAttr("lggpu-opencl-local-base", Twine(LocalBase).str());
       const DataLayout &DL = F.getParent()->getDataLayout();
       // Same layout rule as the selector and the image builder: module order
@@ -1446,25 +1438,20 @@ public:
         if (N == 0)
           continue;
         if (N > 4096)
-          report_fatal_error(
-              "native OpenCL module constants larger than 4096 bytes are not implemented",
-              false);
+          reportUnsupported(F, "native OpenCL module constants larger than 4096 bytes are not implemented");
         auto *SlotTy = PointerType::get(F.getContext(), 3);
         Value *BaseAddr = B.CreateIntToPtr(
             B.getInt64(LocalBase + Offsets[GV]), SlotTy);
         SmallVector<uint8_t, 64> Bytes;
         if (!flattenConstantBytes(GV->getInitializer(), Bytes, DL))
-          report_fatal_error("native OpenCL module constant has an unsupported initialiser",
-                             false);
+          reportUnsupported(F, "native OpenCL module constant has an unsupported initialiser");
         N = Bytes.size();
         // 64-bit stores instead of bytes: the initialisation is unrolled, so a
         // byte loop costs one instruction per byte of the constant. The CTS
         // alignment case needs constants well past the old 256-byte cap
         // (2026-10-31).
         if (N > 4096)
-          report_fatal_error(
-              "native OpenCL module constants larger than 4096 bytes are not implemented",
-              false);
+          reportUnsupported(F, "native OpenCL module constants larger than 4096 bytes are not implemented");
         // Every work item writes the whole padded slot, so a single-item
         // dispatch initialises the complete constant and the concurrent
         // identical writes are benign. Stores stay align-1: the slot is only
@@ -1676,8 +1663,7 @@ public:
           else if (Ty->isDoubleTy())
             Value = B.CreateBitCast(Word, Ty);
           if (!Value)
-            report_fatal_error("LGGPU kernarg intrinsic: unsupported argument",
-                               false);
+            reportUnsupported(F, "LGGPU kernarg intrinsic: unsupported argument");
           Arg->replaceAllUsesWith(Value);
         }
       }
@@ -2165,8 +2151,7 @@ public:
       SpecializedCallees.insert(Call->getCalledFunction());
       InlineFunctionInfo IFI;
       if (!InlineFunction(*Call, IFI).isSuccess())
-        report_fatal_error("LGGPU OpenCL async copy specialization could not be "
-                           "inlined", false);
+        reportUnsupported(F, "LGGPU OpenCL async copy specialization could not be inlined");
       InlinedCopy = true;
     }
     // The specialized definition is dead once every call site is inlined; this
@@ -2337,11 +2322,11 @@ public:
               Callee->getName() == "llvm.lggpu.buffer.descriptor" ||
               Callee->getName() == "llvm.lggpu.buffer.descriptor64";
       if (narrowVector(I.getType()) && !IsLGGPUBufferRow)
-        report_fatal_error("native OpenCL narrow vector values are not implemented", false);
+        reportUnsupported(F, "native OpenCL narrow vector values are not implemented");
       for (const Use &Operand : I.operands())
         if (narrowVector(Operand->getType()) && !IsLGGPUBufferRow &&
             !NativeWideRows.count(Operand->stripPointerCasts()))
-          report_fatal_error("native OpenCL narrow vector values are not implemented", false);
+          reportUnsupported(F, "native OpenCL narrow vector values are not implemented");
       auto *Call = dyn_cast<CallInst>(&I);
       if (!Call || !Call->getCalledFunction())
         continue;
@@ -2371,8 +2356,7 @@ public:
       else if (!Call->getCalledFunction()->isIntrinsic())
         // This backend has no general call ABI. Refuse before SelectionDAG
         // tries to construct an unsupported libcall and reaches an assertion.
-        report_fatal_error(Twine("LGGPU OpenCL call is not implemented: ") + Name,
-                           /*GenCrashDiag=*/false);
+        reportUnsupported(F, Twine("LGGPU OpenCL call is not implemented: ") + Name);
     }
     for (CallInst *Call : Calls) {
       StringRef Name = Call->getCalledFunction()->getName();
@@ -2632,26 +2616,26 @@ public:
       unsigned Bytes = lggpuAsyncCopyElementBytes(Name);
       unsigned Expected = Strided ? 5 : 4;
       if (!Bytes)
-        report_fatal_error(Twine("LGGPU OpenCL async copy element type is not "
-                                 "supported: ") + Name, false);
+        reportUnsupported(F, Twine("LGGPU OpenCL async copy element type is not "
+                                   "supported: ") + Name);
       if (!LoadGeometry)
         reportUnsupported(F, "LGGPU OpenCL async copy needs loaded geometry");
       // The event operand is dropped when the caller does not keep the handle
       // (async_work_group_copy(.., 0)), so both arities are valid.
       bool HasEvent = Call->arg_size() == Expected;
       if (Call->arg_size() != Expected && Call->arg_size() != Expected - 1)
-        report_fatal_error(Twine("LGGPU OpenCL async copy arity is not "
-                                 "supported: ") + Name + " argc=" +
-                                 Twine(Call->arg_size()) + " want=" +
-                                 Twine(Expected), false);
+        reportUnsupported(F, Twine("LGGPU OpenCL async copy arity is not "
+                                   "supported: ") + Name + " argc=" +
+                                   Twine(Call->arg_size()) + " want=" +
+                                   Twine(Expected));
       Value *Dst = Call->getArgOperand(0);
       Value *Src = Call->getArgOperand(1);
       Value *N = Call->getArgOperand(2);
       Value *Event = HasEvent ? Call->getArgOperand(Expected - 1) : nullptr;
       if (!Dst->getType()->isPointerTy() || !Src->getType()->isPointerTy() ||
           !N->getType()->isIntegerTy())
-        report_fatal_error(Twine("LGGPU OpenCL async copy operands are not "
-                                 "supported: ") + Name, false);
+        reportUnsupported(F, Twine("LGGPU OpenCL async copy operands are not "
+                                   "supported: ") + Name);
 
       BasicBlock *Head = Call->getParent();
       BasicBlock *Exit = Head->splitBasicBlock(Call, "async.copy.exit");
@@ -2743,8 +2727,8 @@ public:
         else if (Call->getType()->isIntegerTy())
           Call->replaceAllUsesWith(Constant::getNullValue(Call->getType()));
         else
-          report_fatal_error(Twine("LGGPU OpenCL async copy event is used by "
-                                   "unsupported code: ") + Name, false);
+          reportUnsupported(F, Twine("LGGPU OpenCL async copy event is used by "
+                                     "unsupported code: ") + Name);
       }
       // llvm-extract pulled libclc's definition in because the call existed at
       // extract time. Once the call is gone that definition is dead, but ilc's
