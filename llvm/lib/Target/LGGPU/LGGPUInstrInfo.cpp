@@ -71,8 +71,22 @@ static constexpr unsigned SPILL_SLAB_SHIFT = 9; // 512 bytes per slot index (32 
 // The 512^3 failure is still unexplained and stays an open defect; it is not evidence for a 47-slot
 // limit, and a kernel that refuses to compile is not safer than one that runs and is measured.
 static constexpr unsigned SCRATCH_BYTES = 0x20000;
+// The object is per *resident work-group set*, not per work-group.  Measured on the board
+// 2026-11-28 (journal abi6-phase3 section 29): one gemm32 image built with the lazy argument
+// shape, which spills 152 slabs, is exact at m=8, 16 and 32 and wrong=49140 of 65536 at m=64.
+// m=32 is one work-group of 32 lanes and m=64 is two, so the difference between them is the
+// second resident group: 2 x 83 KiB of spill area does not fit in the 128 KiB object while
+// 1 x 83 KiB does, and the same 2-group shape with a 20-slab image (2 x 10 KiB) is exact.
+// Declaring a larger spec.lds does not change the outcome (512 through 98304 all give
+// wrong=49140), so the declaration is not what divides the object between groups.
+//
+// So the budget below is the object divided by the groups that may be resident at once.  Four
+// is the conservative choice: footprints up to 32 KiB stay correct with four groups, and a
+// kernel that wants more is refused instead of silently sharing slabs with its neighbours.
+// The shipping kernels spill nothing, so nothing about them moves.
+static constexpr unsigned SPILL_GROUP_BUDGET = SCRATCH_BYTES / 4;
 static constexpr unsigned SPILL_MAX_SLOT =
-    (SCRATCH_BYTES - SPILL_BASE - 32 * (1u << SPILL_LANE_SHIFT)) / (1u << SPILL_SLAB_SHIFT);
+    (SPILL_GROUP_BUDGET - SPILL_BASE - 32 * (1u << SPILL_LANE_SHIFT)) / (1u << SPILL_SLAB_SHIFT);
 static_assert(SPILL_BASE + (SPILL_MAX_SLOT << SPILL_SLAB_SHIFT) +
                       32 * (1u << SPILL_LANE_SHIFT) <=
                   SCRATCH_BYTES,
