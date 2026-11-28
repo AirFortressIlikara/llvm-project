@@ -181,6 +181,24 @@ static Register spillAddress(MachineBasicBlock &MBB,
   return Addr;
 }
 
+/// Advance an already materialised spill address by \p ByteOffset in place.
+///
+/// Deliberately creates no virtual register: temporaries minted while spilling
+/// are allocated after the reloads they sit next to, so a fresh chain emitted
+/// between the two halves of a tuple can be given the registers the first half
+/// was just loaded into.  Reading and writing the same address register cannot
+/// collide with anything.
+static void bumpSpillAddress(MachineBasicBlock &MBB,
+                             MachineBasicBlock::iterator MI, Register Addr,
+                             unsigned ByteOffset, const LGGPUInstrInfo &TII) {
+  if (ByteOffset == 0)
+    return;
+  BuildMI(MBB, MI, spillLoc(MBB, MI), TII.get(LGGPU::V_ADD_IMM_U32), Addr)
+      .addReg(LGGPU::P0)
+      .addReg(Addr)
+      .addImm(static_cast<int64_t>(ByteOffset));
+}
+
 void LGGPUInstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
                                          MachineBasicBlock::iterator MI,
                                          Register SrcReg, bool isKill,
@@ -199,14 +217,22 @@ void LGGPUInstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
   if (LGGPU::VGPR128RegClass.hasSubClassEq(RC) ||
       LGGPU::MMA323InputRegClass.hasSubClassEq(RC)) {
     const unsigned Halves[] = {sublo64, subhi64};
+    // One address chain for both halves, advanced in place.  A second chain
+    // emitted between the two accesses is unsafe: its temporaries are virtual
+    // registers created *during* allocation, so the allocator can hand them the
+    // very registers the first half has just been reloaded into -- measured, it
+    // put the 0x1f mask in the middle of the A quad and the tensor unit then
+    // multiplied the address arithmetic (journal section 18).
+    Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
     for (unsigned I = 0; I != 2; ++I) {
       // The spiller hands over a virtual register, so the half is named on the
       // operand instead of being resolved to a physical register here.
-      Register Addr = spillAddress(MBB, MI, FrameIndex, I * 8, *this);
       BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::STORE_SM_B64))
           .addReg(LGGPU::P0)
           .addReg(SrcReg, getKillRegState(isKill), Halves[I])
           .addReg(Addr);
+      if (I == 0)
+        bumpSpillAddress(MBB, MI, Addr, 8, *this);
     }
     return;
   }
@@ -242,18 +268,24 @@ void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
   if (LGGPU::VGPR128RegClass.hasSubClassEq(RC) ||
       LGGPU::MMA323InputRegClass.hasSubClassEq(RC)) {
     const unsigned Halves[] = {sublo64, subhi64};
+    // One address chain, advanced in place: the reload defines the tuple's
+    // registers, so any temporary created after the first load can be allocated
+    // on top of them and the tensor unit then consumes address arithmetic
+    // (measured at the A quad, journal section 18).
+    Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
     for (unsigned I = 0; I != 2; ++I) {
       // Both halves are defined by separate loads, so each is named as a
       // sub-register def of the tuple; resolving to a physical register here
       // would assert, because during allocation DestReg is still virtual.
-      Register Addr = spillAddress(MBB, MI, FrameIndex, I * 8, *this);
+      BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::CHECK)).addImm(15);
       MachineInstrBuilder MIB =
           BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::LOAD_SM_B64));
       MIB.addReg(DestReg, RegState::Define, Halves[I]);
       MIB.addReg(LGGPU::P0);
       MIB.addReg(Addr);
+      if (I == 0)
+        bumpSpillAddress(MBB, MI, Addr, 8, *this);
     }
-    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::CHECK)).addImm(15);
     return;
   }
   Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
