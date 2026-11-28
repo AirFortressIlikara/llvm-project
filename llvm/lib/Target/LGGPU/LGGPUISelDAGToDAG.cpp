@@ -210,6 +210,7 @@ private:
   bool selectCommutativeImmediateALU(SDNode *N);
   bool selectPackedHalfOr(SDNode *N);
   bool selectMul24Rows(SDNode *N);
+  bool selectBitSelectALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6068,6 +6069,78 @@ bool LGGPUDAGToDAGISel::selectPackedHalfOr(SDNode *N) {
   return false;
 }
 
+// `(a & mask) | (b & ~mask)`: one instruction either way, and which one depends
+// on the mask.  Complementary half masks concatenate, so the row is BYTEPERM
+// with a byte selector; any other complementary pair is BFI, whose first source
+// is the mask and whose second and third supply the set and clear bits.  The
+// masks must be complementary, otherwise folding the OR would invent bits that
+// neither AND produces in the IR.
+//
+// Extracted from selectBinaryALU, where it sat between the MUL24 rows and the
+// accumulate rows; the body is unchanged.
+bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
+  if (N->getOpcode() != ISD::OR || N->getValueType(0) != MVT::i32)
+    return false;
+  {
+    // Bit selection: (a & mask) | (b & ~mask).  BFI's first source is
+    // the mask, its second supplies the set bits, and its third supplies
+    // the clear bits.  Require complementary masks; otherwise replacing
+    // the OR would invent bits that neither AND produces in the IR.
+    auto MaskedSource = [](SDValue Value, SDValue &Source,
+                           const ConstantSDNode *&Mask) {
+      if (Value.getOpcode() != ISD::AND ||
+          !Value.getNode()->hasOneUse())
+        return false;
+      Mask = dyn_cast<ConstantSDNode>(Value.getOperand(1));
+      Source = Value.getOperand(0);
+      if (!Mask) {
+        Mask = dyn_cast<ConstantSDNode>(Value.getOperand(0));
+        Source = Value.getOperand(1);
+      }
+      return Mask != nullptr;
+    };
+    SDValue A, B;
+    const ConstantSDNode *MaskA = nullptr, *MaskB = nullptr;
+    if (MaskedSource(N->getOperand(0), A, MaskA) &&
+        MaskedSource(N->getOperand(1), B, MaskB) &&
+        (uint32_t(MaskA->getZExtValue()) ^
+         uint32_t(MaskB->getZExtValue())) == 0xffffffffu) {
+      SDLoc DL(N);
+      if (MaskA->getZExtValue() == 0xffffu ||
+          MaskB->getZExtValue() == 0xffffu) {
+        // Concatenate the low half of one word with the high half of
+        // the other. BYTEPERM selectors are bytes, not packed nibbles:
+        // 0,1 come from the low source; 6,7 from the high source.
+        bool LowA = MaskA->getZExtValue() == 0xffffu;
+        SDValue SelectOps[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32),
+            CurDAG->getTargetConstant(0x07060100u, DL, MVT::i32)};
+        SDValue Selector(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32,
+                                                DL, MVT::i32, SelectOps), 0);
+        SDValue Ops[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32), LowA ? A : B,
+            LowA ? B : A, Selector,
+            CurDAG->getTargetConstant(0, DL, MVT::i32),
+            CurDAG->getTargetConstant(0, DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_BYTEPERM_B32,
+                                              DL, MVT::i32, Ops));
+        return true;
+      }
+      // Keep a normal DAG constant so register materialisation emits the
+      // mask move.  BFI has three register sources and no IK32 field.
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32),
+          CurDAG->getConstant(uint32_t(MaskA->getZExtValue()), DL, MVT::i32),
+          A, B, CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_BFI_B32, DL,
+                                            MVT::i32, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
 // The low and high MUL24 rows.  Both require each operand to narrow explicitly
 // to the same 24-bit domain; the low row tries the unsigned domain first and
 // then the signed one, the high row takes the signedness from the operation.
@@ -6496,63 +6569,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
       }
     }
   }
-  if (N->getOpcode() == ISD::OR && VT == MVT::i32) {
-    // Bit selection: (a & mask) | (b & ~mask).  BFI's first source is
-    // the mask, its second supplies the set bits, and its third supplies
-    // the clear bits.  Require complementary masks; otherwise replacing
-    // the OR would invent bits that neither AND produces in the IR.
-    auto MaskedSource = [](SDValue Value, SDValue &Source,
-                           const ConstantSDNode *&Mask) {
-      if (Value.getOpcode() != ISD::AND ||
-          !Value.getNode()->hasOneUse())
-        return false;
-      Mask = dyn_cast<ConstantSDNode>(Value.getOperand(1));
-      Source = Value.getOperand(0);
-      if (!Mask) {
-        Mask = dyn_cast<ConstantSDNode>(Value.getOperand(0));
-        Source = Value.getOperand(1);
-      }
-      return Mask != nullptr;
-    };
-    SDValue A, B;
-    const ConstantSDNode *MaskA = nullptr, *MaskB = nullptr;
-    if (MaskedSource(N->getOperand(0), A, MaskA) &&
-        MaskedSource(N->getOperand(1), B, MaskB) &&
-        (uint32_t(MaskA->getZExtValue()) ^
-         uint32_t(MaskB->getZExtValue())) == 0xffffffffu) {
-      SDLoc DL(N);
-      if (MaskA->getZExtValue() == 0xffffu ||
-          MaskB->getZExtValue() == 0xffffu) {
-        // Concatenate the low half of one word with the high half of
-        // the other. BYTEPERM selectors are bytes, not packed nibbles:
-        // 0,1 come from the low source; 6,7 from the high source.
-        bool LowA = MaskA->getZExtValue() == 0xffffu;
-        SDValue SelectOps[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32),
-            CurDAG->getTargetConstant(0x07060100u, DL, MVT::i32)};
-        SDValue Selector(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32,
-                                                DL, MVT::i32, SelectOps), 0);
-        SDValue Ops[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32), LowA ? A : B,
-            LowA ? B : A, Selector,
-            CurDAG->getTargetConstant(0, DL, MVT::i32),
-            CurDAG->getTargetConstant(0, DL, MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_BYTEPERM_B32,
-                                              DL, MVT::i32, Ops));
-        return true;
-      }
-      // Keep a normal DAG constant so register materialisation emits the
-      // mask move.  BFI has three register sources and no IK32 field.
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32),
-          CurDAG->getConstant(uint32_t(MaskA->getZExtValue()), DL, MVT::i32),
-          A, B, CurDAG->getTargetConstant(0, DL, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_BFI_B32, DL,
-                                            MVT::i32, Ops));
-      return true;
-    }
-  }
+  if (selectBitSelectALU(N))
+    return true;
   if (N->getOpcode() == ISD::ADD && VT == MVT::i32) {
     SDValue A, B, Acc;
     bool ASigned = false, BSigned = false;
