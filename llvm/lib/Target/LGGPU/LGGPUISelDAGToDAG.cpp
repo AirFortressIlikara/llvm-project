@@ -202,6 +202,7 @@ private:
   bool selectComplementedALU(SDNode *N);
   bool selectReverseSubALU(SDNode *N);
   bool selectShiftImmediateALU(SDNode *N);
+  bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
   bool selectBinaryALU(SDNode *N);
@@ -5663,6 +5664,74 @@ bool LGGPUDAGToDAGISel::selectBitsetALU(SDNode *N) {
   return false;
 }
 
+// A scalar logic expression with one constant side stays in the scalar domain
+// and uses the immediate row.  Without this a first-lane value plus a literal
+// falls to the vector immediate row and pays a scalar-to-vector copy.  Only an
+// explicit first-active-lane value is eligible.  A complete complement of that
+// value uses ANDN1/ORN1 for a positive literal or NAND/NOR for a negative
+// literal.  Otherwise the literal's sign bit picks between the plain and the
+// complemented-immediate native row, mirroring the vector XOR/XNOR tie-break,
+// so both native rows get their own IR shape and their own witness.
+// `xor x,-1` stays with the NOT rule below.
+bool LGGPUDAGToDAGISel::selectImmediateLogicALU(SDNode *N) {
+  EVT VT = N->getValueType(0);
+  if (VT != MVT::i32 ||
+      (N->getOpcode() != ISD::AND && N->getOpcode() != ISD::OR &&
+       N->getOpcode() != ISD::XOR))
+    return false;
+  auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(1));
+  unsigned ImmIndex = 1;
+  if (!Imm) {
+    Imm = dyn_cast<ConstantSDNode>(N->getOperand(0));
+    ImmIndex = 0;
+  }
+  SDValue Value = N->getOperand(1 - ImmIndex);
+  if (!Imm || isa<ConstantSDNode>(Value))
+    return false;
+  const uint32_t K = uint32_t(Imm->getZExtValue());
+  unsigned Opcode = 0;
+  uint32_t Encoded = K;
+  SDValue Base = Value;
+  auto *Mask = Value.getOpcode() == ISD::XOR
+                   ? dyn_cast<ConstantSDNode>(Value.getOperand(1))
+                   : nullptr;
+  if (Mask && N->getOpcode() != ISD::XOR &&
+      Mask->getZExtValue() == 0xffffffffu &&
+      isFirstLaneValue(Value.getOperand(0))) {
+    // Match a complete source complement before deciding between the
+    // source-complement row and the equivalent result complement.  De Morgan
+    // combines ~(x & C) to ~x | ~C (and likewise NOR).  For a negative
+    // literal, encode its non-negative complement in NAND/NOR; positive
+    // literals retain the complemented-source row.
+    const bool ResultComplement = (K & 0x80000000u) != 0;
+    if (ResultComplement) {
+      Encoded = ~K;
+      Opcode = N->getOpcode() == ISD::AND ? LGGPU::S_NOR_IMM_B32
+                                          : LGGPU::S_NAND_IMM_B32;
+    } else {
+      Opcode = N->getOpcode() == ISD::AND ? LGGPU::S_ANDN1_IMM_B32
+                                          : LGGPU::S_ORN1_IMM_B32;
+    }
+    Base = Value.getOperand(0);
+  } else if (isFirstLaneValue(Value) &&
+             !(N->getOpcode() == ISD::XOR && K == 0xffffffffu)) {
+    const bool Complemented = (K & 0x80000000u) != 0;
+    Encoded = Complemented ? ~K : K;
+    if (N->getOpcode() == ISD::AND)
+      Opcode = Complemented ? LGGPU::S_ANDN2_IMM_B32 : LGGPU::S_AND_IMM_B32;
+    else if (N->getOpcode() == ISD::OR)
+      Opcode = Complemented ? LGGPU::S_ORN2_IMM_B32 : LGGPU::S_OR_IMM_B32;
+    else
+      Opcode = Complemented ? LGGPU::S_XNOR_IMM_B32 : LGGPU::S_XOR_IMM_B32;
+  }
+  if (!Opcode)
+    return false;
+  SDLoc DL(N);
+  SDValue Ops[] = {Base, CurDAG->getTargetConstant(Encoded, DL, MVT::i32)};
+  ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
+  return true;
+}
+
 // Reverse immediate shifts encode the value, not the count.  Only an explicit
 // first-lane count permits scalar execution.  LLVM's defined i32 shift count
 // range is 0..31; rotate counts are defined modulo 32.
@@ -5760,74 +5829,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
       return true;
     }
   }
-  // A scalar logic expression with one constant side stays in the scalar
-  // domain and uses the immediate row.  Without this a first-lane value
-  // plus a literal falls to the vector immediate row and pays a
-  // scalar-to-vector copy.  Only an explicit first-active-lane value is
-  // eligible. A complete complement of that value uses ANDN1/ORN1 for a
-  // positive literal or NAND/NOR for a negative literal. Otherwise the
-  // literal's sign bit picks
-  // between the plain and the complemented-immediate native row, mirroring
-  // the vector XOR/XNOR tie-break, so both native rows get their own IR
-  // shape and their own witness.  `xor x,-1` stays with the NOT rule below.
-  if (VT == MVT::i32 &&
-      (N->getOpcode() == ISD::AND || N->getOpcode() == ISD::OR ||
-       N->getOpcode() == ISD::XOR)) {
-    auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(1));
-    unsigned ImmIndex = 1;
-    if (!Imm) {
-      Imm = dyn_cast<ConstantSDNode>(N->getOperand(0));
-      ImmIndex = 0;
-    }
-    SDValue Value = N->getOperand(1 - ImmIndex);
-    if (Imm && !isa<ConstantSDNode>(Value)) {
-      const uint32_t K = uint32_t(Imm->getZExtValue());
-      unsigned Opcode = 0;
-      uint32_t Encoded = K;
-      SDValue Base = Value;
-      auto *Mask = Value.getOpcode() == ISD::XOR
-                       ? dyn_cast<ConstantSDNode>(Value.getOperand(1))
-                       : nullptr;
-      if (Mask && N->getOpcode() != ISD::XOR &&
-          Mask->getZExtValue() == 0xffffffffu &&
-          isFirstLaneValue(Value.getOperand(0))) {
-        // Match a complete source complement before deciding between
-        // the source-complement row and the equivalent result complement.
-        // De Morgan combines ~(x & C) to ~x | ~C (and likewise NOR).
-        // For a negative literal, encode its non-negative complement in
-        // NAND/NOR; positive literals retain the complemented-source row.
-        const bool ResultComplement = (K & 0x80000000u) != 0;
-        if (ResultComplement) {
-          Encoded = ~K;
-          Opcode = N->getOpcode() == ISD::AND ? LGGPU::S_NOR_IMM_B32
-                                              : LGGPU::S_NAND_IMM_B32;
-        } else {
-          Opcode = N->getOpcode() == ISD::AND ? LGGPU::S_ANDN1_IMM_B32
-                                              : LGGPU::S_ORN1_IMM_B32;
-        }
-        Base = Value.getOperand(0);
-      } else if (isFirstLaneValue(Value) &&
-                 !(N->getOpcode() == ISD::XOR && K == 0xffffffffu)) {
-        const bool Complemented = (K & 0x80000000u) != 0;
-        Encoded = Complemented ? ~K : K;
-        if (N->getOpcode() == ISD::AND)
-          Opcode = Complemented ? LGGPU::S_ANDN2_IMM_B32
-                                : LGGPU::S_AND_IMM_B32;
-        else if (N->getOpcode() == ISD::OR)
-          Opcode = Complemented ? LGGPU::S_ORN2_IMM_B32
-                                : LGGPU::S_OR_IMM_B32;
-        else
-          Opcode = Complemented ? LGGPU::S_XNOR_IMM_B32
-                                : LGGPU::S_XOR_IMM_B32;
-      }
-      if (Opcode) {
-        SDLoc DL(N);
-        SDValue Ops[] = {Base, CurDAG->getTargetConstant(Encoded, DL, MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
-        return true;
-      }
-    }
-  }
+  if (selectImmediateLogicALU(N))
+    return true;
   if (selectShiftImmediateALU(N))
     return true;
   if (VT == MVT::i32 &&
