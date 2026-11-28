@@ -221,6 +221,8 @@ private:
   bool selectComplementFormsALU(SDNode *N);
   bool selectFractALU(SDNode *N);
   bool selectMedianOfThreeALU(SDNode *N);
+  bool selectThreeSourceMinMaxALU(SDNode *N);
+  bool selectReverseImmediateShiftALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6151,6 +6153,99 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// min(min(a,b),c) and max(max(a,b),c) are one three-source row.  The nested call
+// may sit on either side of the outer one, and the inner value must have one use,
+// otherwise fusing it would drop the value its other consumer needs.  For f32 both
+// calls must waive NaN and signed-zero corner cases; KCD witnesses only finite
+// inputs.
+//
+// Extracted from selectBinaryALU, where it sat after the median-of-three row; body
+// unchanged.
+bool LGGPUDAGToDAGISel::selectThreeSourceMinMaxALU(SDNode *N) {
+  const EVT VT = N->getValueType(0);
+  const unsigned Op = N->getOpcode();
+  if (Op != ISD::SMIN && Op != ISD::SMAX && Op != ISD::UMIN && Op != ISD::UMAX &&
+      Op != ISD::FMINNUM && Op != ISD::FMAXNUM)
+    return false;
+  {
+    // min(min(a,b),c) and max(max(a,b),c) have one three-source row.
+    // Accept the nested operation on either side of the outer call.  The
+    // inner value must have one use, otherwise fusing it would drop the
+    // value needed by its other consumer.  For f32, both calls must waive
+    // NaN and signed-zero corner cases; KCD witnesses only finite inputs.
+    SDValue A = N->getOperand(0), B = N->getOperand(1);
+    SDValue Inner = A.getOpcode() == N->getOpcode() ? A : B;
+    SDValue Third = A.getOpcode() == N->getOpcode() ? B : A;
+    if (Inner.getOpcode() == N->getOpcode() &&
+        Inner.getNode()->hasOneUse() &&
+        (VT != MVT::f32 ||
+         (Inner.getNode()->getFlags().hasNoNaNs() &&
+          Inner.getNode()->getFlags().hasNoSignedZeros()))) {
+      unsigned Opcode = 0;
+      switch (N->getOpcode()) {
+      case ISD::SMIN: Opcode = LGGPU::V_MIN3_I32; break;
+      case ISD::SMAX: Opcode = LGGPU::V_MAX3_I32; break;
+      case ISD::UMIN: Opcode = LGGPU::V_MIN3_U32; break;
+      case ISD::UMAX: Opcode = LGGPU::V_MAX3_U32; break;
+      case ISD::FMINNUM: Opcode = LGGPU::V_MIN3_F32; break;
+      case ISD::FMAXNUM: Opcode = LGGPU::V_MAX3_F32; break;
+      default: llvm_unreachable("three-source min/max opcode checked above");
+      }
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32),
+          Inner.getOperand(0), Inner.getOperand(1), Third,
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, VT, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
+// The rev_imm shift rows: IK32 is the *value* and the register is the count.  KCD
+// exposed the direction -- encoding `shl x,5` as v_sllrev_imm produced
+// `5 << (x & 31)`, not `x << 5` -- so only `shl/lshr/ashr/rotr constant_value,
+// variable_count` is matched here; ordinary constant-count shifts keep the
+// proven register-source path.
+//
+// Extracted from selectBinaryALU, where it sat after the f32 immediate rows; body
+// unchanged.
+bool LGGPUDAGToDAGISel::selectReverseImmediateShiftALU(SDNode *N) {
+  if (N->getValueType(0) != MVT::i32)
+    return false;
+  const unsigned Op = N->getOpcode();
+  if (Op != ISD::SHL && Op != ISD::SRL && Op != ISD::SRA && Op != ISD::ROTR)
+    return false;
+  {
+    // In these rev_imm rows IK32 is the *value*, while the register is the
+    // shift count.  KCD exposed the direction: encoding `shl x,5` as
+    // v_sllrev_imm produced `5 << (x & 31)`, not `x << 5`.  Match only
+    // `shl/lshr/ashr/rotr constant_value, variable_count` here; ordinary
+    // constant-count shifts keep the proven register-source path below.
+    auto *Value = dyn_cast<ConstantSDNode>(N->getOperand(0));
+    if (Value) {
+      unsigned Opcode;
+      switch (N->getOpcode()) {
+      case ISD::SHL:  Opcode = LGGPU::V_SLLREV_IMM_B32; break;
+      case ISD::SRL:  Opcode = LGGPU::V_SRLREV_IMM_B32; break;
+      case ISD::SRA:  Opcode = LGGPU::V_SRAREV_IMM_B32; break;
+      case ISD::ROTR: Opcode = LGGPU::V_ROTRREV_IMM_B32; break;
+      default: llvm_unreachable("immediate-value shift checked above");
+      }
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
+          CurDAG->getTargetConstant(
+              uint32_t(Value->getZExtValue()), DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
 // median(a,b,c) = max(min(a,b), min(max(a,b),c)), which is one MED3 row.  The whole
 // expression has to match, including the same unordered (a,b) pair in both inner
 // calls: a shorter test could discard an unrelated IR input.  Either child of a
@@ -7044,71 +7139,12 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
   }
   if (selectMedianOfThreeALU(N))
     return true;
-  if (N->getOpcode() == ISD::SMIN || N->getOpcode() == ISD::SMAX ||
-      N->getOpcode() == ISD::UMIN || N->getOpcode() == ISD::UMAX ||
-      N->getOpcode() == ISD::FMINNUM || N->getOpcode() == ISD::FMAXNUM) {
-    // min(min(a,b),c) and max(max(a,b),c) have one three-source row.
-    // Accept the nested operation on either side of the outer call.  The
-    // inner value must have one use, otherwise fusing it would drop the
-    // value needed by its other consumer.  For f32, both calls must waive
-    // NaN and signed-zero corner cases; KCD witnesses only finite inputs.
-    SDValue A = N->getOperand(0), B = N->getOperand(1);
-    SDValue Inner = A.getOpcode() == N->getOpcode() ? A : B;
-    SDValue Third = A.getOpcode() == N->getOpcode() ? B : A;
-    if (Inner.getOpcode() == N->getOpcode() &&
-        Inner.getNode()->hasOneUse() &&
-        (VT != MVT::f32 ||
-         (Inner.getNode()->getFlags().hasNoNaNs() &&
-          Inner.getNode()->getFlags().hasNoSignedZeros()))) {
-      unsigned Opcode = 0;
-      switch (N->getOpcode()) {
-      case ISD::SMIN: Opcode = LGGPU::V_MIN3_I32; break;
-      case ISD::SMAX: Opcode = LGGPU::V_MAX3_I32; break;
-      case ISD::UMIN: Opcode = LGGPU::V_MIN3_U32; break;
-      case ISD::UMAX: Opcode = LGGPU::V_MAX3_U32; break;
-      case ISD::FMINNUM: Opcode = LGGPU::V_MIN3_F32; break;
-      case ISD::FMAXNUM: Opcode = LGGPU::V_MAX3_F32; break;
-      default: llvm_unreachable("three-source min/max opcode checked above");
-      }
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32),
-          Inner.getOperand(0), Inner.getOperand(1), Third,
-          CurDAG->getTargetConstant(0, DL, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, VT, Ops));
-      return true;
-    }
-  }
+  if (selectThreeSourceMinMaxALU(N))
+    return true;
   if (selectFloatImmediateSrcALU(N))
     return true;
-  if (VT == MVT::i32 &&
-      (N->getOpcode() == ISD::SHL || N->getOpcode() == ISD::SRL ||
-       N->getOpcode() == ISD::SRA || N->getOpcode() == ISD::ROTR)) {
-    // In these rev_imm rows IK32 is the *value*, while the register is the
-    // shift count.  KCD exposed the direction: encoding `shl x,5` as
-    // v_sllrev_imm produced `5 << (x & 31)`, not `x << 5`.  Match only
-    // `shl/lshr/ashr/rotr constant_value, variable_count` here; ordinary
-    // constant-count shifts keep the proven register-source path below.
-    auto *Value = dyn_cast<ConstantSDNode>(N->getOperand(0));
-    if (Value) {
-      unsigned Opcode;
-      switch (N->getOpcode()) {
-      case ISD::SHL:  Opcode = LGGPU::V_SLLREV_IMM_B32; break;
-      case ISD::SRL:  Opcode = LGGPU::V_SRLREV_IMM_B32; break;
-      case ISD::SRA:  Opcode = LGGPU::V_SRAREV_IMM_B32; break;
-      case ISD::ROTR: Opcode = LGGPU::V_ROTRREV_IMM_B32; break;
-      default: llvm_unreachable("immediate-value shift checked above");
-      }
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
-          CurDAG->getTargetConstant(
-              uint32_t(Value->getZExtValue()), DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
-      return true;
-    }
-  }
+  if (selectReverseImmediateShiftALU(N))
+    return true;
   if (N->getOpcode() == ISD::SMIN || N->getOpcode() == ISD::SMAX ||
       N->getOpcode() == ISD::UMIN || N->getOpcode() == ISD::UMAX ||
       N->getOpcode() == ISD::FMINNUM || N->getOpcode() == ISD::FMAXNUM ||
