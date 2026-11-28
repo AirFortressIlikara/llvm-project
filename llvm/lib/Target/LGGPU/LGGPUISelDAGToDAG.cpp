@@ -216,6 +216,7 @@ private:
   bool selectByteReplaceALU(SDNode *N);
   bool selectDot4ALU(SDNode *N);
   bool selectMadALU(SDNode *N);
+  bool selectFloatImmediateSrcALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6146,6 +6147,84 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// The three f32 rows whose immediate is a bit pattern in IK32 rather than a small
+// integer: copysign (IK32 supplies magnitude, the register supplies sign -- KCD
+// showed the swapped form returns the wrong sign), ldexp (IK32 is the exponent's
+// two's-complement integer bits, not a float), and `literal - register` (IK32
+// holds the literal unchanged, including negatives, which the rev_imm row handles
+// without a sign flip).
+//
+// Extracted from selectBinaryALU, where they sat between the min/max rows and the
+// integer shift rows; bodies unchanged.
+bool LGGPUDAGToDAGISel::selectFloatImmediateSrcALU(SDNode *N) {
+  const EVT VT = N->getValueType(0);
+  if (VT != MVT::f32)
+    return false;
+  if (N->getOpcode() == ISD::FCOPYSIGN) {
+    // KCD showed that IK32 supplies magnitude and the register supplies
+    // sign: encoding copysign(3.0, -1.0) with -1.0 in IK32 returned +1.0.
+    // Match only a constant *first* source and preserve its f32 bits.
+    auto *Magnitude = dyn_cast<ConstantFPSDNode>(N->getOperand(0));
+    if (Magnitude) {
+      APInt Bits = Magnitude->getValueAPF().bitcastToAPInt();
+      if (Bits.getBitWidth() == 32) {
+        SDLoc DL(N);
+        SDValue Ops[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
+            CurDAG->getTargetConstant(uint32_t(Bits.getZExtValue()), DL,
+                                      MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_COPYSIGN_IMM_F32,
+                                              DL, MVT::f32, Ops));
+        return true;
+      }
+    }
+    return false;
+  }
+  if (N->getOpcode() == ISD::FLDEXP) {
+    // ldexp's second operand is an i32 exponent.  Encode that signed
+    // integer's two's-complement bits in IK32; do not reinterpret it as
+    // a floating-point number or swap it with the significand.
+    auto *Exponent = dyn_cast<ConstantSDNode>(N->getOperand(1));
+    if (Exponent && Exponent->getValueType(0) == MVT::i32) {
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(0),
+          CurDAG->getTargetConstant(uint32_t(Exponent->getZExtValue()),
+                                    DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_LDEXP_IMM_F32, DL,
+                                            MVT::f32, Ops));
+      return true;
+    }
+    return false;
+  }
+  if (N->getOpcode() == ISD::FSUB) {
+    // `literal - register` is the only subtraction whose literal survives on
+    // the left: the other direction becomes `fadd register, -literal` below
+    // and stays on the add row, exactly as the vendor compiler emits it.  The
+    // reverse-immediate row puts IK32 on the left, so the constant's bit
+    // pattern goes into IK32 unchanged -- including a negative literal, which
+    // `v_subrev_imm_f32` handles without a sign flip.  Vendor `llc` picks the
+    // same row and literal for this shape (0x3fc00000 for 1.5, 0xbfc00000 for
+    // -1.5, 0x00000000 for 0.0); the KCD readback pins the direction.
+    // Evidence: loonggpu-re/journal/lg200/llvm-f32-subrev-20261008.md.
+    auto *Literal = dyn_cast<ConstantFPSDNode>(N->getOperand(0));
+    if (Literal) {
+      APInt Bits = Literal->getValueAPF().bitcastToAPInt();
+      if (Bits.getBitWidth() == 32) {
+        SDLoc DL(N);
+        SDValue Ops[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
+            CurDAG->getTargetConstant(uint32_t(Bits.getZExtValue()), DL,
+                                      MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SUBREV_IMM_F32,
+                                              DL, MVT::f32, Ops));
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Packed four-byte dot product: `add(mul(sext/zext pairs))` over the four i8 lanes
 // of each word, which is one DP4A row.  KCD proves GA11 is an encoded third
 // source, and unlike MAC, DP4A does not read its destination, so no tied SSA
@@ -6933,66 +7012,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
       return true;
     }
   }
-  if (N->getOpcode() == ISD::FCOPYSIGN && VT == MVT::f32) {
-    // KCD showed that IK32 supplies magnitude and the register supplies
-    // sign: encoding copysign(3.0, -1.0) with -1.0 in IK32 returned +1.0.
-    // Match only a constant *first* source and preserve its f32 bits.
-    auto *Magnitude = dyn_cast<ConstantFPSDNode>(N->getOperand(0));
-    if (Magnitude) {
-      APInt Bits = Magnitude->getValueAPF().bitcastToAPInt();
-      if (Bits.getBitWidth() == 32) {
-        SDLoc DL(N);
-        SDValue Ops[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
-            CurDAG->getTargetConstant(uint32_t(Bits.getZExtValue()), DL,
-                                      MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_COPYSIGN_IMM_F32,
-                                              DL, MVT::f32, Ops));
-        return true;
-      }
-    }
-  }
-  if (N->getOpcode() == ISD::FLDEXP && VT == MVT::f32) {
-    // ldexp's second operand is an i32 exponent.  Encode that signed
-    // integer's two's-complement bits in IK32; do not reinterpret it as
-    // a floating-point number or swap it with the significand.
-    auto *Exponent = dyn_cast<ConstantSDNode>(N->getOperand(1));
-    if (Exponent && Exponent->getValueType(0) == MVT::i32) {
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(0),
-          CurDAG->getTargetConstant(uint32_t(Exponent->getZExtValue()),
-                                    DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_LDEXP_IMM_F32, DL,
-                                            MVT::f32, Ops));
-      return true;
-    }
-  }
-  if (N->getOpcode() == ISD::FSUB && VT == MVT::f32) {
-    // `literal - register` is the only subtraction whose literal survives on
-    // the left: the other direction becomes `fadd register, -literal` below
-    // and stays on the add row, exactly as the vendor compiler emits it.  The
-    // reverse-immediate row puts IK32 on the left, so the constant's bit
-    // pattern goes into IK32 unchanged -- including a negative literal, which
-    // `v_subrev_imm_f32` handles without a sign flip.  Vendor `llc` picks the
-    // same row and literal for this shape (0x3fc00000 for 1.5, 0xbfc00000 for
-    // -1.5, 0x00000000 for 0.0); the KCD readback pins the direction.
-    // Evidence: loonggpu-re/journal/lg200/llvm-f32-subrev-20261008.md.
-    auto *Literal = dyn_cast<ConstantFPSDNode>(N->getOperand(0));
-    if (Literal) {
-      APInt Bits = Literal->getValueAPF().bitcastToAPInt();
-      if (Bits.getBitWidth() == 32) {
-        SDLoc DL(N);
-        SDValue Ops[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
-            CurDAG->getTargetConstant(uint32_t(Bits.getZExtValue()), DL,
-                                      MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SUBREV_IMM_F32,
-                                              DL, MVT::f32, Ops));
-        return true;
-      }
-    }
-  }
+  if (selectFloatImmediateSrcALU(N))
+    return true;
   if (VT == MVT::i32 &&
       (N->getOpcode() == ISD::SHL || N->getOpcode() == ISD::SRL ||
        N->getOpcode() == ISD::SRA || N->getOpcode() == ISD::ROTR)) {
