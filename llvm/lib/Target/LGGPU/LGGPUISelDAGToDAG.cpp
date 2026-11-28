@@ -209,6 +209,7 @@ private:
   bool selectShiftImmediateALU(SDNode *N);
   bool selectCommutativeImmediateALU(SDNode *N);
   bool selectPackedHalfOr(SDNode *N);
+  bool selectMul24Rows(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6067,6 +6068,55 @@ bool LGGPUDAGToDAGISel::selectPackedHalfOr(SDNode *N) {
   return false;
 }
 
+// The low and high MUL24 rows.  Both require each operand to narrow explicitly
+// to the same 24-bit domain; the low row tries the unsigned domain first and
+// then the signed one, the high row takes the signedness from the operation.
+// They sat inline between the pack row and the mask-construction row.
+bool LGGPUDAGToDAGISel::selectMul24Rows(SDNode *N) {
+  EVT VT = N->getValueType(0);
+  if (VT != MVT::i32)
+    return false;
+  if (N->getOpcode() == ISD::MUL) {
+    for (bool Signed : {false, true}) {
+      SDValue A = source24(N->getOperand(0), Signed);
+      SDValue B = source24(N->getOperand(1), Signed);
+      if (!A || !B)
+        continue;
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(
+                         Signed ? LGGPU::V_MUL24_I32 : LGGPU::V_MUL24_U32,
+                         DL, MVT::i32, Ops));
+      return true;
+    }
+    return false;
+  }
+  if (N->getOpcode() == ISD::MULHU || N->getOpcode() == ISD::MULHS) {
+    // The high word is bits 63:32 of the widened product, not bits 47:24.
+    // Each operand must explicitly narrow to the same signed/unsigned
+    // 24-bit domain before its original high byte can be discarded.
+    bool Signed = N->getOpcode() == ISD::MULHS;
+    SDValue A = source24(N->getOperand(0), Signed);
+    SDValue B = source24(N->getOperand(1), Signed);
+    if (A && B) {
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(
+                         Signed ? LGGPU::V_MUL24_HI_I32
+                                : LGGPU::V_MUL24_HI_U32,
+                         DL, MVT::i32, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
 bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
   if (selectNarrowBinaryALU(N))
     return true;
@@ -6261,44 +6311,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
   }
   if (selectPackedHalfOr(N))
     return true;
-  if (N->getOpcode() == ISD::MUL && VT == MVT::i32) {
-    for (bool Signed : {false, true}) {
-      SDValue A = source24(N->getOperand(0), Signed);
-      SDValue B = source24(N->getOperand(1), Signed);
-      if (!A || !B)
-        continue;
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
-          CurDAG->getTargetConstant(0, DL, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(
-                         Signed ? LGGPU::V_MUL24_I32 : LGGPU::V_MUL24_U32,
-                         DL, MVT::i32, Ops));
-      return true;
-    }
-  }
-  if (VT == MVT::i32 &&
-      (N->getOpcode() == ISD::MULHU || N->getOpcode() == ISD::MULHS)) {
-    // The high word is bits 63:32 of the widened product, not bits 47:24.
-    // Each operand must explicitly narrow to the same signed/unsigned
-    // 24-bit domain before its original high byte can be discarded.
-    bool Signed = N->getOpcode() == ISD::MULHS;
-    SDValue A = source24(N->getOperand(0), Signed);
-    SDValue B = source24(N->getOperand(1), Signed);
-    if (A && B) {
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
-          CurDAG->getTargetConstant(0, DL, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(
-                         Signed ? LGGPU::V_MUL24_HI_I32
-                                : LGGPU::V_MUL24_HI_U32,
-                         DL, MVT::i32, Ops));
-      return true;
-    }
-  }
+  if (selectMul24Rows(N))
+    return true;
   if (N->getOpcode() == ISD::SHL && VT == MVT::i32) {
     // ((1 << width) - 1) << offset constructs a contiguous mask.  DAG
     // combines may represent the subtraction as addition of all ones.
