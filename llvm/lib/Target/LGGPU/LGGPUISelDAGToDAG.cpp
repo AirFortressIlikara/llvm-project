@@ -218,6 +218,8 @@ private:
   bool selectMadALU(SDNode *N);
   bool selectFloatImmediateSrcALU(SDNode *N);
   bool selectSubFamilyALU(SDNode *N);
+  bool selectComplementFormsALU(SDNode *N);
+  bool selectFractALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6148,6 +6150,100 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// `x ^ 0xffffffff` is bitwise NOT, and when the complemented value is itself one
+// binary operation the whole thing is that operation's complemented row: NAND,
+// NOR, XNOR.  The scalar forms need both original inputs to be explicit uniform
+// reads; the vector XNOR row takes the two sources directly.  A partial mask is
+// none of these and must keep its ordinary XOR.
+//
+// Extracted from selectBinaryALU, where it sat after the subtraction family;
+// body unchanged.
+bool LGGPUDAGToDAGISel::selectComplementFormsALU(SDNode *N) {
+  if (N->getOpcode() != ISD::XOR || N->getValueType(0) != MVT::i32)
+    return false;
+  {
+    // A complete i32 mask is bitwise NOT.  Keep this ordinary IR shape
+    // distinct from XOR with a general second input.
+    auto *Mask = dyn_cast<ConstantSDNode>(N->getOperand(1));
+    if (Mask && Mask->getZExtValue() == 0xffffffffu) {
+      SDLoc DL(N);
+      SDValue Src = N->getOperand(0);
+      if (isFirstLaneValue(Src)) {
+        // A complete complement of an explicitly uniform value can stay
+        // in SGPRs. The result returns through the normal VGPR ABI copy.
+        SDValue ScalarOps[] = {Src};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_NOT_B32, DL,
+                                              MVT::i32, ScalarOps));
+        return true;
+      }
+      if ((Src.getOpcode() == ISD::AND || Src.getOpcode() == ISD::OR) &&
+          isFirstLaneValue(Src.getOperand(0)) &&
+          isFirstLaneValue(Src.getOperand(1))) {
+        // NAND/NOR complement the complete binary result. A partial mask
+        // is not this operation; both original inputs must be uniform.
+        unsigned Opcode = Src.getOpcode() == ISD::AND ? LGGPU::S_NAND_B32
+                                                      : LGGPU::S_NOR_B32;
+        SDValue ScalarOps[] = {Src.getOperand(0), Src.getOperand(1)};
+        ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, ScalarOps));
+        return true;
+      }
+      if (Src.getOpcode() == ISD::XOR) {
+        if (isFirstLaneValue(Src.getOperand(0)) &&
+            isFirstLaneValue(Src.getOperand(1))) {
+          // The complete outer complement belongs to XNOR. Both original
+          // inputs must be explicit uniform reads, just as for scalar XOR.
+          SDValue ScalarOps[] = {Src.getOperand(0), Src.getOperand(1)};
+          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_XNOR_B32, DL,
+                                                MVT::i32, ScalarOps));
+          return true;
+        }
+        // `~(a xor b)` is one XNOR word.  Match the complete complement so
+        // the plain two-source XOR and unrelated NOT remain unchanged.
+        SDValue Ops[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32),
+            Src.getOperand(0), Src.getOperand(1),
+            CurDAG->getTargetConstant(0, DL, MVT::i32),
+            CurDAG->getTargetConstant(0, DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_XNOR_B32, DL,
+                                              MVT::i32, Ops));
+        return true;
+      }
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), Src,
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_NOT_B32, DL,
+                                            MVT::i32, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
+// `x - floor(x)` is the fractional part, one FRACT row.  nnan+nsz waives the cases
+// where the short ISA row has no established NaN or zero-sign behaviour.
+//
+// Extracted from selectBinaryALU, where it sat after the complement rows; body
+// unchanged.
+bool LGGPUDAGToDAGISel::selectFractALU(SDNode *N) {
+  if (N->getOpcode() != ISD::FSUB || N->getValueType(0) != MVT::f32 ||
+      !N->getFlags().hasNoNaNs() ||
+      !N->getFlags().hasNoSignedZeros() ||
+      N->getOperand(1).getOpcode() != ISD::FFLOOR ||
+      N->getOperand(0) != N->getOperand(1).getOperand(0))
+    return false;
+  // x-floor(x) is the fractional part.  nnan+nsz waives cases where
+  // the short ISA row has no established NaN or zero-sign behavior.
+  SDLoc DL(N);
+  SDValue Ops[] = {
+      CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(0),
+      CurDAG->getTargetConstant(0, DL, MVT::i32),
+      CurDAG->getTargetConstant(0, DL, MVT::i32)};
+  ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_FRACT_F32, DL,
+                                        MVT::f32, Ops));
+  return true;
+}
+
 // The three i32 subtraction rows that are not the ordinary binary subtract: the
 // unary `0 - x` negate, `literal - register` (the only form whose literal stays on
 // the left), and the nuw two-register reverse row, which takes b first and a
@@ -6860,78 +6956,10 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectSubFamilyALU(N))
     return true;
-  if (N->getOpcode() == ISD::XOR && VT == MVT::i32) {
-    // A complete i32 mask is bitwise NOT.  Keep this ordinary IR shape
-    // distinct from XOR with a general second input.
-    auto *Mask = dyn_cast<ConstantSDNode>(N->getOperand(1));
-    if (Mask && Mask->getZExtValue() == 0xffffffffu) {
-      SDLoc DL(N);
-      SDValue Src = N->getOperand(0);
-      if (isFirstLaneValue(Src)) {
-        // A complete complement of an explicitly uniform value can stay
-        // in SGPRs. The result returns through the normal VGPR ABI copy.
-        SDValue ScalarOps[] = {Src};
-        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_NOT_B32, DL,
-                                              MVT::i32, ScalarOps));
-        return true;
-      }
-      if ((Src.getOpcode() == ISD::AND || Src.getOpcode() == ISD::OR) &&
-          isFirstLaneValue(Src.getOperand(0)) &&
-          isFirstLaneValue(Src.getOperand(1))) {
-        // NAND/NOR complement the complete binary result. A partial mask
-        // is not this operation; both original inputs must be uniform.
-        unsigned Opcode = Src.getOpcode() == ISD::AND ? LGGPU::S_NAND_B32
-                                                      : LGGPU::S_NOR_B32;
-        SDValue ScalarOps[] = {Src.getOperand(0), Src.getOperand(1)};
-        ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, ScalarOps));
-        return true;
-      }
-      if (Src.getOpcode() == ISD::XOR) {
-        if (isFirstLaneValue(Src.getOperand(0)) &&
-            isFirstLaneValue(Src.getOperand(1))) {
-          // The complete outer complement belongs to XNOR. Both original
-          // inputs must be explicit uniform reads, just as for scalar XOR.
-          SDValue ScalarOps[] = {Src.getOperand(0), Src.getOperand(1)};
-          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_XNOR_B32, DL,
-                                                MVT::i32, ScalarOps));
-          return true;
-        }
-        // `~(a xor b)` is one XNOR word.  Match the complete complement so
-        // the plain two-source XOR and unrelated NOT remain unchanged.
-        SDValue Ops[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32),
-            Src.getOperand(0), Src.getOperand(1),
-            CurDAG->getTargetConstant(0, DL, MVT::i32),
-            CurDAG->getTargetConstant(0, DL, MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_XNOR_B32, DL,
-                                              MVT::i32, Ops));
-        return true;
-      }
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32), Src,
-          CurDAG->getTargetConstant(0, DL, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_NOT_B32, DL,
-                                            MVT::i32, Ops));
-      return true;
-    }
-  }
-  if (N->getOpcode() == ISD::FSUB && VT == MVT::f32 &&
-      N->getFlags().hasNoNaNs() &&
-      N->getFlags().hasNoSignedZeros() &&
-      N->getOperand(1).getOpcode() == ISD::FFLOOR &&
-      N->getOperand(0) == N->getOperand(1).getOperand(0)) {
-    // x-floor(x) is the fractional part.  nnan+nsz waives cases where
-    // the short ISA row has no established NaN or zero-sign behavior.
-    SDLoc DL(N);
-    SDValue Ops[] = {
-        CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(0),
-        CurDAG->getTargetConstant(0, DL, MVT::i32),
-        CurDAG->getTargetConstant(0, DL, MVT::i32)};
-    ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_FRACT_F32, DL,
-                                          MVT::f32, Ops));
+  if (selectComplementFormsALU(N))
     return true;
-  }
+  if (selectFractALU(N))
+    return true;
   if (N->getOpcode() == ISD::FMINNUM || N->getOpcode() == ISD::FMAXNUM) {
     // KCD currently witnesses distinct finite inputs.  Plain LLVM minnum
     // also specifies NaN and signed-zero behavior.  The vendor compiler
