@@ -212,6 +212,7 @@ private:
   bool selectMul24Rows(SDNode *N);
   bool selectBitSelectALU(SDNode *N);
   bool selectMaskConstructALU(SDNode *N);
+  bool selectBFENarrowALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6142,6 +6143,64 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// The two BFE narrowing shapes: `(x >> offset) & mask` with a contiguous low-bit
+// mask (unsigned extraction) and `ashr(shl(ashr(x, offset), K), K)` (sign
+// extension of a 32-K field, which survives as a shift chain instead of
+// SIGN_EXTEND_INREG).  BFE's sources are value, offset, width -- not a bit mask.
+//
+// Extracted from selectBinaryALU, where they sat between the mask-construction
+// row and the byte-replace row; the bodies are unchanged.
+bool LGGPUDAGToDAGISel::selectBFENarrowALU(SDNode *N) {
+  const EVT VT = N->getValueType(0);
+  if (VT != MVT::i32)
+    return false;
+  if (N->getOpcode() == ISD::AND) {
+    // Logical shift followed by a contiguous low-bit mask is unsigned
+    // extraction.  BFE sources are value, offset, width (not a bit mask).
+    SDValue Shift = N->getOperand(0);
+    auto *Mask = dyn_cast<ConstantSDNode>(N->getOperand(1));
+    if (!Mask) {
+      Shift = N->getOperand(1);
+      Mask = dyn_cast<ConstantSDNode>(N->getOperand(0));
+    }
+    if (Mask && Shift.getOpcode() == ISD::SRL &&
+        Shift.getNode()->hasOneUse()) {
+      uint32_t Bits = uint32_t(Mask->getZExtValue());
+      // Width is encoded modulo 32, so a full-width mask must retain its
+      // ordinary shift.  Zero is folded earlier; non-contiguous masks are
+      // not extraction and must keep their AND.
+      if (Bits && Bits != 0xffffffffu && (Bits & (Bits + 1)) == 0) {
+        unsigned Width = 0;
+        for (uint32_t Remaining = Bits; Remaining; Remaining >>= 1)
+          ++Width;
+        selectBFE(N, LGGPU::V_BFE_U32, Shift.getOperand(0),
+                  Shift.getOperand(1), Width);
+        return true;
+      }
+    }
+    return false;
+  }
+  if (N->getOpcode() == ISD::SRA) {
+    // Some widths remain a shift chain instead of SIGN_EXTEND_INREG:
+    // ashr(shl(ashr(value,offset),K),K) extends a field of width 32-K.
+    SDValue Left = N->getOperand(0);
+    auto *RightCount = dyn_cast<ConstantSDNode>(N->getOperand(1));
+    if (Left.getOpcode() == ISD::SHL && Left.getNode()->hasOneUse() &&
+        RightCount && RightCount->getZExtValue() > 0 &&
+        RightCount->getZExtValue() < 32) {
+      auto *LeftCount = dyn_cast<ConstantSDNode>(Left.getOperand(1));
+      SDValue Shift = Left.getOperand(0);
+      if (LeftCount && LeftCount->getZExtValue() == RightCount->getZExtValue() &&
+          Shift.getOpcode() == ISD::SRA && Shift.getNode()->hasOneUse()) {
+        selectBFE(N, LGGPU::V_BFE_I32, Shift.getOperand(0),
+                  Shift.getOperand(1), 32 - RightCount->getZExtValue());
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // `((1 << width) - 1) << offset`: a contiguous mask, which is one BFM whose
 // sources are width then offset.  Both IR shifts are poison at counts >= 32, so
 // the row's modulo-32 counts agree on every defined input; the scalar row is
@@ -6448,49 +6507,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectMaskConstructALU(N))
     return true;
-  if (N->getOpcode() == ISD::AND && VT == MVT::i32) {
-    // Logical shift followed by a contiguous low-bit mask is unsigned
-    // extraction.  BFE sources are value, offset, width (not a bit mask).
-    SDValue Shift = N->getOperand(0);
-    auto *Mask = dyn_cast<ConstantSDNode>(N->getOperand(1));
-    if (!Mask) {
-      Shift = N->getOperand(1);
-      Mask = dyn_cast<ConstantSDNode>(N->getOperand(0));
-    }
-    if (Mask && Shift.getOpcode() == ISD::SRL &&
-        Shift.getNode()->hasOneUse()) {
-      uint32_t Bits = uint32_t(Mask->getZExtValue());
-      // Width is encoded modulo 32, so a full-width mask must retain its
-      // ordinary shift.  Zero is folded earlier; non-contiguous masks are
-      // not extraction and must keep their AND.
-      if (Bits && Bits != 0xffffffffu && (Bits & (Bits + 1)) == 0) {
-        unsigned Width = 0;
-        for (uint32_t Remaining = Bits; Remaining; Remaining >>= 1)
-          ++Width;
-        selectBFE(N, LGGPU::V_BFE_U32, Shift.getOperand(0),
-                  Shift.getOperand(1), Width);
-        return true;
-      }
-    }
-  }
-  if (N->getOpcode() == ISD::SRA && VT == MVT::i32) {
-    // Some widths remain a shift chain instead of SIGN_EXTEND_INREG:
-    // ashr(shl(ashr(value,offset),K),K) extends a field of width 32-K.
-    SDValue Left = N->getOperand(0);
-    auto *RightCount = dyn_cast<ConstantSDNode>(N->getOperand(1));
-    if (Left.getOpcode() == ISD::SHL && Left.getNode()->hasOneUse() &&
-        RightCount && RightCount->getZExtValue() > 0 &&
-        RightCount->getZExtValue() < 32) {
-      auto *LeftCount = dyn_cast<ConstantSDNode>(Left.getOperand(1));
-      SDValue Shift = Left.getOperand(0);
-      if (LeftCount && LeftCount->getZExtValue() == RightCount->getZExtValue() &&
-          Shift.getOpcode() == ISD::SRA && Shift.getNode()->hasOneUse()) {
-        selectBFE(N, LGGPU::V_BFE_I32, Shift.getOperand(0),
-                  Shift.getOperand(1), 32 - RightCount->getZExtValue());
-        return true;
-      }
-    }
-  }
+  if (selectBFENarrowALU(N))
+    return true;
   if (N->getOpcode() == ISD::OR && VT == MVT::i32) {
     // Replace one byte while preserving the other three. PACK8 takes
     // value, byte index, original word; it saturates the full value.
