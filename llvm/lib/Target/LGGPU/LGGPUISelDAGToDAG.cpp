@@ -224,6 +224,7 @@ private:
   bool selectThreeSourceMinMaxALU(SDNode *N);
   bool selectReverseImmediateShiftALU(SDNode *N);
   bool selectMinMaxImmediateALU(SDNode *N);
+  bool selectHighMulImmediateALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6154,6 +6155,55 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// High multiply against a literal: `v_mul_hi_imm_u32` / `_i32` keep the literal in
+// IK32 like the other immediate rows, so the constant no longer needs a VGPR of its
+// own.  That is the vendor's word for `mulhu(a, 5)` / `mulhs(a, 7)`
+// (`v_mul_hi.imm.u32 p0, v0, v0, 0x5`).  Both ops are commutative, so a constant on
+// either side is the literal -- the operand order is checked explicitly rather than
+// relying on the constant-to-the-right canonicalisation -- and a negative literal
+// keeps its two's-complement bits (`mulhs(a, -5)` -> IK32 0xfffffffb), which is what
+// the vendor prints as `0xfffffffffffffffb`.
+//
+// Extracted from selectBinaryALU, where it sat between the min/max immediate row
+// and the general immediate rows; body unchanged.
+bool LGGPUDAGToDAGISel::selectHighMulImmediateALU(SDNode *N) {
+  if (N->getValueType(0) != MVT::i32)
+    return false;
+  if (N->getOpcode() != ISD::MULHU && N->getOpcode() != ISD::MULHS)
+    return false;
+  {
+    // High multiply against a literal: `v_mul_hi_imm_u32` / `_i32` keep the
+    // literal in IK32 like the other immediate rows, so the constant no
+    // longer needs a VGPR of its own.  That is the vendor's word for
+    // `mulhu(a, 5)` / `mulhs(a, 7)` (`v_mul_hi.imm.u32 p0, v0, v0, 0x5`).
+    // Both ops are commutative, so a constant on either side is the literal;
+    // the operand order is checked explicitly rather than relying on the
+    // constant-to-the-right canonicalisation.  A negative literal keeps its
+    // two's-complement bits (`mulhs(a, -5)` -> IK32 0xfffffffb), which is what
+    // the vendor prints as `0xfffffffffffffffb`.
+    SDValue A = N->getOperand(0), B = N->getOperand(1);
+    auto *Literal = dyn_cast<ConstantSDNode>(B);
+    SDValue Src = A;
+    if (!Literal) {
+      Literal = dyn_cast<ConstantSDNode>(A);
+      Src = B;
+    }
+    if (Literal && Literal->getValueType(0) == MVT::i32) {
+      unsigned Opcode = N->getOpcode() == ISD::MULHU
+                            ? LGGPU::V_MUL_HI_IMM_U32
+                            : LGGPU::V_MUL_HI_IMM_I32;
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), Src,
+          CurDAG->getTargetConstant(uint32_t(Literal->getZExtValue()), DL,
+                                    MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
 // min/max with one constant source: the literal lives in IK32 and the other source
 // stays in a VGPR.  Min/max are symmetric, so the constant may be either operand.
 //
@@ -7225,37 +7275,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectMinMaxImmediateALU(N))
     return true;
-  if (VT == MVT::i32 &&
-      (N->getOpcode() == ISD::MULHU || N->getOpcode() == ISD::MULHS)) {
-    // High multiply against a literal: `v_mul_hi_imm_u32` / `_i32` keep the
-    // literal in IK32 like the other immediate rows, so the constant no
-    // longer needs a VGPR of its own.  That is the vendor's word for
-    // `mulhu(a, 5)` / `mulhs(a, 7)` (`v_mul_hi.imm.u32 p0, v0, v0, 0x5`).
-    // Both ops are commutative, so a constant on either side is the literal;
-    // the operand order is checked explicitly rather than relying on the
-    // constant-to-the-right canonicalisation.  A negative literal keeps its
-    // two's-complement bits (`mulhs(a, -5)` -> IK32 0xfffffffb), which is what
-    // the vendor prints as `0xfffffffffffffffb`.
-    SDValue A = N->getOperand(0), B = N->getOperand(1);
-    auto *Literal = dyn_cast<ConstantSDNode>(B);
-    SDValue Src = A;
-    if (!Literal) {
-      Literal = dyn_cast<ConstantSDNode>(A);
-      Src = B;
-    }
-    if (Literal && Literal->getValueType(0) == MVT::i32) {
-      unsigned Opcode = N->getOpcode() == ISD::MULHU
-                            ? LGGPU::V_MUL_HI_IMM_U32
-                            : LGGPU::V_MUL_HI_IMM_I32;
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32), Src,
-          CurDAG->getTargetConstant(uint32_t(Literal->getZExtValue()), DL,
-                                    MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
-      return true;
-    }
-  }
+  if (selectHighMulImmediateALU(N))
+    return true;
   if (VT == MVT::i32) {
     // The immediate rows all have the same simple shape: one VGPR source
     // and one full 32-bit literal.  Keep this after the NOT/XNOR patterns
