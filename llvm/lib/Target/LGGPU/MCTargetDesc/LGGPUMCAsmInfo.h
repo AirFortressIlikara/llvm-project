@@ -17,6 +17,10 @@ class Triple;
 class LGGPUMCAsmInfo : public MCAsmInfo {
 public:
   explicit LGGPUMCAsmInfo(const Triple &TT, const MCTargetOptions &Options);
+
+  /// True for an executable section, so that `.p2align` fills with NOPs instead
+  /// of the fill value.  See the definition for why this target has to answer.
+  bool useCodeAlign(const MCSection &Sec) const override;
 };
 }  // namespace llvm
 

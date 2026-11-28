@@ -133,21 +133,45 @@ public:
 };
 } // namespace
 
-// ELF writer with a placeholder e_machine: object emission is not part of the
-// phase-1 acceptance path (llvm-mc text mode only needs a non-null writer),
-// the real machine number follows with the KCD code-object work.
+// ELF objects carry a real machine number now.  It used to be a placeholder 0
+// ("object emission is not part of the phase-1 acceptance path"), but every gate
+// here emits objects (`llc -filetype=obj`), and an e_machine of 0 tells a reader
+// the file is for no machine at all: `readelf -h` printed "系统架构: 无" and any
+// standard ELF consumer rejects the object as unrecognisable.
+//
+// 0x10b is what the vendor code objects use.  Observed in
+// work/vendor-tensile/SS_UA_Ailk_Bljk.co, whose ELF header reads
+// e_machine = 0x10b, elf_type = DYN, EI_OSABI = 0x2b -- the same number the
+// ISA-level work in this repository has been reading out of those files.
+//
+// The OSABI stays 0 (System V) rather than copying 0x2b: the vendor sets a
+// private OSABI, and a private value is what makes a file unreadable to readelf
+// and llvm-objdump.  Nothing in our path needs it, and keeping System V costs
+// nothing we can observe.
 std::unique_ptr<MCObjectTargetWriter>
 llvm::createLGGPUELFObjectWriter(bool Is64Bit) {
   class LGGPUELFObjectWriter : public MCELFObjectTargetWriter {
   public:
     explicit LGGPUELFObjectWriter(bool Is64Bit)
-        : MCELFObjectTargetWriter(Is64Bit, /*OSABI=*/0, /*EMachine=*/0,
+        : MCELFObjectTargetWriter(Is64Bit, /*OSABI=*/0, /*EMachine=*/0x10b,
                                   /*HasRelocationAddend=*/true) {}
-    unsigned getRelocType(const MCFixup & /*Fixup*/, const MCValue & /*Target*/,
-                          bool /*IsPCRel*/) const override {
+    unsigned getRelocType(const MCFixup &Fixup, const MCValue &Target,
+                          bool IsPCRel) const override {
       // Supported branches/local differences resolve in this object.
       // External linking relocations remain outside the current target ABI.
-      return 0;
+      //
+      // Returning 0 used to be the answer for *every* relocation, and 0 is
+      // R_*_NONE: an object that needed a relocation would have got an entry
+      // that no linker applies, so the reference would silently become zero
+      // instead of failing.  Name the case instead; the gates show no shape
+      // reaches it, because every branch and local literal is resolved here.
+      report_fatal_error("no relocation is modelled for this target: the object "
+                         "cannot express a reference that ELF has to resolve "
+                         "(external symbol or cross-section difference)",
+                         /*GenCrashDiag=*/false);
+      (void)Fixup;
+      (void)Target;
+      (void)IsPCRel;
     }
   };
   return std::make_unique<LGGPUELFObjectWriter>(Is64Bit);
