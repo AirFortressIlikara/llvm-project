@@ -1790,7 +1790,15 @@ public:
       // Static mode keeps the compile-time constants it always had, so the
       // default path is untouched.
       Value *DynamicBase = nullptr;
-      if (Dynamic && !KernargIntrinsic) {
+      // Created whether or not the kernarg intrinsic is in use.  The intrinsic
+      // path materialises its own base in the selector (dynamicFlatAddress), but
+      // every ordinary argument use goes through argumentAddress below, and with
+      // Dynamic set and this value null that lambda falls back to
+      // KernelArgumentBase -- which ABI 6 leaves at zero, so the kernel read its
+      // arguments from absolute offset 0 and the first 64-bit pointer load
+      // faulted at address 0 (D41, journal/lg200/abi6-phase3-simt-and-torch-20261128.md
+      // section 11).
+      if (Dynamic) {
         IRBuilder<> EntryBuilder(&*F.getEntryBlock().getFirstInsertionPt());
         DynamicBase = createLGGPUDynamicKernargBase(EntryBuilder);
       }
@@ -1813,6 +1821,10 @@ public:
             if (BeforeBase)
               B.SetInsertPoint(BaseInst->getNextNode());
           }
+          // One shared base, created at the top of the entry block.  Re-reading
+          // the pair per use was measured too: it bloats the image (31528 B,
+          // 148 sm spills) and lands in the same slow shape, so the base stays
+          // a single value.
           return B.CreateAdd(DynamicBase, B.getInt64(Byte));
         }
         return ConstantInt::get(Type::getInt64Ty(F.getContext()),
