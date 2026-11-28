@@ -220,6 +220,7 @@ private:
   bool selectSubFamilyALU(SDNode *N);
   bool selectComplementFormsALU(SDNode *N);
   bool selectFractALU(SDNode *N);
+  bool selectMedianOfThreeALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6150,6 +6151,78 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// median(a,b,c) = max(min(a,b), min(max(a,b),c)), which is one MED3 row.  The whole
+// expression has to match, including the same unordered (a,b) pair in both inner
+// calls: a shorter test could discard an unrelated IR input.  Either child of a
+// commutative min/max may come first.  For f32 every inner call must waive NaN and
+// signed-zero corner cases too, because our hardware inputs are finite and nonzero
+// and those semantics stay unclaimed.
+//
+// The f32 flag guard just above stays in the caller: it *rejects* the node rather
+// than selecting it, so it cannot become part of this helper without changing what
+// selectBinaryALU answers for an FMINNUM it does not match.
+//
+// Extracted from selectBinaryALU, where it sat between the fractional-part row and
+// the min/max rows; body unchanged.
+bool LGGPUDAGToDAGISel::selectMedianOfThreeALU(SDNode *N) {
+  const EVT VT = N->getValueType(0);
+  if (N->getOpcode() != ISD::SMAX && N->getOpcode() != ISD::UMAX &&
+      N->getOpcode() != ISD::FMAXNUM)
+    return false;
+  {
+    // median(a,b,c) = max(min(a,b), min(max(a,b),c)).  Match the complete
+    // expression, including the same unordered (a,b) pair in both inner
+    // calls.  A shorter test could accidentally discard an unrelated IR
+    // input.  Either child of a commutative min/max may appear first.
+    const unsigned MinOp = N->getOpcode() == ISD::SMAX ? ISD::SMIN
+                           : N->getOpcode() == ISD::UMAX ? ISD::UMIN
+                                                             : ISD::FMINNUM;
+    const unsigned MedOp = N->getOpcode() == ISD::SMAX ? LGGPU::V_MED3_I32
+                           : N->getOpcode() == ISD::UMAX ? LGGPU::V_MED3_U32
+                                                             : LGGPU::V_MED3_F32;
+    for (unsigned LoIndex = 0; LoIndex != 2; ++LoIndex) {
+      SDValue Lo = N->getOperand(LoIndex);
+      SDValue Cap = N->getOperand(1 - LoIndex);
+      if (Lo.getOpcode() != MinOp || Cap.getOpcode() != MinOp ||
+          !Lo.getNode()->hasOneUse() || !Cap.getNode()->hasOneUse())
+        continue;
+      for (unsigned HiIndex = 0; HiIndex != 2; ++HiIndex) {
+        SDValue Hi = Cap.getOperand(HiIndex);
+        SDValue Third = Cap.getOperand(1 - HiIndex);
+        if (Hi.getOpcode() != N->getOpcode() ||
+            !Hi.getNode()->hasOneUse())
+          continue;
+        SDValue A = Lo.getOperand(0), B = Lo.getOperand(1);
+        bool SamePair =
+            (Hi.getOperand(0) == A && Hi.getOperand(1) == B) ||
+            (Hi.getOperand(0) == B && Hi.getOperand(1) == A);
+        if (!SamePair)
+          continue;
+        // The outer f32 guard was checked above.  Every inner call must
+        // waive NaN and signed-zero corner cases too; our hardware inputs
+        // are finite and nonzero, so those semantics remain unclaimed.
+        if (VT == MVT::f32) {
+          auto HasFiniteFlags = [](SDValue Value) {
+            const SDNodeFlags Flags = Value.getNode()->getFlags();
+            return Flags.hasNoNaNs() && Flags.hasNoSignedZeros();
+          };
+          if (!HasFiniteFlags(Lo) || !HasFiniteFlags(Cap) ||
+              !HasFiniteFlags(Hi))
+            continue;
+        }
+        SDLoc DL(N);
+        SDValue Ops[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B, Third,
+            CurDAG->getTargetConstant(0, DL, MVT::i32),
+            CurDAG->getTargetConstant(0, DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(MedOp, DL, VT, Ops));
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // `x ^ 0xffffffff` is bitwise NOT, and when the complemented value is itself one
 // binary operation the whole thing is that operation's complemented row: NAND,
 // NOR, XNOR.  The scalar forms need both original inputs to be explicit uniform
@@ -6969,58 +7042,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     if (!Flags.hasNoNaNs() || !Flags.hasNoSignedZeros())
       return false;
   }
-  if (N->getOpcode() == ISD::SMAX || N->getOpcode() == ISD::UMAX ||
-      N->getOpcode() == ISD::FMAXNUM) {
-    // median(a,b,c) = max(min(a,b), min(max(a,b),c)).  Match the complete
-    // expression, including the same unordered (a,b) pair in both inner
-    // calls.  A shorter test could accidentally discard an unrelated IR
-    // input.  Either child of a commutative min/max may appear first.
-    const unsigned MinOp = N->getOpcode() == ISD::SMAX ? ISD::SMIN
-                           : N->getOpcode() == ISD::UMAX ? ISD::UMIN
-                                                             : ISD::FMINNUM;
-    const unsigned MedOp = N->getOpcode() == ISD::SMAX ? LGGPU::V_MED3_I32
-                           : N->getOpcode() == ISD::UMAX ? LGGPU::V_MED3_U32
-                                                             : LGGPU::V_MED3_F32;
-    for (unsigned LoIndex = 0; LoIndex != 2; ++LoIndex) {
-      SDValue Lo = N->getOperand(LoIndex);
-      SDValue Cap = N->getOperand(1 - LoIndex);
-      if (Lo.getOpcode() != MinOp || Cap.getOpcode() != MinOp ||
-          !Lo.getNode()->hasOneUse() || !Cap.getNode()->hasOneUse())
-        continue;
-      for (unsigned HiIndex = 0; HiIndex != 2; ++HiIndex) {
-        SDValue Hi = Cap.getOperand(HiIndex);
-        SDValue Third = Cap.getOperand(1 - HiIndex);
-        if (Hi.getOpcode() != N->getOpcode() ||
-            !Hi.getNode()->hasOneUse())
-          continue;
-        SDValue A = Lo.getOperand(0), B = Lo.getOperand(1);
-        bool SamePair =
-            (Hi.getOperand(0) == A && Hi.getOperand(1) == B) ||
-            (Hi.getOperand(0) == B && Hi.getOperand(1) == A);
-        if (!SamePair)
-          continue;
-        // The outer f32 guard was checked above.  Every inner call must
-        // waive NaN and signed-zero corner cases too; our hardware inputs
-        // are finite and nonzero, so those semantics remain unclaimed.
-        if (VT == MVT::f32) {
-          auto HasFiniteFlags = [](SDValue Value) {
-            const SDNodeFlags Flags = Value.getNode()->getFlags();
-            return Flags.hasNoNaNs() && Flags.hasNoSignedZeros();
-          };
-          if (!HasFiniteFlags(Lo) || !HasFiniteFlags(Cap) ||
-              !HasFiniteFlags(Hi))
-            continue;
-        }
-        SDLoc DL(N);
-        SDValue Ops[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B, Third,
-            CurDAG->getTargetConstant(0, DL, MVT::i32),
-            CurDAG->getTargetConstant(0, DL, MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(MedOp, DL, VT, Ops));
-        return true;
-      }
-    }
-  }
+  if (selectMedianOfThreeALU(N))
+    return true;
   if (N->getOpcode() == ISD::SMIN || N->getOpcode() == ISD::SMAX ||
       N->getOpcode() == ISD::UMIN || N->getOpcode() == ISD::UMAX ||
       N->getOpcode() == ISD::FMINNUM || N->getOpcode() == ISD::FMAXNUM) {
