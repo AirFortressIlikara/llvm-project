@@ -211,6 +211,7 @@ private:
   bool selectPackedHalfOr(SDNode *N);
   bool selectMul24Rows(SDNode *N);
   bool selectBitSelectALU(SDNode *N);
+  bool selectMaskConstructALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6141,6 +6142,65 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// `((1 << width) - 1) << offset`: a contiguous mask, which is one BFM whose
+// sources are width then offset.  Both IR shifts are poison at counts >= 32, so
+// the row's modulo-32 counts agree on every defined input; the scalar row is
+// taken when both counts are explicit first-lane values.
+//
+// Extracted from selectBinaryALU, where it sat between the narrow/shift rows and
+// the AND rows; the body is unchanged.
+bool LGGPUDAGToDAGISel::selectMaskConstructALU(SDNode *N) {
+  if (N->getOpcode() != ISD::SHL || N->getValueType(0) != MVT::i32)
+    return false;
+  {
+    // ((1 << width) - 1) << offset constructs a contiguous mask.  DAG
+    // combines may represent the subtraction as addition of all ones.
+    // BFM's first source is width, second offset; both IR shifts are
+    // poison at counts >=32, so the row's modulo-32 counts agree on every
+    // defined input.  Require the complete expression and literal one.
+    SDValue Low = N->getOperand(0);
+    if ((Low.getOpcode() == ISD::ADD || Low.getOpcode() == ISD::SUB) &&
+        Low.getNode()->hasOneUse()) {
+      SDValue OneShift = Low.getOperand(0);
+      auto *Literal = dyn_cast<ConstantSDNode>(Low.getOperand(1));
+      if (!Literal && Low.getOpcode() == ISD::ADD) {
+        Literal = dyn_cast<ConstantSDNode>(Low.getOperand(0));
+        OneShift = Low.getOperand(1);
+      }
+      bool MinusOne = Literal &&
+          (Low.getOpcode() == ISD::SUB ? Literal->getZExtValue() == 1
+                                     : Literal->isAllOnes());
+      if (MinusOne && OneShift.getOpcode() == ISD::SHL &&
+          OneShift.getNode()->hasOneUse()) {
+        auto *One = dyn_cast<ConstantSDNode>(OneShift.getOperand(0));
+        if (One && One->getZExtValue() == 1) {
+          SDLoc DL(N);
+          SDValue Width = OneShift.getOperand(1);
+          SDValue Offset = N->getOperand(1);
+          if (isFirstLaneValue(Width) && isFirstLaneValue(Offset)) {
+            // The scalar row has the same width,offset order. Both counts
+            // must be explicit uniform values; the full mask shape above
+            // prevents folding a different subtraction into this operation.
+            SDValue Ops[] = {Width, Offset};
+            ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_BFM_B32, DL,
+                                                  MVT::i32, Ops));
+            return true;
+          }
+          SDValue Ops[] = {
+              CurDAG->getRegister(LGGPU::P0, MVT::i32),
+              OneShift.getOperand(1), N->getOperand(1),
+              CurDAG->getTargetConstant(0, DL, MVT::i32),
+              CurDAG->getTargetConstant(0, DL, MVT::i32)};
+          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_BFM_B32, DL,
+                                                MVT::i32, Ops));
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 // The low and high MUL24 rows.  Both require each operand to narrow explicitly
 // to the same 24-bit domain; the low row tries the unsigned domain first and
 // then the signed one, the high row takes the signedness from the operation.
@@ -6386,52 +6446,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectMul24Rows(N))
     return true;
-  if (N->getOpcode() == ISD::SHL && VT == MVT::i32) {
-    // ((1 << width) - 1) << offset constructs a contiguous mask.  DAG
-    // combines may represent the subtraction as addition of all ones.
-    // BFM's first source is width, second offset; both IR shifts are
-    // poison at counts >=32, so the row's modulo-32 counts agree on every
-    // defined input.  Require the complete expression and literal one.
-    SDValue Low = N->getOperand(0);
-    if ((Low.getOpcode() == ISD::ADD || Low.getOpcode() == ISD::SUB) &&
-        Low.getNode()->hasOneUse()) {
-      SDValue OneShift = Low.getOperand(0);
-      auto *Literal = dyn_cast<ConstantSDNode>(Low.getOperand(1));
-      if (!Literal && Low.getOpcode() == ISD::ADD) {
-        Literal = dyn_cast<ConstantSDNode>(Low.getOperand(0));
-        OneShift = Low.getOperand(1);
-      }
-      bool MinusOne = Literal &&
-          (Low.getOpcode() == ISD::SUB ? Literal->getZExtValue() == 1
-                                     : Literal->isAllOnes());
-      if (MinusOne && OneShift.getOpcode() == ISD::SHL &&
-          OneShift.getNode()->hasOneUse()) {
-        auto *One = dyn_cast<ConstantSDNode>(OneShift.getOperand(0));
-        if (One && One->getZExtValue() == 1) {
-          SDLoc DL(N);
-          SDValue Width = OneShift.getOperand(1);
-          SDValue Offset = N->getOperand(1);
-          if (isFirstLaneValue(Width) && isFirstLaneValue(Offset)) {
-            // The scalar row has the same width,offset order. Both counts
-            // must be explicit uniform values; the full mask shape above
-            // prevents folding a different subtraction into this operation.
-            SDValue Ops[] = {Width, Offset};
-            ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_BFM_B32, DL,
-                                                  MVT::i32, Ops));
-            return true;
-          }
-          SDValue Ops[] = {
-              CurDAG->getRegister(LGGPU::P0, MVT::i32),
-              OneShift.getOperand(1), N->getOperand(1),
-              CurDAG->getTargetConstant(0, DL, MVT::i32),
-              CurDAG->getTargetConstant(0, DL, MVT::i32)};
-          ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_BFM_B32, DL,
-                                                MVT::i32, Ops));
-          return true;
-        }
-      }
-    }
-  }
+  if (selectMaskConstructALU(N))
+    return true;
   if (N->getOpcode() == ISD::AND && VT == MVT::i32) {
     // Logical shift followed by a contiguous low-bit mask is unsigned
     // extraction.  BFE sources are value, offset, width (not a bit mask).
