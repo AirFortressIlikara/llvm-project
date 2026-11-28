@@ -57,6 +57,19 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
     Reserved.set(Reg);
     markSuperRegs(Reserved, Reg);
   }
+  // ABI 6 reads the argument record's base from s6:s7, which the dispatch
+  // preloads from STSCFG(0x58,2); the geometry record is read as an offset from
+  // the same pair. Both halves are ABI inputs for the whole kernel: the reads
+  // are physical-register reads with no declared def, so the allocator must
+  // never hand them out as scratch (measured pair: journal/lg200/
+  // abi6-gate0-kernarg-sgpr-20261128.md). ABI 5 keeps them allocatable, which is
+  // why this is conditional rather than global.
+  if (MF.getFunction().hasFnAttribute("lggpu-opencl-kernarg-dynamic")) {
+    for (unsigned Reg : {LGGPU::S6, LGGPU::S7}) {
+      Reserved.set(Reg);
+      markSuperRegs(Reserved, Reg);
+    }
+  }
   // The explicit native OpenCL v3 contract supplies seven uniform geometry
   // words in high VGPRs. Keep their aliases out of the allocator as well.
   if (MF.getFunction().hasFnAttribute("lggpu-opencl-geometry")) {

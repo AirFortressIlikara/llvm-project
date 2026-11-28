@@ -471,9 +471,20 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
   EntryMBB.addLiveIn(LGGPU::S21);
 
   const Function &F = MF.getFunction();
+  // ABI 6: s6-s7 hold the kernarg base the dispatch preloaded, and the geometry
+  // record is addressed as an offset from that pair (journal/lg200/
+  // abi6-gate0-kernarg-sgpr-20261128.md). Both halves are execution inputs, so
+  // the verifier has to see them as entry live-ins; getReservedRegs keeps the
+  // allocator away from them in this mode.
+  if (F.hasFnAttribute("lggpu-opencl-kernarg-dynamic")) {
+    EntryMBB.addLiveIn(LGGPU::S6);
+    EntryMBB.addLiveIn(LGGPU::S7);
+  }
   if (F.hasFnAttribute("lggpu-opencl-kernarg-base")) {
-    uint64_t Base;
-    if (F.getFnAttribute("lggpu-opencl-kernarg-base").getValueAsString().getAsInteger(10, Base))
+    const bool Dynamic = F.hasFnAttribute("lggpu-opencl-kernarg-dynamic");
+    uint64_t Base = 0;
+    if (!Dynamic &&
+        F.getFnAttribute("lggpu-opencl-kernarg-base").getValueAsString().getAsInteger(10, Base))
       report_fatal_error("invalid native OpenCL argument-buffer address", false);
     // Match Rusticl's naturally aligned public argument record. Offsets refer
     // to original IR arguments; PartOffset keeps legalization pieces tied to
@@ -497,6 +508,13 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
         InVals.push_back(DAG.getUNDEF(Arg.VT));
         continue;
       }
+      // ABI 6 turns every used argument into a load through the dynamic base, so
+      // a used argument arriving here means that rewrite did not happen and a
+      // fixed address would be wrong on every slot but one. Refuse by name.
+      if (Dynamic)
+        report_fatal_error("LGGPU ABI 6 leaves a used argument for "
+                           "LowerFormalArguments; the OpenCL lowering must "
+                           "replace all of them", false);
       if (Arg.OrigArgIndex >= Offsets.size())
         report_fatal_error("invalid native buffer argument index", false);
       // Private arguments of narrow integer or vector type are laid out by the

@@ -167,6 +167,75 @@ static cl::opt<bool> KernargIntrinsic(
 static cl::opt<uint64_t> KernelArgumentBase("lggpu-opencl-kernarg-base", cl::Hidden,
     cl::desc("Native OpenCL argument-buffer GPU address"), cl::init(0));
 
+// ABI 6: do not bake the argument record's address into the code. The firmware
+// preloads the kernarg VA from the dispatch packet's STSCFG(0x58,2) word into
+// s6:s7 before the shader starts, and the same code object then runs on any of
+// the launcher's ring slots. Measured on the board for slot 0 and slot 1 in
+// journal/lg200/abi6-gate0-kernarg-sgpr-20261128.md: slot 0 read back
+// s6:s7 = 0x00010000:0x00000007 and slot 1 0x00080000:0x00000007, i.e. exactly
+// di.kernarg_va. With this on, every argument and the geometry record are
+// addressed as s6:s7 + offset, and the absolute base options below must not be
+// used in the same compilation.
+static cl::opt<bool> KernargDynamic(
+    "lggpu-opencl-kernarg-dynamic", cl::Hidden,
+    cl::desc("Native OpenCL ABI 6: kernarg base comes from s6:s7 at run time"),
+    cl::init(false));
+
+// Byte offset of the public argument record from the preloaded base. The
+// launcher puts the kernel's arguments at KARG_VA + 0x800
+// (lggpu_kcd_launch.h: LGGPU_KCD_KI_COPY_OFF).
+static cl::opt<uint64_t> KernargOffset(
+    "lggpu-opencl-kernarg-offset", cl::Hidden,
+    cl::desc("ABI 6: byte offset of the argument record from s6:s7"),
+    cl::init(0x800));
+
+// Byte offset of the uniform geometry record from the *argument record*. The
+// record sits inside the same kernarg blob at (public argument size - 100), so
+// the driver passes `kernarg_size - 100` here and the backend adds
+// KernargOffset to get the offset from s6:s7.
+static cl::opt<uint64_t> GeometryOffset(
+    "lggpu-opencl-geometry-offset", cl::Hidden,
+    cl::desc("ABI 6: byte offset of the geometry record from the argument record"),
+    cl::init(0));
+
+// ABI 6 has no absolute per-lane workspace address. The SIMT logical-PC
+// scheduler needs one, so asking for it in dynamic mode is refused by name
+// rather than given a wrong address.
+static cl::opt<uint64_t> WorkspaceOffset(
+    "lggpu-opencl-workspace-offset", cl::Hidden,
+    cl::desc("ABI 6: byte offset of the per-lane workspace from s6:s7"),
+    cl::init(0));
+
+/// ABI 6: the argument record's base, read from the SGPR pair the dispatch
+/// preloads. Two 32-bit reads are how the ISA exposes a user SGPR without a
+/// scalar destination, and GetSGPR is the already-tested path for that (journal
+/// section 764). The value is per-dispatch, not per-work-item: the same two
+/// numbers arrive in every lane, so the loads through it stay uniform and the
+/// wide-load merge keeps working.
+///
+/// The calls are side-effecting by contract, so this is created once, at the top
+/// of the entry block, and every argument shares the value. That also keeps the
+/// per-group loop from re-reading s6:s7 at every iteration: the group-loop pass
+/// only hoists loop-invariant *loads*, and it must not move a side-effecting
+/// read.
+static Value *createDynamicKernargBase(Function &F) {
+  Function *Read = Intrinsic::getOrInsertDeclaration(F.getParent(),
+                                                     Intrinsic::lggpu_getsgpr);
+  IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
+  Value *Lo = B.CreateCall(Read, B.getInt32(6));
+  Value *Hi = B.CreateCall(Read, B.getInt32(7));
+  markLGGPUUniform(cast<Instruction>(Lo));
+  markLGGPUUniform(cast<Instruction>(Hi));
+  // s6 is the low word: the dispatch packet's kernarg VA is little-endian in
+  // that pair (Gate 0 read back 0x00010000:0x00000007 for 0x700010000).
+  Value *Lo64 = B.CreateZExt(Lo, B.getInt64Ty());
+  Value *Hi64 = B.CreateShl(B.CreateZExt(Hi, B.getInt64Ty()), 32);
+  Value *Base = B.CreateOr(Lo64, Hi64);
+  if (auto *Inst = dyn_cast<Instruction>(Base))
+    markLGGPUUniform(Inst);
+  return Base;
+}
+
 // v5 only: absolute GPU address of the uniform geometry record that follows
 // the naturally aligned public arguments. Zero keeps the v3/v4 register
 // contract. The record layout is fixed by Mesa's lggpu_native.h and written by
@@ -1327,9 +1396,29 @@ public:
       return false;
     if (OneGroup && NativeGeometry)
       reportUnsupported(F, "select exactly one LGGPU OpenCL ABI");
-    bool LoadGeometry = NativeGeometry && GeometryBase != 0;
+    // ABI 6 replaces the compile-time argument/geometry base with s6:s7. The
+    // absolute and dynamic forms describe the same bytes, so asking for both is
+    // a contradiction, not a merge.
+    const bool Dynamic = KernargDynamic;
+    if (Dynamic && (KernelArgumentBase || GeometryBase))
+      reportUnsupported(F,
+                        "dynamic kernarg base cannot be combined with an "
+                        "absolute -lggpu-opencl-{kernarg,geometry}-base");
+    if (Dynamic && WorkspaceOffset)
+      reportUnsupported(F,
+                        "ABI 6 SIMT workspace has no runtime base: build this "
+                        "kernel without -lggpu-opencl-workspace-offset (the "
+                        "logical-PC scheduler needs an absolute address)");
+    if (Dynamic && !NativeGeometry)
+      reportUnsupported(F, "ABI 6 requires the native OpenCL kernel ABI");
+    if (Dynamic && KernargIntrinsic)
+      reportUnsupported(F,
+                        "ABI 6 reads arguments through the dynamic base; build "
+                        "without -lggpu-opencl-kernarg-intrinsic");
+    bool LoadGeometry =
+        NativeGeometry && (GeometryBase != 0 || (Dynamic && GeometryOffset != 0));
     bool LegacyGeometry = NativeGeometry && !LoadGeometry;
-    if (LoadGeometry && !KernelArgumentBase)
+    if (LoadGeometry && !(KernelArgumentBase || Dynamic))
       reportUnsupported(F, "v5 geometry requires the native argument-buffer base");
 
     // Buffer arguments are 4096-byte aligned by construction, and the IR does not know it.
@@ -1359,12 +1448,33 @@ public:
     // to the allocator.
     if (LegacyGeometry)
       F.addFnAttr("lggpu-opencl-geometry");
-    if (LoadGeometry)
-      F.addFnAttr("lggpu-opencl-geometry-base", Twine(GeometryBase).str());
-    if (KernelArgumentBase) {
+    if (LoadGeometry) {
+      // Static mode stores the record's absolute GPU address. ABI 6 stores the
+      // same number minus the page base, i.e. the record's offset from s6:s7;
+      // the selector reads it as an offset when the dynamic marker is present
+      // (journal/lg200/abi6-gate0-kernarg-sgpr-20261128.md).
+      const uint64_t GeometryAddress =
+          GeometryBase != 0 ? GeometryBase : KernargOffset + GeometryOffset;
+      F.addFnAttr("lggpu-opencl-geometry-base", Twine(GeometryAddress).str());
+    }
+    if (KernelArgumentBase || Dynamic) {
       if (!NativeGeometry || F.getCallingConv() != CallingConv::SPIR_KERNEL)
         reportUnsupported(F, "buffer arguments require a native OpenCL kernel");
-      F.addFnAttr("lggpu-opencl-kernarg-base", Twine(KernelArgumentBase).str());
+      // The presence of the attribute is what the rest of the backend uses to
+      // recognise the native OpenCL contract (uniformity, atomics, the group
+      // loop, ISel's store fence), so ABI 6 keeps it and adds the dynamic
+      // marker. Its numeric value is meaningless in dynamic mode; every reader
+      // that turns it into an address checks the marker first.
+      const uint64_t StaticBase = KernelArgumentBase;
+      F.addFnAttr("lggpu-opencl-kernarg-base",
+                  Twine(Dynamic ? uint64_t(0) : StaticBase).str());
+      if (Dynamic) {
+        F.addFnAttr("lggpu-opencl-kernarg-dynamic");
+        F.addFnAttr("lggpu-opencl-kernarg-offset", Twine(KernargOffset).str());
+        if (GeometryOffset)
+          F.addFnAttr("lggpu-opencl-geometry-offset",
+                      Twine(GeometryOffset).str());
+      }
       AddedGeometry = true;
       if (WorkspaceBase)
         F.addFnAttr("lggpu-opencl-workspace-base", Twine(WorkspaceBase).str());
@@ -1668,7 +1778,35 @@ public:
         }
       }
     }
-    if (KernelArgumentBase) {
+    if (KernelArgumentBase || Dynamic) {
+      // ABI 6: one runtime base value, shared by every argument read below.
+      // Static mode keeps the compile-time constants it always had, so the
+      // default path is untouched.
+      Value *DynamicBase = Dynamic ? createDynamicKernargBase(F) : nullptr;
+      // Static mode: a constant absolute address, exactly as before. ABI 6: the
+      // same byte offset applied to the preloaded base, so the code object is
+      // independent of which kernarg slot the launcher fills.
+      auto argumentAddress = [&](IRBuilder<> &B, uint64_t Byte) -> Value * {
+        if (DynamicBase) {
+          // The base is created at the top of the entry block. A builder that
+          // was placed at that same point would insert the address *before* the
+          // base it uses, so move it just past the base. A builder sitting at a
+          // later use site already dominates the base and stays where it is.
+          if (auto *BaseInst = dyn_cast<Instruction>(DynamicBase)) {
+            BasicBlock *BB = B.GetInsertBlock();
+            BasicBlock::iterator It = B.GetInsertPoint();
+            const bool BeforeBase =
+                BB == BaseInst->getParent() &&
+                (It == BB->end() || &*It == BaseInst ||
+                 !BaseInst->comesBefore(&*It));
+            if (BeforeBase)
+              B.SetInsertPoint(BaseInst->getNextNode());
+          }
+          return B.CreateAdd(DynamicBase, B.getInt64(Byte));
+        }
+        return ConstantInt::get(Type::getInt64Ty(F.getContext()),
+                                KernelArgumentBase + Byte);
+      };
       const DataLayout &Layout = F.getParent()->getDataLayout();
       SmallVector<uint64_t, 16> Offsets;
       uint64_t Offset = 0;
@@ -1703,8 +1841,7 @@ public:
           // The struct's bytes are the argument: point the parameter at them
           // and let the existing loads read the fields in place.
           IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
-          Value *Address = ConstantInt::get(Type::getInt64Ty(F.getContext()),
-                                            KernelArgumentBase + Byte);
+          Value *Address = argumentAddress(B, Byte);
           Value *Ptr = B.CreateIntToPtr(Address, Ty);
           Arg->replaceAllUsesWith(Ptr);
           // The struct lives in the shared argument record; its field loads are
@@ -1725,8 +1862,7 @@ public:
         // the same claim the align attribute above makes on the argument.
         if (Ty->isPointerTy()) {
           IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
-          Value *Address = ConstantInt::get(Type::getInt64Ty(F.getContext()),
-                                            KernelArgumentBase + Byte);
+          Value *Address = argumentAddress(B, Byte);
           Value *Ptr = B.CreateIntToPtr(Address, B.getPtrTy());
           LoadInst *Load = B.CreateLoad(Ty, Ptr);
           Load->setAlignment(LoadAlign);
@@ -1747,8 +1883,7 @@ public:
           if (auto *Phi = dyn_cast<PHINode>(User))
             Insert = Phi->getIncomingBlock(U)->getTerminator();
           IRBuilder<> B(Insert);
-          Value *Address = ConstantInt::get(Type::getInt64Ty(F.getContext()),
-                                            KernelArgumentBase + Byte);
+          Value *Address = argumentAddress(B, Byte);
           Value *Ptr = B.CreateIntToPtr(Address, B.getPtrTy());
           LoadInst *Load = B.CreateLoad(Ty, Ptr);
           Load->setAlignment(LoadAlign);
