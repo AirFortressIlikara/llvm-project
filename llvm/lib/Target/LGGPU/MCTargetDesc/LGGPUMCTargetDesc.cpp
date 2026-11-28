@@ -106,11 +106,24 @@ public:
 
   bool writeNopData(raw_ostream &OS, uint64_t Count,
                     const MCSubtargetInfo *) const override {
+    // `Count` is a *byte* count, not an instruction count: MCAssembler asks for
+    // exactly the number of bytes the fragment needs.  This loop used to run
+    // `Count` times writing eight bytes each, so any padding request emitted
+    // eight times the bytes it promised and tripped
+    //   MCAssembler.cpp:555: Assertion `OS.tell() - Start == FragmentSize`
+    // as soon as a layout actually needed a NOP (two functions and
+    // -align-all-functions=4 is enough).  Pad a whole nop at a time and fill any
+    // remainder with zero bytes, which is what the padding directive itself
+    // asks for.
+    //
     // 8-byte nop encoding: `nop` = 0x40300000_00000000 (catalog row nop).
-    for (uint64_t i = 0; i < Count; ++i) {
-      const char Nop[8] = {0, 0, 0, 0, 0, 0, 0x30, 0x40};
+    static const char Nop[8] = {0, 0, 0, 0, 0, 0, 0x30, 0x40};
+    while (Count >= sizeof(Nop)) {
       OS.write(Nop, sizeof(Nop));
+      Count -= sizeof(Nop);
     }
+    for (uint64_t i = 0; i != Count; ++i)
+      OS.write('\0');
     return true;
   }
   std::unique_ptr<MCObjectTargetWriter>

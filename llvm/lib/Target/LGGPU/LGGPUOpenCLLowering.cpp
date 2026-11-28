@@ -1397,6 +1397,14 @@ public:
     // kernarg/geometry contract only applies to kernel entry points.
     if (F.getCallingConv() != CallingConv::SPIR_KERNEL)
       return false;
+    // Record a declared group wider than one wave.  The spill layout is one
+    // 32-lane slab per slot, so such a group cannot spill; the hooks that decide
+    // that read the metadata directly (declaredGroupLanes) and this attribute is
+    // the same fact in the form other passes and tools can see.  It is derived
+    // from the kernel's own declaration -- nothing else in the tree produced
+    // this attribute, which is why the spill gate it was written for never fired.
+    if (declaredGroupLanes(F) > 32)
+      F.addFnAttr("lggpu-multi-wave-group");
     if (!OneGroup && !NativeGeometry)
       return false;
     if (OneGroup && NativeGeometry)

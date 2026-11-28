@@ -58,6 +58,7 @@
 #include "LGGPU.h"
 #include <cstdlib>
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
@@ -500,6 +501,89 @@ FpClassTest classifyFpClass(const Instruction &I) {
   return FpClassTest::Modelled;
 }
 
+/// Names that a call site may spell but that this target cannot satisfy.
+///
+/// Every one of these reached `llvm_unreachable("Not Implemented")` inside
+/// SelectionDAG's call lowering: the generic libcall table asks the target
+/// whether it has an entry, the target answers with nothing, and the compiler
+/// aborts.  The diagnostic has to be issued here, from IR, because by the time
+/// the call reaches instruction selection the original name is gone -- it has
+/// been rewritten to the libcall form (`ftan`) that has no mapping either.
+///
+/// Keeping the list literal (rather than asking the target's libcall table) is
+/// deliberate: an added libcall entry must come with an entry here or a test,
+/// so this gate cannot silently widen as the table grows.
+static const StringSet<> &refusedLibcallNames() {
+  static const StringSet<> Names = {
+      // Plain C names the front end emits for libm calls.
+      "sqrtf", "sqrt", "sinf", "sin", "cosf", "cos", "tanf", "tan", "expf",
+      "exp", "exp2f", "exp2", "logf", "log", "log2f", "log2", "powf", "pow",
+      "fabsf", "fabs", "floorf", "floor", "ceilf", "ceil", "truncf", "trunc",
+      "roundf", "round", "rintf", "rint", "fmaf", "fma", "fminf", "fmin",
+      "fmaxf", "fmax", "copysignf", "copysign", "ldexpf", "ldexp", "frexpf",
+      "frexp", "modff", "modf", "nanf", "nan",
+      // The libcall spellings SelectionDAG substitutes for the same operations
+      // when they arrive as intrinsics instead of calls.
+      "fsqrt", "fsin", "fcos", "ftan", "fexp", "fexp2", "flog", "flog2",
+      "flog10", "fpow", "ffloor", "fceil", "ftrunc", "fround", "frint",
+      "froundeven", "frem", "fmod", "fma", "fcopysign", "fminnum", "fmaxnum",
+      // Integer libcalls this target has no sequence for.
+      "memcpy", "memmove", "memset", "bcmp", "stpcpy",
+  };
+  return Names;
+}
+
+/// Intrinsics with a lowering in this backend, and the ones deliberately left
+/// to a later rule (f16/f64/i16 legality, the atomic contract, and the OpenCL
+/// geometry intrinsics that the OpenCL lowering rewrites before this pass).
+///
+/// This is an allow list on purpose, and it matches on the declared name rather
+/// than the enum so that the overload suffix is part of the pattern: every row
+/// below is written with a trailing dot, which means "this operation at any
+/// overload".  An intrinsic that is not listed and is not owned by one of the
+/// later rules has no row and no libcall, so it reached
+/// `llvm_unreachable("Not Implemented")` in the legalizer.  Adding a lowering
+/// therefore requires adding the intrinsic here, which turns the omission into
+/// a named diagnostic instead of an abort.
+static bool isModelledIntrinsicName(StringRef Name) {
+  // The backend's own intrinsic namespace.
+  if (Name.starts_with("llvm.lggpu."))
+    return true;
+  static const char *const Modelled[] = {
+      // Floating point: lowered by the selector or by LowerOperation.
+      "llvm.fabs.", "llvm.fma.", "llvm.fmuladd.", "llvm.minnum.",
+      "llvm.maxnum.", "llvm.floor.", "llvm.ceil.", "llvm.trunc.",
+      "llvm.roundeven.", "llvm.sqrt.", "llvm.fptrunc.round.",
+      "llvm.is.fpclass.", "llvm.frexp.", "llvm.ldexp.", "llvm.copysign.",
+      "llvm.canonicalize.",
+      // Approximate-only rows.  The selector refuses these without
+      // `approximate-funcs` (LGGPUISelDAGToDAG.cpp), so an exact request has to
+      // pass this gate and be refused there, by the selector's own
+      // "Cannot select" -- which is what the unsupported corpus asserts.  Do
+      // not move them here to a name that the expected diagnostic does not
+      // contain.
+      "llvm.exp2.", "llvm.log2.",
+      // Integer: min/max/abs, bit counting, funnel shifts, byte reversal.
+      "llvm.smin.", "llvm.smax.", "llvm.umin.", "llvm.umax.", "llvm.abs.",
+      "llvm.ctlz.", "llvm.cttz.", "llvm.ctpop.", "llvm.fshl.", "llvm.fshr.",
+      "llvm.bitreverse.", "llvm.bswap.",
+      "llvm.sadd.sat.", "llvm.uadd.sat.", "llvm.ssub.sat.", "llvm.usub.sat.",
+      // Structural intrinsics: consumed by IR preparation or by the operand
+      // rules below, never by the call lowering.
+      "llvm.memcpy", "llvm.memmove", "llvm.memset", "llvm.lifetime",
+      "llvm.assume", "llvm.prefetch", "llvm.experimental.noalias",
+      "llvm.experimental.lifetime", "llvm.invariant", "llvm.donothing",
+      "llvm.stacksave", "llvm.stackrestore", "llvm.var.annotation",
+      "llvm.ptr.annotation", "llvm.annotation", "llvm.objectsize",
+      "llvm.threadlocal.address", "llvm.trap", "llvm.debugtrap",
+      "llvm.expect", "llvm.sideeffect", "llvm.load.relative",
+  };
+  for (const char *Prefix : Modelled)
+    if (Name.starts_with(Prefix))
+      return true;
+  return false;
+}
+
 class LGGPUUnmodelledCheck final : public FunctionPass {
 public:
   static char ID;
@@ -511,9 +595,15 @@ public:
     raw_string_ostream OS(Msg);
     OS << What;
     // Name the operation, and for a call name the callee: "call" alone says
-    // nothing about which intrinsic was refused.
+    // nothing about which intrinsic was refused.  An indirect call has no
+    // callee function to name -- dereferencing getCalledFunction() there was a
+    // null dereference (SIGSEGV) rather than a diagnostic, so say "indirect" and
+    // leave the operand to the caller's message.
     if (const auto *CI = dyn_cast<CallInst>(&I))
-      OS << "call to " << CI->getCalledFunction()->getName();
+      if (const Function *Callee = CI->getCalledFunction())
+        OS << "call to " << Callee->getName();
+      else
+        OS << "indirect call";
     // Name the predicate, not just the opcode: `icmp` alone does not say which
     // of the ten integer relations was refused, and the new 16-bit rule refuses
     // exactly the uses a wrong predicate would make look modelled.
@@ -561,6 +651,81 @@ public:
       CI->eraseFromParent();
     }
     for (Instruction &I : instructions(F)) {
+      // A call is only representable when its callee has a modelling path: a
+      // declaration the OpenCL lowering or the intrinsic selector owns.  There
+      // is no call row in the catalogue, no indirect-branch row, no argument
+      // area and no way to reserve stack for a variadic tail, so every other
+      // call shape ended in `llvm_unreachable("Not Implemented")` inside
+      // TargetLowering::LowerCallTo -- an abort with a stack dump, which says
+      // nothing about which construct in the source was refused.
+      //
+      // This gate has to run on the call site, not on the callee: a recursive
+      // function is well-formed until something calls it, and the call is what
+      // phase 2 cannot lower.  Likewise a variadic *call site* is refused even
+      // when the body itself would have compiled.
+      //
+      // The intrinsic namespaces are exempt from the *call-site* rules: an
+      // llvm.* call is lowered by an operation row or expanded by a legalizer,
+      // never by the call lowering, so the argument-area and callee-body rules
+      // do not apply to it.  Its refusal is the separate allow-list rule below,
+      // which names the operation instead of the call.
+      if (const auto *Call = dyn_cast<CallBase>(&I)) {
+        // A memory intrinsic whose constant length exceeds the inline
+        // expansion limit falls back to a libcall.  In address space 1 that
+        // fallback is not just unimplemented, it is unreachable: SelectionDAG
+        // aborts with `cannot lower memory intrinsic in address space 1`
+        // (SelectionDAG.cpp checkAddrSpaceIsValidForLibcall) before any target
+        // hook is consulted.  Short lengths expand to load/store sequences and
+        // compile, which is why this only showed up for larger copies.
+        //
+        // Limit the length here rather than raising MaxStoresPerMemcpy: the
+        // inlined form is unrolled loads and stores, so a large copy would
+        // compile into a kernel-sized instruction stream with no loop.
+        //
+        // The boundary is measured, not guessed.  Two different code paths meet
+        // in the 9..64 range:
+        //   <= 8 bytes   expanded to load/store pairs, compiles
+        //    9..64 bytes no expansion (too many stores for the default limit
+        //                of eight), and no loop form either: falls to the
+        //                unavailable libcall and aborts
+        //   >= 65 bytes  expanded to a loop, compiles
+        // So the refusal covers exactly the lengths that would abort, and the
+        // two compiling ranges are left alone.  Rejecting everything above 8
+        // would also refuse the long copies that already work.
+        if (auto *MI = dyn_cast<MemIntrinsic>(&I)) {
+          const auto *Len = dyn_cast<ConstantInt>(MI->getLength());
+          if (Len && Len->getZExtValue() > 8 && Len->getZExtValue() < 65)
+            fail(I, F,
+                 "phase 2 has no lowering for a memory intrinsic of this "
+                 "length (9..64 bytes); use at most 8 bytes or at least 65: ");
+        }
+        const Function *Callee = Call->getCalledFunction();
+        if (Call->isIndirectCall())
+          fail(I, F, "phase 2 has no indirect call, the callee is a value: ");
+        if (!Callee) {
+          // A call site whose callee is neither a function nor an indirect
+          // value has no lowering either; do not fall through to the operand
+          // rules, which assume a named callee.
+        } else if (!Callee->getName().starts_with("llvm.")) {
+          if (Callee->isVarArg())
+            fail(I, F, "phase 2 has no variadic argument area: ");
+          if (refusedLibcallNames().count(Callee->getName()))
+            fail(I, F, "phase 2 has no libcall for this name: ");
+          if (!Callee->isDeclaration())
+            fail(I, F, "phase 2 has no call row, this call needs a callee body: ");
+        }
+      }
+      // An i1 return value has no register: the return convention assigns a
+      // whole register to every modelled return type, and i1's home is a
+      // predicate.  Unmodelled, it aborted inside CCState::AnalyzeReturn as
+      // `LLVM ERROR: unable to allocate function return #0`, which names no
+      // construct from the source.  Say what to write instead.
+      if (const auto *RI = dyn_cast<ReturnInst>(&I))
+        if (const Value *RV = RI->getReturnValue())
+          if (RV->getType()->isIntegerTy(1))
+            fail(I, F,
+                 "phase 2 has no i1 return value; zero-extend it to i32 at the "
+                 "caller: ");
       if (const auto *IB = dyn_cast<IndirectBrInst>(&I)) {
         const BlockAddress *BA = getLGGPUIndirectBlockAddress(IB->getAddress());
         bool Listed = false;
@@ -1024,6 +1189,21 @@ public:
           const Intrinsic::ID IID = Callee->getIntrinsicID();
           // minnum/maxnum themselves are lowered by hand on top of the min/max row
           // (see LowerOperation), so they are NOT refused here.
+          // A *registered* intrinsic whose operation has no row is the harder
+          // case: it is a real intrinsic (so the not_intrinsic test below does
+          // not fire), the IR is well formed, and the legalizer still has to
+          // expand it through a libcall the target does not implement.  That
+          // path aborted as `error: no libcall available for ftan` followed by
+          // `Not Implemented`, naming a rewritten libcall form the source never
+          // mentioned.
+          //
+          // Only the operations that actually have a lowering here are listed;
+          // the refusals come from the libcall names the legalizer would have
+          // invented, so an operation cannot be admitted by omission.
+          if (IID != Intrinsic::not_intrinsic && Callee->isDeclaration() &&
+              !Callee->getName().starts_with("llvm.lggpu.") &&
+              !isModelledIntrinsicName(Callee->getName()))
+            fail(I, F, "phase 2 has no libcall for this intrinsic: ");
           // An unknown `llvm.*` name (a renamed intrinsic, say) arrives as a plain
           // external function and can only be satisfied by a libcall the target does
           // not implement, which aborts inside LowerCall as "Not Implemented".

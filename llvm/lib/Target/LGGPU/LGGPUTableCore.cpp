@@ -24,6 +24,8 @@
 #include "llvm/MC/MCRegisterInfo.h"
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cctype>
@@ -69,8 +71,69 @@ uint32_t extractField(const GenField &f, uint32_t lo, uint32_t hi) {
   return v;
 }
 
+/// True when `value` can be written into a field of `bits` bits without losing
+/// information, either as an unsigned or as a sign-extended negative number.
+///
+/// Both spellings occur: an immediate arrives as a uint32, so `-1` is 0xffffffff
+/// and has to be accepted for a 16-bit field (it is written as 0xffff), while
+/// `0x800` must *not* be accepted for an 11-bit one -- it would encode exactly
+/// like 0.  This is what the text parser uses to refuse a written literal that
+/// cannot be represented; `insertField` itself stays lenient on purpose (see the
+/// note there).
+bool immediateFitsField(uint32_t value, unsigned bits) {
+  if (bits >= 32)
+    return true;
+  const uint32_t m = fieldMask(bits);
+  if ((value & ~m) == 0)
+    return true;
+  const int32_t s = (int32_t)value;
+  const int32_t smin = -int32_t(1u << (bits - 1));
+  const int32_t smax = int32_t(m >> 1);
+  return s >= smin && s <= smax;
+}
+
+/// Bit width of the field a rule writes, or 0 when it is not a plain integer
+/// rule.  Used only by the parser, to refuse a written literal that cannot fit.
+unsigned ruleWidth(RuleSem sem) {
+  switch (sem) {
+  case RuleSem::Immediate8:
+  case RuleSem::GeneralSource8:
+  case RuleSem::OffsetSource8:
+  case RuleSem::SccSource8:
+  case RuleSem::ScalarCmp8:
+    return 8;
+  case RuleSem::Immediate12:
+    return 12;
+  case RuleSem::GeneralSource11:
+    return 11;
+  case RuleSem::Immediate16:
+    return 16;
+  case RuleSem::Immediate20:
+    return 20;
+  case RuleSem::Immediate23:
+    return 23;
+  case RuleSem::Immediate32:
+    return 32;
+  case RuleSem::Immediate40:
+    return 40;
+  default:
+    return 0;
+  }
+}
+
 void insertField(const GenField &f, uint32_t value, uint32_t &lo,
                  uint32_t &hi) {
+  // Deliberately lenient: this masks `value` down to the field width, and the
+  // selector relies on it.  The buffer rows take a vector descriptor in an
+  // 8-bit GJ8 field, and the general-source encoding of that descriptor is
+  // 0x100 + regno, so V0 arrives as 0x100 and is written as 0x00 -- which is
+  // the correct vector register number in this field's own space.  Refusing
+  // every overflowing value here would reject that shape.
+  //
+  // What must not be lenient is a *written* literal, because there the upper
+  // bits are the programmer's intent rather than an encoding convention: the
+  // parser refuses those (see parseOperandText).  Before that check existed,
+  // `v_and_b32 p0, v0, v1, 0x800` and `..., 0x0` encoded to the same bytes.
   const uint32_t lm = fieldMask(f.lo_bits);
   lo &= ~(lm << f.lo_shift);
   lo |= (value & lm) << f.lo_shift;
@@ -1129,6 +1192,18 @@ bool parseOne(const std::string &tok, const GenRule &r, Opd &op,
       char *end = nullptr;
       const unsigned long long v = std::strtoull(s, &end, 0);
       if (end != s && *end == '\0') {
+        // A written literal that does not fit this field cannot be encoded: the
+        // low bits would be kept and the rest dropped, so `v_and_b32
+        // p0, v0, v1, 0x800` and `..., 0x0` used to produce identical bytes.
+        // The check lives here, on the text, and not in insertField, because
+        // the selector legitimately writes 0x100+regno into an 8-bit descriptor
+        // field (see the note on insertField).
+        if (!immediateFitsField((uint32_t)v, ruleWidth(r.sem))) {
+          err = "value 0x" + llvm::utohexstr((uint32_t)v) +
+                " does not fit the " + std::to_string(ruleWidth(r.sem)) +
+                "-bit field of this operand";
+          return false;
+        }
         op.kind = Opd::Kind::Imm;
         op.value = (uint32_t)v;
         return true;
@@ -1149,6 +1224,13 @@ bool parseOne(const std::string &tok, const GenRule &r, Opd &op,
     const unsigned long long v = std::strtoull(s, &end, 0);
     if (end == s || *end != '\0') {
       err = "expected immediate, got '" + tok + "'";
+      return false;
+    }
+    // Same refusal as the general-source branch: a literal wider than the field
+    // would keep its low bits and lose the rest with no diagnostic.
+    if (!immediateFitsField((uint32_t)v, ruleWidth(r.sem))) {
+      err = "value 0x" + llvm::utohexstr((uint32_t)v) + " does not fit the " +
+            std::to_string(ruleWidth(r.sem)) + "-bit immediate field";
       return false;
     }
     op.kind = Opd::Kind::Imm;

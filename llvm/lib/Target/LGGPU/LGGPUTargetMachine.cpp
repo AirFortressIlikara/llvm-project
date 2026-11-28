@@ -14,6 +14,9 @@
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/Function.h"
+#include "llvm/IR/Metadata.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/PassRegistry.h"
 #include "llvm/Support/Compiler.h"
@@ -43,6 +46,25 @@ LLVMInitializeLGGPUTarget() {
 
 static Reloc::Model getEffectiveRelocModel(std::optional<Reloc::Model> RM) {
   return RM.value_or(Reloc::Static);
+}
+
+// clang records `__attribute__((reqd_work_group_size(X, Y, Z)))` as a metadata
+// node of three integer constants.  It is the only compile-time statement of the
+// group width in the IR: the native OpenCL ABIs read the actual size out of the
+// dispatch record, so the value is not otherwise available at compile time.
+unsigned llvm::declaredGroupLanes(const Function &F) {
+  const MDNode *MD = F.getMetadata("reqd_work_group_size");
+  if (!MD)
+    return 0;
+  unsigned Lanes = 1;
+  for (const MDOperand &Op : MD->operands()) {
+    const auto *C = dyn_cast<ConstantAsMetadata>(Op.get());
+    const auto *CI = C ? dyn_cast<ConstantInt>(C->getValue()) : nullptr;
+    if (!CI)
+      return 0; // Malformed metadata: do not guess a width.
+    Lanes *= unsigned(CI->getZExtValue());
+  }
+  return Lanes;
 }
 
 LGGPUTargetMachine::LGGPUTargetMachine(

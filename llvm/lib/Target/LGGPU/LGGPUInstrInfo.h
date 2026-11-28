@@ -26,8 +26,12 @@ public:
 
   const LGGPURegisterInfo &getRegisterInfo() const { return RegisterInfo; }
 
-  // Spills are not implemented: every native kernel has to fit the register
-  // file. Refuse by name (the base class would abort with a generic message).
+  // Spill and reload go to the per-lane slab in the scratch object; the layout
+  // and its two admission gates (which widths it can hold, and how wide a
+  // work-group may be before the slabs alias across waves) are in
+  // LGGPUInstrInfo.cpp.  Both hooks are implemented: this comment used to say
+  // "spills are not implemented", which was true before the slab existed and
+  // contradicted the implementations directly below it.
   void storeRegToStackSlot(MachineBasicBlock &MBB,
                            MachineBasicBlock::iterator MI, Register SrcReg,
                            bool isKill, int FrameIndex,

@@ -2616,112 +2616,29 @@ bool LGGPUDAGToDAGISel::selectSelectCC(SDNode *N) {
   SDValue FalseV = N->getOperand(3);
   ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(4))->get();
   EVT VT = N->getValueType(0);
-  // v4i32 quad select: a guard that picks one of two quads.  Two shapes reach
-  // here, both from an if-converted guarded region (the ticket wrapper's
-  // done-flag store is enough):
-  //   v4i32 = select_cc i32 ne 0,      <quad>, <quad>   uniform guard
-  //   v4i32 = select_cc <quad> ne 0,   <quad>, <quad>   per-lane guard
-  // A uniform guard is one compare plus four selects that share the mask; a
-  // per-lane guard compares each lane.  Both arms are split with the same
-  // sub-register indices, so lane pairing cannot drift between the compare and
-  // the select.  A scalar constant RHS is how DAG combine spells a splat on
-  // this type (the failing node was `select_cc t11, Constant:i32<0>`), so it is
-  // materialised in a register instead of being rejected.
-  if (VT == MVT::v4i32) {
-    // NOT ENABLED -- parked, with the lowering left below for whoever unblocks
-    // the register-class side.  Two packings were tried on the board:
-    //   1. REG_SEQUENCE over the quad with sub0..sub3,
-    //   2. REG_SEQUENCE over VGPR64 halves (sub0/sub1) and then over the quad
-    //      with sublo64/subhi64 -- the shape LGGPUISelDAGToDAG.cpp uses when it
-    //      builds a quad from two i64.
-    // Both die in InstrEmitter::ConstrainForSubReg with "No legal register
-    // class for VT supports that SubIdx": the target's generated tables carry
-    // no sub-class-with-sub-reg index relation for these tuple classes, so a
-    // value assembled from 32-bit words cannot be constrained into one.  Fixing
-    // that means changing the register classes in LGGPURegisterInfo.td, which
-    // is *generated* by tools/gen_td.py -- and regeneration is currently
-    // blocked by the ISA checkout drifting from the generator's expectations
-    // (768 catalog rows against 770 rule rows, 244 cross-check failures;
-    // experiments.md D27).  Until both are fixed, the honest outcome stays the
-    // old "Cannot select" diagnostic, and the source-level fix is to not build
-    // a quad select: the only producer was a guarded region, and the ticket
-    // form the record kernel uses has no guard (experiments.md D26).
+  // v4i32 quad select: not lowered.  A guard that picks between two quads
+  // would come from an if-converted guarded region (the ticket wrapper's
+  // done-flag store is enough).  Both packings that were tried -- REG_SEQUENCE
+  // over the quad with sub0..sub3, and REG_SEQUENCE over VGPR64 halves followed
+  // by the quad-level sublo64/subhi64 -- die in
+  // InstrEmitter::ConstrainForSubReg with "No legal register class for VT
+  // supports that SubIdx": the generated tables carry no sub-class-with-sub-
+  // reg-index relation for these tuple classes, so a value assembled from
+  // 32-bit words cannot be constrained into one.  Fixing that means changing
+  // the register classes in LGGPURegisterInfo.td, which tools/gen_td.py
+  // generates.
+  //
+  // The lowering itself is not kept here.  It used to follow this guard as
+  // unreachable code -- about 130 lines after `return false`, which no compiler
+  // and no reader can tell is dead, and which claimed in its comment that "two
+  // shapes reach here".  The source-level fix is to not build a quad select: the
+  // only producer was a guarded region, and the ticket form the record kernel
+  // uses has no guard (experiments.md D26).  Until the register classes can
+  // build a quad, the honest outcome is the old "Cannot select" diagnostic; a
+  // resurrection should start from experiment D27, not from a copy of the dead
+  // text.
+  if (VT == MVT::v4i32)
     return false;
-    // Unreachable until REG_SEQUENCE can build a quad (see above).
-    const bool Uniform = LHS.getValueType() != MVT::v4i32;
-    auto *Splat = dyn_cast<ConstantSDNode>(RHS);
-    if (Uniform) {
-      if (LHS.getValueType() != MVT::i32) return false;
-      if (!Splat && RHS.getValueType() != MVT::i32) return false;
-    } else if (!Splat && RHS.getValueType() != MVT::v4i32) {
-      return false;
-    }
-    const unsigned Cmp = cmpOpcodeForCC(CC);
-    if (!Cmp)
-      return false;
-    SDLoc DL(N);
-    SDValue Gate = CurDAG->getRegister(LGGPU::P0, MVT::i32);
-    SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-    SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-    SDVTList CmpVTs = CurDAG->getVTList(MVT::i32);
-    const unsigned Subs[4] = {sub0, sub1, sub2, sub3};
-    auto splat = [&](SDValue V) {
-      return SDValue(CurDAG->getMachineNode(
-          LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
-          {Gate, CurDAG->getTargetConstant(
-                     uint32_t(cast<ConstantSDNode>(V)->getZExtValue()), DL,
-                     MVT::i32)}), 0);
-    };
-    auto compare = [&](SDValue L, SDValue R) {
-      SDValue Ops[] = {Gate, L, Splat ? splat(R) : R, Mod2, Clmp1};
-      return SDValue(CurDAG->getMachineNode(Cmp, DL, CmpVTs, Ops), 0);
-    };
-    SDValue UniformMask;
-    if (Uniform)
-      UniformMask = compare(LHS, RHS);
-    SDValue Words[4];
-    for (unsigned i = 0; i < 4; ++i) {
-      SDValue T = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, TrueV);
-      SDValue F = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, FalseV);
-      SDValue LaneMask = UniformMask;
-      if (!Uniform) {
-        SDValue L = CurDAG->getTargetExtractSubreg(Subs[i], DL, MVT::i32, LHS);
-        SDValue R = Splat ? RHS
-                          : CurDAG->getTargetExtractSubreg(Subs[i], DL,
-                                                           MVT::i32, RHS);
-        LaneMask = compare(L, R);
-      }
-      Words[i] = SDValue(CurDAG->getMachineNode(
-          LGGPU::V_SELECT_B32, DL, MVT::i32,
-          {Gate, T, F, LaneMask, Mod2, Clmp1}), 0);
-    }
-    // Join the four words through the *64-bit* tuple, not through the quad.
-    // VGPR128 is a RegisterTuples over sublo64/subhi64, so the quad accepts
-    // 64-bit halves; the two halves in turn are VGPR64 tuples over sub0/sub1.
-    // Every index used here is one the register classes actually define, which
-    // is what the direct sub0..sub3 form lacked (InstrEmitter::ConstrainForSubReg
-    // asserted "No legal register class for VT supports that SubIdx").
-    // REG_SEQUENCE over tuples allocates to the same physical words, so this
-    // costs no instruction: the guard stays one compare plus four selects.
-    auto pack64 = [&](SDValue Lo, SDValue Hi) {
-      SDValue Pair[] = {
-          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
-          Lo, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
-          Hi, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
-      return SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
-                                           MVT::i64, Pair), 0);
-    };
-    SDValue Seq[] = {
-        CurDAG->getTargetConstant(LGGPU::VGPR128RegClassID, DL, MVT::i32),
-        pack64(Words[0], Words[1]),
-        CurDAG->getTargetConstant(sublo64, DL, MVT::i32),
-        pack64(Words[2], Words[3]),
-        CurDAG->getTargetConstant(subhi64, DL, MVT::i32)};
-    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
-                                         MVT::v4i32, Seq));
-    return true;
-  }
-  // i16 selects share the 32-bit row: the value lives in the low half and
   // the comparison has its own half-word rows (cmpOpcodeForI16CC). The
   // SIMT branch lowering produces these for divergent i16 values.
   if (VT != MVT::i32 && VT != MVT::f32 && VT != MVT::i64 && VT != MVT::i16 &&

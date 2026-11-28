@@ -28,6 +28,8 @@
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/raw_ostream.h"
 
 #define GET_REGINFO_ENUM
 #include "LGGPUGenRegisterInfo.inc"
@@ -596,15 +598,21 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
     } else {
       // Stack arguments are outside phase 2, but say *which* value type landed
       // there: CC_LGGPU has no rule for i1 (or any other type we have not
-      // modelled), so an `i1` argument is silently assigned to the stack and
-      // used to report the same bare "stack arguments not supported" as a
-      // genuine stack argument -- which sends the reader looking for something
-      // that is not in the source.
-      DAG.getContext()->emitError(
-          Twine("phase 2 has no stack argument: value type ") +
-          Twine(EVT(VA.getValVT()).getEVTString()) + " (argument " + Twine(i) +
-          ") was assigned to the stack");
-      llvm_unreachable("stack arguments not supported in phase 2");
+      // modelled), so an `i1` argument is silently assigned to the stack.
+      //
+      // This used to `emitError` and then `llvm_unreachable`, so the named line
+      // was followed by a crash diagnostic and a stack dump; the reader could
+      // not tell whether the compiler had refused the program or broken.  It is
+      // also what the unmodelled-check header calls out as the failure mode it
+      // exists to remove -- a diagnostic handler that records but does not stop
+      // -- so report_fatal_error(..., GenCrashDiag=false) is the consistent form.
+      std::string Msg;
+      raw_string_ostream OS(Msg);
+      OS << "phase 2 has no stack argument: value type "
+         << EVT(VA.getValVT()).getEVTString() << " (argument " << i
+         << ") was assigned to the stack";
+      OS.flush();
+      report_fatal_error(StringRef(Msg), /*GenCrashDiag=*/false);
     }
   }
   return Chain;

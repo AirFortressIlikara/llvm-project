@@ -43,6 +43,15 @@ bool isLGGPUNativeAtomicRMW(const AtomicRMWInst &);
 // selection. Null means the target needs an unsupported dynamic dispatch.
 const BlockAddress *getLGGPUIndirectBlockAddress(const Value *);
 
+// Lanes in one work-group, as far as the *declaration* states it, or 0 when the
+// IR does not say.  clang records `reqd_work_group_size` as function metadata;
+// that is the only compile-time statement of the group width that reaches this
+// backend, because the native OpenCL ABIs read the group size out of the
+// dispatch record at run time.  The spill layout depends on it (its slab is one
+// slot for the 32 lanes of a wave), so the OpenCL lowering and the spill hooks
+// have to read it the same way -- keep the reader here, not in either of them.
+unsigned declaredGroupLanes(const Function &F);
+
 void initializeLGGPUFlatLoadFencePass(PassRegistry &);
 void initializeLGGPULoopLoadHoistPass(PassRegistry &);
 void initializeLGGPUUnmodelledCheckPass(PassRegistry &);

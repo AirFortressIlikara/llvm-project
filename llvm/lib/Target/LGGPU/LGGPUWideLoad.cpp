@@ -252,8 +252,19 @@ static void collectAssumedAligned(Function &F, DenseSet<const Value *> &Aligned)
     auto *Zero = dyn_cast<ConstantInt>(R);
     if (!Mask || !Zero || !Zero->isZero())
       continue;
-    // `x & 15 == 0` is a 16-byte promise; anything stricter is at least as strong.
-    if (Mask->getZExtValue() > 15)
+    // `(p & M) == 0` promises that the bits M selects are clear.  A 16-byte
+    // promise needs *every* one of the low four bits to be tested, i.e.
+    // (M & 15) == 15.  Larger masks are strictly stronger: mask 31 promises 32
+    // bytes and therefore 16 as well.
+    //
+    // The test used to be `M > 15 -> skip`, which is backwards in both
+    // directions: mask 7 (an 8-byte promise, bits 0-2 only) was accepted and
+    // licensed a 16-byte row, while mask 31 (a 32-byte promise) was rejected
+    // and kept four scalar loads.  The OpenCL lowering's own mask is 15, which
+    // both formulations accept, so the bug was invisible on the path the pass
+    // was written for and showed up only on hand-written or front-end-shifted
+    // assumptions.
+    if ((Mask->getZExtValue() & 15u) != 15u)
       continue;
     auto *P2I = dyn_cast<Operator>(P);
     if (!P2I || P2I->getOpcode() != Instruction::PtrToInt)
@@ -483,13 +494,33 @@ public:
         }
         if (!Ok || !Common)
           continue;
+        // A run may not mix element types: the four values become the four
+        // lanes of one vector, so they all have to be the same type.  The scan
+        // already restricts a run to i32-or-f32 values, but a run of two i32
+        // and two f32 stores is still representable in that filter and is not
+        // a single vector.
+        Type *ElemTy = Stores[0]->getValueOperand()->getType();
+        for (unsigned k = 1; k != 4; ++k)
+          if (Stores[k]->getValueOperand()->getType() != ElemTy)
+            Ok = false;
+        if (!Ok)
+          continue;
         if (alignmentOf(Common, DL, &AC, &AssumedAligned).value() < 16)
           continue;
 
         // Build at the LAST store: the four values are computed between the first and the last one, so inserting the vector
         // assembly before the first would use values that do not dominate it.
+        //
+        // The vector element type must be the type of the values being merged.
+        // This builder used to hard-code <4 x i32>, which is right for the i32
+        // run it was written for but silently wrong for the f32 run admitted a
+        // few lines above: `insertelement <4 x i32> poison, float %a, i32 0`
+        // violates the instruction's invariant and asserted inside the pass
+        // itself (InsertElementInst::isValidOperands).  Both element types have
+        // the same 16-byte row -- v4f32 is the same b128 store with a float
+        // view -- so the element type is simply taken from the first store.
         IRBuilder<> B(Stores[3]);
-        auto *VecTy = FixedVectorType::get(Type::getInt32Ty(F.getContext()), 4);
+        auto *VecTy = FixedVectorType::get(ElemTy, 4);
         Value *Vec = PoisonValue::get(VecTy);
         for (unsigned k = 0; k != 4; ++k)
           Vec = B.CreateInsertElement(Vec, Stores[k]->getValueOperand(), B.getInt32(k));

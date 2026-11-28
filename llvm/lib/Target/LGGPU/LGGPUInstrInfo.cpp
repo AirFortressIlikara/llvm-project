@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 #include "LGGPUInstrInfo.h"
+#include "LGGPU.h"
 #include "LGGPUSubtarget.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
@@ -93,18 +94,36 @@ static_assert(SPILL_BASE + (SPILL_MAX_SLOT << SPILL_SLAB_SHIFT) +
               "the spill layout must stay inside the object the launcher allocates");
   // EXPERIMENT: derived bound
 
-/// True for the 64-bit pair class: the scratch has a b64 row for it, and a b32
-/// row laid those two registers out separately (the verifier rejected the pair).
-static bool isPairClass(const TargetRegisterClass *RC) {
-  return RC == &LGGPU::VGPR64RegClass;
-}
+// `isPairClass` used to sit here: a predicate that checked whether a register
+// class was the 64-bit pair class, with a comment explaining that the scratch has
+// a b64 row for it.  Nothing called it -- the pair/quad choice is made by spill
+// width below, which is what the comment was really describing -- so it was dead
+// code kept alive by nothing but the compiler's silence, and it produced this
+// translation unit's only -Wunused-function warning.
 
 /// Refuse spilling in a group wider than one wave: the lane id is wave-relative,
 /// so per-lane slots would alias across the waves of one group.
+///
+/// The width comes from the declaration (`lggpu-multi-wave-group` or the
+/// reqd_work_group_size metadata the front end emits), because this is the only
+/// form in which the group width exists at compile time.  The check used to read
+/// only the attribute, and nothing in the tree ever *produced* that attribute:
+/// it was a gate waiting for a writer that did not exist, so a group of 64 lanes
+/// spilled into 32-lane slabs and the second wave overwrote the first wave's
+/// slots silently.
+///
+/// A group whose width the IR does not state is not refused here: the native
+/// OpenCL ABIs derive it from the dispatch record at run time, so refusing would
+/// reject every kernel that does not carry the attribute.  That remaining
+/// assumption is the launcher's -- one wave per group -- and it is what the
+/// shipping kernels use.
 static void checkSpillScope(const MachineFunction &MF) {
-  if (MF.getFunction().hasFnAttribute("lggpu-multi-wave-group"))
-    report_fatal_error("register spilling is modelled for one wave per group "
-                       "only; a multi-wave group would alias the spill slots",
+  const Function &F = MF.getFunction();
+  const unsigned Lanes = declaredGroupLanes(F);
+  if (F.hasFnAttribute("lggpu-multi-wave-group") || Lanes > 32)
+    report_fatal_error("register spilling is modelled for one wave (32 lanes) "
+                       "per group only; a multi-wave group would alias the "
+                       "spill slots",
                        false);
 }
 
