@@ -223,6 +223,7 @@ private:
   bool selectMedianOfThreeALU(SDNode *N);
   bool selectThreeSourceMinMaxALU(SDNode *N);
   bool selectReverseImmediateShiftALU(SDNode *N);
+  bool selectMinMaxImmediateALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6153,6 +6154,83 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// min/max with one constant source: the literal lives in IK32 and the other source
+// stays in a VGPR.  Min/max are symmetric, so the constant may be either operand.
+//
+// The strict float forms are admitted here and only with nnan+nsz, and the reason is
+// a reachability fact rather than a preference: a float min/max with a constant
+// operand never reaches the selector as FMINNUM, because the custom lowering turns
+// it into FMINIMUM/FMAXIMUM under nnan+nsz (and into a NaN-fixup select chain
+// without them).  Matching only FMINNUM left v_min_imm_f32 / v_max_imm_f32
+// unreachable, so `minnum(x, 0.5)` cost a v_mov_imm_b32 plus the register row
+// instead of the single immediate row (journal section 301).
+//
+// Extracted from selectBinaryALU, where it sat after the rev_imm shift rows; body
+// unchanged.
+bool LGGPUDAGToDAGISel::selectMinMaxImmediateALU(SDNode *N) {
+  const EVT VT = N->getValueType(0);
+  const unsigned Op = N->getOpcode();
+  if (Op != ISD::SMIN && Op != ISD::SMAX && Op != ISD::UMIN && Op != ISD::UMAX &&
+      Op != ISD::FMINNUM && Op != ISD::FMAXNUM &&
+      // A float min/max with a constant operand never reaches the selector as
+      // FMINNUM: the custom lowering turns it into FMINIMUM/FMAXIMUM under
+      // nnan+nsz (and into a NaN-fixup select chain without them).  Matching only
+      // FMINNUM left v_min_imm_f32 / v_max_imm_f32 unreachable, so
+      // `minnum(x, 0.5)` cost a v_mov_imm_b32 plus the register row instead of the
+      // single immediate row (journal section 301).  Admit the strict forms only
+      // with nnan+nsz, where minimum/maximum and minnum/maxnum agree.
+      !(((Op == ISD::FMINIMUM || Op == ISD::FMAXIMUM) &&
+         N->getFlags().hasNoNaNs() && N->getFlags().hasNoSignedZeros())))
+    return false;
+  {
+    // Min/max are symmetric.  One constant source can live in the IK32
+    // field, leaving the other source in a VGPR.  The f32 fast-math guard
+    // above still applies: it is not safe to fold strict NaN/zero semantics.
+    SDValue A = N->getOperand(0), B = N->getOperand(1);
+    const ConstantSDNode *IntLit = nullptr;
+    const ConstantFPSDNode *FloatLit = nullptr;
+    SDValue Src = A;
+    if (VT == MVT::i32) {
+      IntLit = dyn_cast<ConstantSDNode>(B);
+      if (!IntLit) {
+        IntLit = dyn_cast<ConstantSDNode>(A);
+        Src = B;
+      }
+    } else {
+      FloatLit = dyn_cast<ConstantFPSDNode>(B);
+      if (!FloatLit) {
+        FloatLit = dyn_cast<ConstantFPSDNode>(A);
+        Src = B;
+      }
+    }
+    if (IntLit || FloatLit) {
+      unsigned Opcode;
+      switch (N->getOpcode()) {
+      case ISD::SMIN:    Opcode = LGGPU::V_MIN_IMM_I32; break;
+      case ISD::SMAX:    Opcode = LGGPU::V_MAX_IMM_I32; break;
+      case ISD::UMIN:    Opcode = LGGPU::V_MIN_IMM_U32; break;
+      case ISD::UMAX:    Opcode = LGGPU::V_MAX_IMM_U32; break;
+      case ISD::FMINNUM:
+      case ISD::FMINIMUM: Opcode = LGGPU::V_MIN_IMM_F32; break;
+      case ISD::FMAXNUM:
+      case ISD::FMAXIMUM: Opcode = LGGPU::V_MAX_IMM_F32; break;
+      default: llvm_unreachable("min/max opcode checked above");
+      }
+      uint32_t Bits = IntLit
+                          ? uint32_t(IntLit->getZExtValue())
+                          : uint32_t(FloatLit->getValueAPF()
+                                         .bitcastToAPInt().getZExtValue());
+      SDLoc DL(N);
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), Src,
+          CurDAG->getTargetConstant(Bits, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, VT, Ops));
+      return true;
+    }
+  }
+  return false;
+}
+
 // min(min(a,b),c) and max(max(a,b),c) are one three-source row.  The nested call
 // may sit on either side of the outer one, and the inner value must have one use,
 // otherwise fusing it would drop the value its other consumer needs.  For f32 both
@@ -7145,63 +7223,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectReverseImmediateShiftALU(N))
     return true;
-  if (N->getOpcode() == ISD::SMIN || N->getOpcode() == ISD::SMAX ||
-      N->getOpcode() == ISD::UMIN || N->getOpcode() == ISD::UMAX ||
-      N->getOpcode() == ISD::FMINNUM || N->getOpcode() == ISD::FMAXNUM ||
-      // A float min/max with a constant operand never reaches the selector as
-      // FMINNUM: the custom lowering turns it into FMINIMUM/FMAXIMUM under
-      // nnan+nsz (and into a NaN-fixup select chain without them).  Matching only
-      // FMINNUM left v_min_imm_f32 / v_max_imm_f32 unreachable, so
-      // `minnum(x, 0.5)` cost a v_mov_imm_b32 plus the register row instead of the
-      // single immediate row (journal section 301).  Admit the strict forms only
-      // with nnan+nsz, where minimum/maximum and minnum/maxnum agree.
-      ((N->getOpcode() == ISD::FMINIMUM || N->getOpcode() == ISD::FMAXIMUM) &&
-       N->getFlags().hasNoNaNs() && N->getFlags().hasNoSignedZeros())) {
-    // Min/max are symmetric.  One constant source can live in the IK32
-    // field, leaving the other source in a VGPR.  The f32 fast-math guard
-    // above still applies: it is not safe to fold strict NaN/zero semantics.
-    SDValue A = N->getOperand(0), B = N->getOperand(1);
-    const ConstantSDNode *IntLit = nullptr;
-    const ConstantFPSDNode *FloatLit = nullptr;
-    SDValue Src = A;
-    if (VT == MVT::i32) {
-      IntLit = dyn_cast<ConstantSDNode>(B);
-      if (!IntLit) {
-        IntLit = dyn_cast<ConstantSDNode>(A);
-        Src = B;
-      }
-    } else {
-      FloatLit = dyn_cast<ConstantFPSDNode>(B);
-      if (!FloatLit) {
-        FloatLit = dyn_cast<ConstantFPSDNode>(A);
-        Src = B;
-      }
-    }
-    if (IntLit || FloatLit) {
-      unsigned Opcode;
-      switch (N->getOpcode()) {
-      case ISD::SMIN:    Opcode = LGGPU::V_MIN_IMM_I32; break;
-      case ISD::SMAX:    Opcode = LGGPU::V_MAX_IMM_I32; break;
-      case ISD::UMIN:    Opcode = LGGPU::V_MIN_IMM_U32; break;
-      case ISD::UMAX:    Opcode = LGGPU::V_MAX_IMM_U32; break;
-      case ISD::FMINNUM:
-      case ISD::FMINIMUM: Opcode = LGGPU::V_MIN_IMM_F32; break;
-      case ISD::FMAXNUM:
-      case ISD::FMAXIMUM: Opcode = LGGPU::V_MAX_IMM_F32; break;
-      default: llvm_unreachable("min/max opcode checked above");
-      }
-      uint32_t Bits = IntLit
-                          ? uint32_t(IntLit->getZExtValue())
-                          : uint32_t(FloatLit->getValueAPF()
-                                         .bitcastToAPInt().getZExtValue());
-      SDLoc DL(N);
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32), Src,
-          CurDAG->getTargetConstant(Bits, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, VT, Ops));
-      return true;
-    }
-  }
+  if (selectMinMaxImmediateALU(N))
+    return true;
   if (VT == MVT::i32 &&
       (N->getOpcode() == ISD::MULHU || N->getOpcode() == ISD::MULHS)) {
     // High multiply against a literal: `v_mul_hi_imm_u32` / `_i32` keep the
