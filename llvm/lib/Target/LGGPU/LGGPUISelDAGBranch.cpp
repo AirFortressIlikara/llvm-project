@@ -1080,3 +1080,29 @@ bool LGGPUDAGToDAGISel::selectScalarCarryAdd(SDNode *N) {
   }
   return false;
 }
+
+// Moved out of Select(): the return sequence (CHECK then EXIT).  It is a branch
+// in the only sense that matters here -- the function leaves from it.
+bool LGGPUDAGToDAGISel::selectReturnGlue(SDNode *N) {
+    // Vendor shape: a `check k|vm|vs|sm(15)` guard sits immediately before the
+    // return.  The matching entry guard is emitted by the AsmPrinter
+    // (emitFunctionBodyStart); both are byte-identical to the vendor's
+    // 0x4032000f form.  This used to be a bare `Pat<(LGGPURetGlue), (EXIT)>`.
+    SDLoc DL(N);
+    SDValue Chain = N->getOperand(0);
+    SDValue Mask = CurDAG->getTargetConstant(15, DL, MVT::i32);
+    SDValue CheckOps[] = {Mask, Chain}; // declared operand then chain LAST
+    SDNode *Check =
+        CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps);
+    // The return-value registers are passed to EXIT as operands so that the
+    // copies placing them are live.  Without this they are eliminated: a
+    // function like `define i32 @f(i32 %a, i32 %b) { ret i32 %b }` emitted no
+    // copy from v1 to v0 and silently returned %a.
+    SmallVector<SDValue, 4> ExitOps;
+    for (unsigned i = 1, e = N->getNumOperands(); i != e; ++i)
+      ExitOps.push_back(N->getOperand(i));
+    ExitOps.push_back(SDValue(Check, 0)); // chain LAST
+    SDNode *Exit = CurDAG->getMachineNode(LGGPU::EXIT, DL, MVT::Other, ExitOps);
+    ReplaceNode(N, Exit);
+    return true;
+}

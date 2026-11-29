@@ -1531,3 +1531,86 @@ bool LGGPUDAGToDAGISel::selectUnaryAndConvert(SDNode *N) {
     return false;
   }
 }
+
+// Moved out of Select(): immediate materialisation.  There is no 64-bit
+// immediate load, so a 64-bit value is two halves joined by REG_SEQUENCE; the
+// 32-bit form must carry the node type so an i8/i16 constant is not widened.
+bool LGGPUDAGToDAGISel::selectConstantFP(SDNode *N) {
+    // Materialize FP constant bits into a VGPR.
+    // Output VT must be f32 to match the ConstantFP node's value type
+    // (VGPR register class accepts both i32 and f32).
+    SDLoc DL(N);
+    APFloat Val = cast<ConstantFPSDNode>(N)->getValueAPF();
+    SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+    if (N->getValueType(0) == MVT::f64) {
+      // Same shape as the i64 constant: no 64-bit immediate load exists, so
+      // both halves are materialised and joined with REG_SEQUENCE.  The pair
+      // operand class of the consuming row is what keeps them adjacent.
+      uint64_t Bits64 = Val.bitcastToAPInt().getZExtValue();
+      SDValue LoImm =
+          CurDAG->getTargetConstant(uint32_t(Bits64), DL, MVT::i32);
+      SDValue HiImm =
+          CurDAG->getTargetConstant(uint32_t(Bits64 >> 32), DL, MVT::i32);
+      SDNode *Lo = CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                                         {Pred, LoImm});
+      SDNode *Hi = CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                                         {Pred, HiImm});
+      SDValue SeqOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          SDValue(Lo, 0), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          SDValue(Hi, 0), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                            MVT::f64, SeqOps));
+      return true;
+    }
+    uint32_t Bits = Val.bitcastToAPInt().getZExtValue();
+    SDValue Imm = CurDAG->getTargetConstant(Bits, DL, MVT::i32);
+    SDValue Ops[] = {Pred, Imm};
+    SDNode *Res = CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::f32, Ops);
+    ReplaceNode(N, Res);
+    return true;
+  return true;
+}
+
+bool LGGPUDAGToDAGISel::selectConstant(SDNode *N) {
+    SDLoc DL(N);
+    EVT VT = N->getValueType(0);
+    int64_t Val = cast<ConstantSDNode>(N)->getSExtValue();
+    SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+    if (VT == MVT::i64) {
+      // The catalogue has no 64-bit immediate load, so materialise both halves
+      // and join them with REG_SEQUENCE.  Both nodes must carry the right type:
+      // returning an i32-typed V_MOV_IMM_B32 for an i64 constant leaves a
+      // type mismatch that aborts in ReplaceAllUsesWith ("Cannot use this
+      // version of ReplaceAllUsesWith!") rather than reporting anything useful.
+      SDValue LoImm = CurDAG->getTargetConstant(uint32_t(Val), DL, MVT::i32);
+      SDValue HiImm =
+          CurDAG->getTargetConstant(uint32_t(uint64_t(Val) >> 32), DL, MVT::i32);
+      SDNode *Lo = CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                                         {Pred, LoImm});
+      SDNode *Hi = CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                                         {Pred, HiImm});
+      SDValue SeqOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          SDValue(Lo, 0), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          SDValue(Hi, 0), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      SDNode *Pair =
+          CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, SeqOps);
+      ReplaceNode(N, Pair);
+      return true;
+    }
+    // Mask to 32 bits.  `Val` is the *sign-extended* value, and a negative one
+    // does not fit a 32-bit APInt, so `ret i32 -5` used to abort the compiler in
+    // an APInt assertion rather than emit anything.  Two's complement is what the
+    // instruction takes.
+    SDValue Imm =
+        CurDAG->getTargetConstant(uint32_t(uint64_t(Val)), DL, MVT::i32);
+    SDValue Ops[] = {Pred, Imm};
+    // The result type must match the constant node. An i8/i16 value lives in
+    // the low half of a 32-bit register, so the same immediate row defines it;
+    // returning an i32-typed node instead aborts in ReplaceAllUsesWith.
+    SDNode *Res = CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, VT, Ops);
+    ReplaceNode(N, Res);
+    return true;
+  return true;
+}

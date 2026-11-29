@@ -126,6 +126,10 @@ private:
   // group.
   bool selectExtractVectorElement(SDNode *N);
   bool selectBuildVector(SDNode *N);
+  // Defined in LGGPUISelDAGBranch.cpp / LGGPUISelDAGConvert.cpp.
+  bool selectReturnGlue(SDNode *N);
+  bool selectConstantFP(SDNode *N);
+  bool selectConstant(SDNode *N);
   bool selectBinaryALU(SDNode *N);
   bool selectUnaryAndConvert(SDNode *N);
 };
