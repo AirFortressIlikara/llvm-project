@@ -154,10 +154,19 @@ public:
       if (!Ok || Terms.size() != 4)
         continue;
       Value *A = Terms[0].A, *B = Terms[0].B;
+      // The fold needs the four products to name bytes 0..3 exactly once each.
+      // `T.Byte` is also a subscript into the array below, so an out-of-range
+      // index would write past its end -- and the check that keeps it in range
+      // lives in matchByteExtract, on the far side of a whole sum-tree match.
+      // Test it here, where the subscript is taken, so the write cannot depend
+      // on a property established somewhere else.  `T.Byte` is unsigned, which
+      // is why only the upper bound is needed.
       bool Bytes[4] = {false, false, false, false};
       for (const ByteTerm &T : Terms) {
-        if (T.A != A || T.B != B)
+        if (T.A != A || T.B != B || T.Byte >= 4) {
           Ok = false;
+          break;
+        }
         Bytes[T.Byte] = true;
       }
       for (bool S : Bytes)
