@@ -16,6 +16,7 @@
 #include "LGGPU.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
+#include "llvm/IR/IntrinsicsLGGPU.h"
 
 #define GET_INSTRINFO_ENUM
 #include "LGGPUGenInstrInfo.inc"
@@ -167,4 +168,261 @@ bool LGGPUDAGToDAGISel::selectAtomic(SDNode *N) {
   default:
     return false;
   }
+}
+
+bool LGGPUDAGToDAGISel::selectLoadStore(SDNode *N) {
+  switch (N->getOpcode()) {
+  case ISD::LOAD: {
+    auto *Ld = cast<LoadSDNode>(N);
+    SDLoc DL(N);
+    EVT VT = N->getValueType(0);
+    // The *memory* type is what carries the access width -- not the node's
+    // value type.  An i8/i16 load is promoted to i32 by the type legalizer, so a
+    // value-type check would accept `load i8` and then read four bytes (and
+    // `load i64`/`load double` used to reach the register allocator as an i64
+    // value in a b32 load and abort in copyPhysReg).  The extension type picks
+    // between the ZeroExt (`_u8`/`_u16`) and SignExt (`_i8`/`_i16`) rows: the
+    // ISA states one extends with zeros and the other with the sign bit, and
+    // the ISA repo's oracle records the hardware measurement (0xff -> 0xff /
+    // 0xffffffff).
+    unsigned Opcode = 0;
+    switch (Ld->getMemoryVT().getSimpleVT().SimpleTy) {
+    case MVT::i8:
+      Opcode = Ld->getExtensionType() == ISD::SEXTLOAD ? LGGPU::LOAD_V_FLAT_I8
+                                                       : LGGPU::LOAD_V_FLAT_U8;
+      break;
+    case MVT::i16:
+    case MVT::f16:
+      // f16 shares the half-word row: the bits land in the low half of the
+      // register and the extension is unobservable for an f16 interpretation.
+      Opcode = Ld->getExtensionType() == ISD::SEXTLOAD ? LGGPU::LOAD_V_FLAT_I16
+                                                       : LGGPU::LOAD_V_FLAT_U16;
+      break;
+    case MVT::i32:
+    case MVT::f32:
+      Opcode = LGGPU::LOAD_V_FLAT_B32;
+      break;
+    case MVT::i64:
+    case MVT::f64:
+      // The b64 row defines a real VGPR pair. Preserve the memory width;
+      // selecting b32 here would leave the result's high half undefined.
+      Opcode = LGGPU::LOAD_V_FLAT_B64;
+      break;
+    case MVT::v3i32:
+      Opcode = LGGPU::LOAD_V_FLAT_B96;
+      break;
+    case MVT::v4i32:
+    case MVT::v4f32:
+      // One full 16-byte payload; never widen the allocation implicitly.
+      // v4f32 is the same row with a float view of the four lanes.
+      Opcode = LGGPU::LOAD_V_FLAT_B128;
+      break;
+    default:
+      break;
+    }
+    if (!Opcode)
+      return false;
+    SDValue Chain = N->getOperand(0);
+    SDValue Addr = N->getOperand(1);
+    // load_v_flat_*: vd = load [vj8x2], rk8x2, bl1, bl2.  The width rows carry
+    // the same operands as the word row, so only the opcode changes.
+    // Operand values follow the measured vendor corpus shape
+    // (`work/lg200obj/text/obj_*.bin`, vector flat family):
+    //   RK8x2 (scalar address pair) == s20-s21 in 100% of occurrences
+    //   bl1 (memory behavior control) == 1 in 100% of occurrences
+    //   VJ8x2 (flat address) is always an even-aligned pair base
+    SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+    SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
+    SDValue Bl1 = CurDAG->getTargetConstant(1, DL, MVT::i32);
+    SDValue Bl2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+    // Chain goes LAST: InstrEmitter::countOperands strips a trailing
+    // MVT::Other operand, so it never reaches the MachineInstr, while the
+    // SDNode still carries the DAG ordering edge.  Dropping it (or leaving
+    // it out) severs the chain and kills every memory op before this one.
+    SDValue Ops[] = {Pred, Addr, Scalar, Bl1, Bl2, Chain};
+    // DAGCombine can fold zext/sext(load i32) into one extending i64 load.
+    // The memory instruction still defines just one physical word. Build the
+    // high half explicitly; labelling a b32 result i64 creates an invalid
+    // scalar-to-tuple COPY after register allocation.
+    bool ExtendPair = VT == MVT::i64 && Ld->getMemoryVT().getSizeInBits() <= 32;
+    SDVTList VTs = CurDAG->getVTList(ExtendPair ? EVT(MVT::i32) : VT, MVT::Other);
+    MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL, VTs, Ops);
+    CurDAG->setNodeMemRefs(Res, {Ld->getMemOperand()});
+    if (ExtendPair) {
+      SDValue Low(Res, 0);
+      SDValue High;
+      if (Ld->getExtensionType() == ISD::SEXTLOAD) {
+        SDValue Count(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+            {Pred, CurDAG->getTargetConstant(31, DL, MVT::i32)}), 0);
+        High = SDValue(CurDAG->getMachineNode(LGGPU::V_SRA_B32, DL, MVT::i32,
+            {Pred, Low, Count, CurDAG->getTargetConstant(0, DL, MVT::i32),
+             CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
+      } else {
+        High = SDValue(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+            {Pred, CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
+      }
+      SDValue PairOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          Low, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          High, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      SDValue Pair(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, PairOps), 0);
+      CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 0), Pair);
+      CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 1), SDValue(Res, 1));
+      CurDAG->RemoveDeadNode(N);
+    } else {
+      ReplaceNode(N, Res);
+    }
+    return true;
+  }
+  case ISD::ADDRSPACECAST: {
+    // Every address space this target uses is a 64-bit flat address; the
+    // generic cast is the identity on a pointer value. libclc's vload/vstore
+    // and the conversion tests otherwise reach the selector as this node.
+    ReplaceNode(N, N->getOperand(0).getNode());
+    return true;
+  }
+  case ISD::STORE: {
+    auto *St = cast<StoreSDNode>(N);
+    SDLoc DL(N);
+    // Same rule as the load above: the memory type is the access width.  With
+    // the b32 row chosen for any width, `store i64` silently wrote only the
+    // pair's low half and a truncating `store i8` wrote four bytes; the byte
+    // and half rows write exactly the low byte / low half of the value.
+    unsigned Opcode = 0;
+    switch (St->getMemoryVT().getSimpleVT().SimpleTy) {
+    case MVT::i8:
+      Opcode = LGGPU::STORE_V_FLAT_B8;
+      break;
+    case MVT::i16:
+    case MVT::f16:
+      Opcode = LGGPU::STORE_V_FLAT_B16;
+      break;
+    case MVT::i32:
+    case MVT::f32:
+      Opcode = LGGPU::STORE_V_FLAT_B32;
+      break;
+    case MVT::i64:
+    case MVT::f64:
+      Opcode = LGGPU::STORE_V_FLAT_B64;
+      break;
+    case MVT::v3i32:
+      Opcode = LGGPU::STORE_V_FLAT_B96;
+      break;
+    case MVT::v4i32:
+    case MVT::v4f32:
+    // A pair of 64-bit lanes is the same 16-byte row: the wide-store merge in LGGPUWideLoad builds it when a kernel writes two longs per float4, and without this
+    // case the row falls through the switch and the pair is stored as two b64 rows (measured: store-only 3.2 GB/s at b32, 4.5 GB/s at b64, so the full width is
+    // worth chasing).
+    case MVT::v2i64:
+    case MVT::v2f64:
+      Opcode = LGGPU::STORE_V_FLAT_B128;
+      break;
+    default:
+      break;
+    }
+    if (!Opcode)
+      return false;
+    SDValue Chain = N->getOperand(0);
+    SDValue Value = N->getOperand(1);
+    SDValue Addr = N->getOperand(2);
+    // DAG combining can fold trunc i64->i32 followed by store into a
+    // truncating STORE whose value is still a VGPR64 pair. A B8/B16/B32
+    // store consumes one physical word, so extract sub0 explicitly. Asking
+    // operand-class repair to copy the entire pair into a scalar produces an
+    // illegal V_MOV_B32 from a tuple after register allocation.
+    if (Value.getValueType() == MVT::i64 &&
+        (St->getMemoryVT() == MVT::i8 || St->getMemoryVT() == MVT::i16 ||
+         St->getMemoryVT() == MVT::i32))
+      Value = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, Value);
+    // store_v_flat_*: store vj8, [vk8x2], ra8x2, bl1, bl2.  Width rows share
+    // the word row's operand shape; only the opcode changes.
+    // Same corpus-backed operand values as the load above.
+    SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+    SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
+    SDValue Bl1 = CurDAG->getTargetConstant(1, DL, MVT::i32);
+    SDValue Bl2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
+    // Chain last, same convention as the load above.
+    SDValue Ops[] = {Pred, Value, Addr, Scalar, Bl1, Bl2, Chain};
+    MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL,
+                                                MVT::Other, Ops);
+    CurDAG->setNodeMemRefs(Res, {St->getMemOperand()});
+    if (St->getAddressSpace() == 3 ||
+        CurDAG->getMachineFunction().getFunction().hasFnAttribute(
+            "lggpu-opencl-kernarg-base")) {
+      // Software local storage uses flat stores. Complete them before a
+      // following local load can observe this group's writes; this is memory
+      // ordering, not a work-group barrier or SIMT reconvergence operation.
+      // Native OpenCL also stores through the per-work-item private pool
+      // (address space 0 after the alloca rewrite), where the same flat-store
+      // completion rule must hold before an aliasing load.
+      SDValue CheckOps[] = {CurDAG->getTargetConstant(15, DL, MVT::i32),
+                            SDValue(Res, 0)};
+      SDNode *Check = CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps);
+      ReplaceNode(N, Check);
+    } else {
+      ReplaceNode(N, Res);
+    }
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
+bool LGGPUDAGToDAGISel::selectMMA8816Zero(SDNode *N) {
+  auto *ID = dyn_cast<ConstantSDNode>(N->getOperand(1));
+  if (!ID)
+    return false;
+  unsigned Opcode = 0;
+  switch (ID->getZExtValue()) {
+  case Intrinsic::lggpu_mma_8816_i8_i8_zero:
+    Opcode = LGGPU::V_MMA_8816_I8_I8_I32;
+    break;
+  case Intrinsic::lggpu_mma_8816_i8_u8_zero:
+    Opcode = LGGPU::V_MMA_8816_I8_U8_I32;
+    break;
+  case Intrinsic::lggpu_mma_8816_u8_i8_zero:
+    Opcode = LGGPU::V_MMA_8816_U8_I8_I32;
+    break;
+  case Intrinsic::lggpu_mma_8816_u8_u8_zero:
+    Opcode = LGGPU::V_MMA_8816_U8_U8_I32;
+    break;
+  default: break;
+  }
+  if (!Opcode)
+    return false;
+  SDLoc DL(N);
+  SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
+                  N->getOperand(2), N->getOperand(3),
+                  CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+                  CurDAG->getTargetConstant(0, DL, MVT::i32),
+                  CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
+  ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL,
+      CurDAG->getVTList(MVT::v4i32, MVT::Other), Ops));
+  return true;
+}
+
+// Wide scalar flat loads: keep both address words live as one SGPR64 pair.
+// The raw probe uses offset ZERO + literal zero; no vector address is encoded
+// as scalar.
+bool LGGPUDAGToDAGISel::selectScalarFlatLoad(SDNode *N, ConstantSDNode *ID) {
+  if (!ID)
+    return false;
+  unsigned Opcode = 0;
+  switch (ID->getZExtValue()) {
+  case Intrinsic::lggpu_load_scalar_flat_w1: Opcode = LGGPU::LOAD_S_FLAT_W1; break;
+  case Intrinsic::lggpu_load_scalar_flat_w2: Opcode = LGGPU::LOAD_S_FLAT_W2; break;
+  case Intrinsic::lggpu_load_scalar_flat_w4: Opcode = LGGPU::LOAD_S_FLAT_W4; break;
+  case Intrinsic::lggpu_load_scalar_flat_w8: Opcode = LGGPU::LOAD_S_FLAT_W8; break;
+  case Intrinsic::lggpu_load_scalar_flat_w16: Opcode = LGGPU::LOAD_S_FLAT_W16; break;
+  default: return false;
+  }
+  SDLoc DL(N);
+  SDValue Address = readFirstLaneI64(N->getOperand(2), DL);
+  SDValue Ops[] = {Address, CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+                   CurDAG->getTargetConstant(0, DL, MVT::i32),
+                   N->getOperand(0)};
+  ReplaceNode(N, CurDAG->getMachineNode(
+      Opcode, DL, CurDAG->getVTList(N->getValueType(0), MVT::Other), Ops));
+  return true;
 }
