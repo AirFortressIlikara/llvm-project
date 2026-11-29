@@ -50,9 +50,9 @@ inline bool isBufferDescriptorID(unsigned ID) {
 //
 // The ISA takes the accumulator base from GA11, so this is the only place a
 // window is chosen; everything downstream (fill, accumulate, readback) just uses
-// the base returned here. The four bases are the 32-aligned ones that
-// loonggpu-re/authority/lg200/encoding.md measured as accumulating correctly;
-// V64 is the historical fixed window and stays the default.
+// the base returned here. The four bases are the 32-aligned ones measured as
+// accumulating correctly; V64 is the historical fixed window and stays the
+// default.
 inline unsigned mmaWindowBase(Intrinsic::ID ID) {
   switch (ID) {
   case Intrinsic::lggpu_mma_323216_i8_i8_acc_win2:
@@ -112,7 +112,7 @@ struct FcmpRows {
 /// is one drain per group-loop iteration on top of the load fence, so the
 /// classes it actually needs are worth measuring: 15 stays the default, and
 /// the compile command passes -lggpu-completion-mask from the environment so a
-/// sweep needs a rebuild of nothing (journal section 86).
+/// sweep needs a rebuild of nothing.
 inline llvm::cl::opt<unsigned> CompletionMask(
     "lggpu-completion-mask",
     llvm::cl::desc("Completion classes a control-transfer CHECK waits for"),
@@ -136,8 +136,8 @@ inline llvm::cl::opt<bool> LGGPUAssumeNoHighCarry(
 // per accumulator per iteration: the MAC's addend is tied to its output, so
 // every accumulate becomes "COPY phi -> tmp; MAC tmp, a, b, tmp", and the phi
 // stays live across the loop.  A 64-accumulator GEMM therefore holds twice the
-// accumulator registers it needs (measured: 271 simultaneous live values,
-// journal section 71), which is what pushes it past the 256-register file and
+// accumulator registers it needs (measured: 271 simultaneous live values),
+// which is what pushes it past the 256-register file and
 // keeps eight waves from ever being resident together.
 //
 // Opt-in, and only for kernels whose inputs are known not to be subnormal: the

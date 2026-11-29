@@ -21,7 +21,7 @@ public:
   // per lane rather than a value at the width of its operands. Without this the
   // DAG builder wraps every 64-bit compare in `truncate to i1`, and the ISA has
   // no numeric truncation row - the only way from a general register into a
-  // predicate is a bitwise AND against one (journal 86.39).
+  // predicate is a bitwise AND against one.
   EVT getSetCCResultType(const DataLayout &DL, LLVMContext &Context,
                          EVT VT) const override {
     return EVT(MVT::i1);
@@ -36,14 +36,14 @@ public:
     return MVT::i32;
   }
 
-  // Inline assembly (loonggpu-re/authority/lg200/experiments.md D1). Without
+  // Inline assembly. Without
   // these two hooks the target registers no constraint letter at all, so clang
   // parses `__asm__` and then fails with "invalid output constraint '=v'", or
   // with "couldn't allocate output register for constraint 'r'". Registering
   // the files is what makes the rest of the ISA reachable from a kernel, which
   // is the shortest route to the vector-buffer loads whose 12-bit immediate
   // offset would remove the two 64-bit address adds every flat access pays
-  // today (journal section 31: 986 address adds in a 2582-instruction kernel).
+  // today: 986 address adds in a 2582-instruction kernel.
   //
   // 'v' = vector file (where kernel values live), 's' = scalar file, and 'r' is
   // accepted as an alias for 'v': a kernel value has no scalar home unless the

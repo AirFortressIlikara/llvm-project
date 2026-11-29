@@ -104,7 +104,7 @@ class SIMTBuilder {
     // rendezvous are both legitimate synchronisation points.  Accepting only the
     // first is why a work-group wider than one wave could not be expressed at
     // all: the raw form is what the hardware uses, and the vendor's kernels are
-    // built on it (journal sections 59 and 36).
+    // built on it.
     return II->getIntrinsicID() == Intrinsic::lggpu_opencl_barrier ||
            II->getIntrinsicID() == Intrinsic::lggpu_barrier;
   }
@@ -287,8 +287,7 @@ public:
     // computes it, the same body's later instructions read it, and the edge
     // code reads it while it is still local. Giving it a frame slot made the
     // interpreter preserve it with `select(Enabled, new, old)`, which for a
-    // 128-bit MMA operand is a v4i32 select this backend cannot select
-    // (journal/lg200/wave-concurrency-20261106.md section 17).
+    // 128-bit MMA operand is a v4i32 select this backend cannot select.
     auto usersAreLocal = [](Instruction &I, BasicBlock &BB) {
       for (User *U : I.users()) {
         auto *UI = dyn_cast<Instruction>(U);

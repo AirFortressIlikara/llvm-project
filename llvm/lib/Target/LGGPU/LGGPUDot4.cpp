@@ -11,8 +11,7 @@
 // The selector's `packedDot4` matcher recognises four byte products of two words and lowers them to
 // `v_dp4a_*`.  It works on the witness (`test/Phase2/i32_dp4a.ll`, 25 instructions) but not on a
 // kernel that loads its words: by selection time the byte extraction has been folded into a bit-field
-// extract whose offset and width are registers, so the DAG no longer has the shape the matcher reads
-// (journal/lg200/dp4a-pattern-dies-with-loads-20261113.md).
+// extract whose offset and width are registers, so the DAG no longer has the shape the matcher reads.
 //
 // At IR level the pattern is stable, whether the words are arguments or loads:
 //

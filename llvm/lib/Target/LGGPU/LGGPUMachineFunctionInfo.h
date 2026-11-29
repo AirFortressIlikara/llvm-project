@@ -11,9 +11,8 @@
 //
 // Why this is a machine function property at all: the budget is not a constant of the ISA, it is a consequence of the
 // residency target.  A SIMD holds 256 VGPRs; asking for two resident waves means each may use at most 128, asking for one
-// means 256.  Measured on this target: a wave at ~209 VGPRs admits only one wave per SIMD, and the record in
-// loonggpu-re/journal/lg200/wave-concurrency-20261106.md:1411 states the inverse -- to stack latency behind more waves,
-// a wave must be held at or below 128.
+// means 256.  Measured on this target: a wave at ~209 VGPRs admits only one wave per SIMD, and the inverse also holds --
+// to stack latency behind more waves, a wave must be held at or below 128.
 //
 // The shape follows the other GPU backend in this tree (AMDGPU's SIMachineFunctionInfo, which carries Occupancy and the
 // derived register limits); the numbers and the fields are this target's own.

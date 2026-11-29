@@ -46,8 +46,7 @@ namespace {
 /// Why it matters: a group of 32 work-items that loads five values pays five
 /// full completion waits, and on this target each wait drains every completion
 /// class (mask 15).  BabelStream Copy measures ~50 us per work-group with
-/// chunked dispatch, which is the same order as a handful of those waits --
-/// see journal/lg200/lacm-vs-native-20261101.md section 47.
+/// chunked dispatch, which is the same order as a handful of those waits.
 static llvm::cl::opt<bool> FlatFenceLate(
     "lggpu-flat-fence-late",
     llvm::cl::desc("Fence LGGPU flat loads only before their first consumer"),
@@ -57,8 +56,7 @@ static llvm::cl::opt<bool> FlatFenceLate(
 /// bit1=vm, bit2=vs, bit3=sm.  Vendor compute streams use the whole subset
 /// range instead of pinning 0xf -- in one corpus the counts are 0x1 196k,
 /// 0xa 93k, 0xf 54k, 0x4 47k, 0xc 20k -- so 15 is a choice, not a constant
-/// (unofficial-loongarch-intrinsics-guide/docs/gpu/compute-corpus.md, and
-/// journal/lg200/lacm-vs-native-20261101.md section 51).  A flat vector load
+/// (unofficial-loongarch-intrinsics-guide/docs/gpu/compute-corpus.md).  A flat vector load
 /// only needs the vector-memory class, so 2 is the interesting experiment;
 /// 15 stays the default until a device run shows another mask is both correct
 /// and faster.  The function-entry guard keeps its own hard-coded 15: that one
@@ -79,7 +77,7 @@ static llvm::cl::opt<unsigned> FlatFenceMask(
 /// between them, so the drain can move to the block's terminator -- where the
 /// backend already has a control-transfer CHECK -- and merge into it.  This is
 /// what turns "one drain per store" into "one drain per block": the wide copy
-/// loop measured in journal section 86 issues three vector stores and paid four
+/// loop measured issues three vector stores and paid four
 /// full drains per iteration for them.
 static llvm::cl::opt<bool> LateStoreFence(
     "lggpu-late-store-fence",
@@ -92,7 +90,7 @@ static llvm::cl::opt<bool> LateStoreFence(
 /// wave exits, which the dispatch completion already requires.  The ISel store
 /// case cannot tell those apart from the private pool (both are flat stores in
 /// a native kernel), so it fences every one of them, and a V-item loop pays
-/// that drain once per vector store (journal section 86).
+/// that drain once per vector store.
 static bool storesOnlyKernelBuffers(const MachineInstr &MI) {
   bool Any = false;
   for (const MachineMemOperand *MO : MI.memoperands()) {
@@ -112,7 +110,7 @@ static bool storesOnlyKernelBuffers(const MachineInstr &MI) {
 ///
 /// A raw `barrier` only rendezvouses the waves of a group; it does not make the
 /// scratch or flat writes of one wave visible to the others.  Measured on
-/// hardware (journal section 67): a probe whose wave 0 stores a sentinel, calls
+/// hardware: a probe whose wave 0 stores a sentinel, calls
 /// `barrier` and has every lane read the cell back still sees the old value, so a
 /// multi-wave group needs a completion wait *before* the rendezvous as well.
 /// Off by default: single-wave kernels have no need for it and the vendor's
@@ -205,8 +203,8 @@ bool isFusableLoad(const MachineInstr &MI) {
 
 /// Pick the completion classes a function's load fences need instead of always
 /// waiting for all four.  This is the mechanical form of the corpus observation
-/// that vendor streams use the whole subset range rather than pinning 0xf
-/// (journal section 51): a function whose only memory traffic is vector global
+/// that vendor streams use the whole subset range rather than pinning 0xf:
+/// a function whose only memory traffic is vector global
 /// loads and stores cannot have anything pending in the k (scalar) or sm
 /// (shared) classes, so waiting for those is pure latency.
 ///
@@ -223,7 +221,7 @@ bool isFusableLoad(const MachineInstr &MI) {
 ///
 /// The vendor's streams never drain all four classes at a load fence: in the
 /// dispatched fp32 kernel the 226 CHECK rows split 111 x 0xb, 58 x 0xa, 32 x 0x8,
-/// 24 x 0x4 and 1 x 0x2 (journal section 103), i.e. every wait names exactly the
+/// 24 x 0x4 and 1 x 0x2, i.e. every wait names exactly the
 /// classes that can feed the consumer in front of it.  This backend emitted 0xf
 /// at every site, which is a strictly stronger and slower wait -- 11 of them per
 /// 64-FMA iteration of the staged kernel, against 4.6 in theirs.
@@ -370,8 +368,7 @@ public:
   /// exact identity misses that dependency.  This backend learned it the hard
   /// way -- the delayed-fence scan silently walked a `v_add_u32 ... v8 ...`
   /// past the `load_v_flat_b64 -> v8_v9` that defined it until
-  /// `tools/check_fence_order.py` flagged the emitted assembly
-  /// (journal/lg200/lacm-vs-native-20261101.md section 54).
+  /// `tools/check_fence_order.py` flagged the emitted assembly.
   static bool overwritesRunResult(const MachineInstr &Later,
                                   ArrayRef<MachineInstr *> Run,
                                   const TargetRegisterInfo *TRI) {

@@ -488,18 +488,17 @@ let TargetPrefix = "lggpu" in {
   // in the loop would otherwise rebuild the lane and its remainder by hand.
   def int_lggpu_thread_id : Intrinsic<[llvm_i32_ty], [],
       [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
-  // The value the dispatch preloads into v0.  Lowered to a copy of the physical v0 anchored at
-  // the entry node, with the register marked live-in, so nothing can clobber it before the read.
-  // Measured twice: v0 gives the **wave lane, 0..31**, in every wave of a group -- a 256-thread
-  // group's eight waves all read 0..31 (journal section 764), and an intrinsic-level probe on
-  // the native vehicle read 0..31 back at both wg=32 and wg=256 (STATUS G83).  The "vendor reads
-  // v0 and gets 0..255" inference (section 767) is **retracted**: section 768.3 shows that
-  // `v_mov v39, v0` in the vendor kernel also receives the lane, and retractions.md R218 records
-  // the refutation.  No register on this machine exposes a group-wide work-item id or a wave
-  // index within the group; anything that needs one has to claim it from a kernel-argument table
-  // (the vendor's own kernels do exactly that, section 768.3).  This intrinsic therefore yields
-  // the local id, and a spill layout that keys on it collides across waves -- see the flag's
-  // comment in LGGPUInstrInfo.cpp.
+  // The value the dispatch preloads into v0.  Lowered to a copy of the physical
+  // v0 anchored at the entry node, with the register marked live-in, so nothing
+  // can clobber it before the read.
+  //
+  // On this machine that value is the **wave lane, 0..31**: measured on hardware,
+  // a 256-thread group's eight waves all read 0..31, and v_threadid_u32 returns
+  // the same range.  No register exposes a group-wide work-item id or a wave
+  // index within the group, so anything that needs one has to claim it from a
+  // kernel-argument table -- which is what the vendor's own kernels do.  This
+  // intrinsic therefore yields the local id, and a spill layout that keys on it
+  // collides across waves; see the flag's comment in LGGPUInstrInfo.cpp.
   def int_lggpu_workitem_id : Intrinsic<[llvm_i32_ty], [],
       [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   // Explicit native P0 state change. Callers must restore the entry mask

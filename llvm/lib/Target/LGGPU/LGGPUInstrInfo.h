@@ -48,7 +48,7 @@ public:
   // SPILL_SAVE_V128 / SPILL_RESTORE_V128 survive register allocation as a single
   // instruction so that the whole four-word tuple is one definition; this turns
   // each into the address advance plus two scratch accesses once the registers
-  // are physical (D45).  Runs from ExpandPostRAPseudos.
+  // are physical.  Runs from ExpandPostRAPseudos.
   bool expandPostRAPseudo(MachineInstr &MI) const override;
 
   // Register-to-register copies.  Required as soon as the register allocator

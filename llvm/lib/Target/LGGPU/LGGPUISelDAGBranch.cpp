@@ -178,8 +178,7 @@ static ISD::CondCode invertFPCondCode(ISD::CondCode CC) {
 /// True when \p Chain already ends in a completion check, i.e. every memory
 /// class is drained. A control transfer needs that drain; emitting a second
 /// check right after one re-drains an empty pipe, and on this target a check
-/// costs about 170 cycles, which is a third of a group-loop iteration
-/// (journal/lg200/lacm-vs-native-20261101.md section 81).
+/// costs about 170 cycles, which is a third of a group-loop iteration.
 static bool chainEndsInCompletionCheck(SDValue Chain) {
   return Chain->isMachineOpcode() && Chain->getMachineOpcode() == LGGPU::CHECK;
 }
@@ -225,8 +224,7 @@ bool LGGPUDAGToDAGISel::selectScalarCompare(
     // ISD::SHL form above nor an ISD::SRL form can match.  Wiring the native
     // s_bitcmp0/1 rows for the read.first.lane shape therefore needs a combine before
     // selection, not another branch in the selector; without it
-    // test/Phase2/i32_scalar_bitcmp0.ll keeps taking the ten-instruction vector path
-    // (journal section 293).
+    // test/Phase2/i32_scalar_bitcmp0.ll keeps taking the ten-instruction vector path.
   }
   auto *Literal = dyn_cast<ConstantSDNode>(RHS);
   if (N->getValueType(0) != MVT::i32 || LHS.getValueType() != MVT::i32 ||
@@ -648,8 +646,8 @@ bool LGGPUDAGToDAGISel::selectBranch(SDNode *N) {
       // `br i1 (trunc iN W to i1)`: the condition is bit 0 of W.  BR_CC is
       // legal for i1, so DAGCombine keeps that branch as a compare against 0
       // (or against -1, which is i1 true) instead of folding it back into a
-      // BRCOND -- and the i1 form has no compare row of its own.  That is
-      // D32's remaining half: an ordinary `if (i & 1)` reached selection as
+      // BRCOND -- and the i1 form has no compare row of its own.  An ordinary
+      // `if (i & 1)` reached selection as
       // `br_cc seteq t17, Constant:i1<0>` and aborted the compiler.  Only the
       // truncate shape is admitted; a load or an i1 argument still fails by
       // name, which test/Phase2/unsupported/br_cc_load.ll pins.
@@ -806,9 +804,9 @@ bool LGGPUDAGToDAGISel::selectSelectCC(SDNode *N) {
   // and no reader can tell is dead, and which claimed in its comment that "two
   // shapes reach here".  The source-level fix is to not build a quad select: the
   // only producer was a guarded region, and the ticket form the record kernel
-  // uses has no guard (experiments.md D26).  Until the register classes can
+  // uses has no guard.  Until the register classes can
   // build a quad, the honest outcome is the old "Cannot select" diagnostic; a
-  // resurrection should start from experiment D27, not from a copy of the dead
+  // resurrection should start from that analysis, not from a copy of the dead
   // text.
   if (VT == MVT::v4i32)
     return false;

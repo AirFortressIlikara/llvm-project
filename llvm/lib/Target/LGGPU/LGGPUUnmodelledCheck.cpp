@@ -80,13 +80,12 @@ using namespace llvm;
 
 // The MMA323216 window forms are gated on a constant repeated-word A/B because
 // only that form has a CPU-checked hardware reference. This switch exists to
-// take the missing measurement (D25 in
-// loonggpu-re/authority/lg200/experiments.md): it admits a non-constant quad so
+// take the missing measurement: it admits a non-constant quad so
 // the machine code can be run, and it widens no claim. Off by default.
 static cl::opt<bool> AllowDynamicMmaWindow(
     "lggpu-allow-dynamic-mma-window",
     cl::desc("Admit the unverified non-constant MMA323216 A/B window form "
-             "(D25 measurement only)"),
+             "(measurement only)"),
     cl::Hidden, cl::init(false));
 
 // Keep indirect targets uniform and derived from a concrete local label.
@@ -336,7 +335,7 @@ bool isModelledI16Use(const Instruction &I) {
   // widens the operands, runs the i32 row and truncates the result, which is what
   // the ISA can actually do (it has no half-word rows).  Refusing it here left
   // non-power-of-two constant division unexpressible -- `ncols / 96` in the fp32
-  // kernel became a 16-bit mulhi and was rejected (journal section 142), forcing a
+  // kernel became a 16-bit mulhi and was rejected, forcing a
   // subtraction loop in the generator to work around a backend gap.
   // Division and remainder are admitted only with a constant divisor: the constant
   // form expands inline to a multiply-high sequence, while a variable divisor has
@@ -891,8 +890,7 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b96 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b128 &&
               // Immediate-offset forms: same rows as the offset-zero loads above,
-              // with the byte offset going into the instruction's $uo12 field
-              // (journal section 146).
+              // with the byte offset going into the instruction's $uo12 field.
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b128_off &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b128_off_idx &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b64_off &&
@@ -1061,7 +1059,7 @@ public:
             // Mixed-word A/B is admitted here: the window mapping was measured on 2026-11-13 (A word j, B word k lands in
             // window words 8j+2k and 8j+2k+1, same value in both, value = quad sum of the byte products; four out-of-sample
             // predictions exact -- work/bench/model/m323216_mixed_word_layout_measured.txt).  That is the same index rule
-            // encoding.md established for 8816.  What is still uncharacterised is the C operand, which this form does not
+            // established for the 8816 rows.  What is still uncharacterised is the C operand, which this form does not
             // take, and a run-time (non-constant) window, which stays behind the measurement switch.
             const auto *A = dyn_cast<Constant>(Call->getArgOperand(0));
             const auto *B = dyn_cast<Constant>(Call->getArgOperand(1));
@@ -1071,7 +1069,7 @@ public:
                 WithColor::warning()
                     << "lggpu-allow-dynamic-mma-window: unverified dynamic A/B "
                        "window admitted; no CPU-checked reference covers the "
-                       "result (D25 measurement only)\n";
+                       "result (measurement only)\n";
               else
                 fail(I, F, "MMA323216 window form requires constant A/B: ");
             }
@@ -1183,7 +1181,7 @@ public:
       // target has propagate it -- they are IEEE minimum/maximum.  minnum also
       // softens to a libcall (`fminf`) that this target cannot lower, so it aborted
       // as "Not Implemented" inside LowerCall.  Name it and point at the form that
-      // does select, rather than letting it reach that abort (journal section 170).
+      // does select, rather than letting it reach that abort.
       if (const auto *Call = dyn_cast<CallInst>(&I))
         if (const Function *Callee = Call->getCalledFunction()) {
           const Intrinsic::ID IID = Callee->getIntrinsicID();

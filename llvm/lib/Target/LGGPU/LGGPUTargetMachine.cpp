@@ -158,7 +158,7 @@ void LGGPUPassConfig::addIRPasses() {
   // Predicate the small divergent diamonds (a reduction's guarded local
   // update is the shape that matters) so the predication pass below is not
   // entered at all: once it is, the kernel becomes an item interpreter and a
-  // wave costs 28 us instead of 0.02 us (journal 86.35, 86.37).
+  // wave costs 28 us instead of 0.02 us.
   addPass(createLGGPUIfConvertPass());
   addPass(createLGGPUSIMTControlPass());
   addPass(createLGGPUVectorScalarizePass());
@@ -187,7 +187,7 @@ void LGGPUPassConfig::addPreEmitPass() {
   TargetPassConfig::addPreEmitPass();
   // Hoisting runs *after* the fence pass on purpose: the load and the CHECK
   // that fences it then exist as a pair, so both can move to the loop
-  // preheader together (journal section 58).
+  // preheader together.
   addPass(createLGGPUFlatLoadFencePass());
   addPass(createLGGPULoopLoadHoistPass());
 }

@@ -128,8 +128,7 @@ unsigned cmpOpcodeForI64CC(ISD::CondCode CC) {
 //
 // The f64 negative rows were originally described by an incomplete probe.
 // Correctly paired 64-bit KCD operands established the same four outcomes;
-// the public reference was corrected accordingly. See the R143 retraction
-// and loonggpu-re/journal/lg200/llvm-f64-compare-20261009.md. The half immediate
+// the public reference was corrected accordingly. The half immediate
 // column uses the same relations, with its own NaN/finite KCD witnesses.
 //
 // `f` and `tru` have rows but no IR reaches them: an always-true/false float
@@ -138,9 +137,8 @@ unsigned cmpOpcodeForI64CC(ISD::CondCode CC) {
 // witness.
 //
 // The NaN readings this table depends on are measured on the target, row by
-// row, through the branch idiom in `tools/kcd_program.py` (see
-// loonggpu-re/journal/lg200/).  The struct itself is shared with the branch unit,
-// so it lives in LGGPUISelDAGCommon.h.
+// row, through the branch idiom in `tools/kcd_program.py`.  The struct itself is
+// shared with the branch unit, so it lives in LGGPUISelDAGCommon.h.
 FcmpRows fcmpRowsForCC(ISD::CondCode CC) {
   switch (unsigned(CC) & 15) {
   // Always false / always true; no reachable IR (see above).
@@ -197,9 +195,8 @@ FcmpRows fcmpRowsForCC(ISD::CondCode CC) {
 // form, and the f64 row (which has no literal form: the catalogue carries no
 // `v_cmp_imm_*_f64`).  The predicate-to-row mapping is shared by all widths:
 // this backend's compare mask *is* the branch condition, so the row carries the
-// condition's own predicate.  (The vendor's compiler answers the same
-// comparisons with the negated rows because its mask is the complement; see
-// loonggpu-re/journal/lg200/llvm-f32-branch-imm-20261008.md.)
+// condition's own predicate, while the vendor's compiler answers the same
+// comparisons with the negated rows because its mask is the complement.
 unsigned fcmpOpcodeForCC(ISD::CondCode CC) {
   return fcmpRowsForCC(CC).F32;
 }
@@ -249,7 +246,7 @@ SDValue LGGPUDAGToDAGISel::booleanMask(SDValue V, const SDLoc &DL) {
   if (V.getOpcode() == ISD::TRUNCATE &&
       V.getOperand(0).getValueType() == MVT::i64) {
     // trunc i64 to i1 asks whether the low word's bit 0 is set. The i64 add that produces the index here has no i1 form,
-    // and without this case the select that consumes it cannot be given a lane mask (D32: an ordinary `(i & 1) ? a : b`
+    // and without this case the select that consumes it cannot be given a lane mask (an ordinary `(i & 1) ? a : b`
     // in OpenCL crashes with "Cannot select: select_cc ..., Constant:i1<0>").
     SDValue Low = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32, V.getOperand(0));
     SDValue Bit(CurDAG->getMachineNode(LGGPU::V_AND_IMM_B32, DL, MVT::i32,
@@ -304,8 +301,7 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     // bytes 0..3 followed by the second's, so passing the value twice makes every
     // input byte reachable, and the control byte for output byte i is 3-i, i.e.
     // 0x00010203 from low to high.  There is no dedicated bswap row and the default
-    // legalization has no libcall for it either, so it is selected here (journal
-    // section 172).
+    // legalization has no libcall for it either, so it is selected here.
     SDLoc DL(N);
     SDValue V = N->getOperand(0);
     SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), V, V,

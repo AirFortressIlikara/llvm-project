@@ -270,7 +270,7 @@ bool encodeRule(const GenRow &row, const GenRule &r, const Opd &op,
     // 0x7c..0x7f: predicates share the 8-bit source window (the ISA codec's
     // RegClass::Predicate -> 0x7c + index; the vendor accepts
     // `s_and.b32 s1, p0, s6, scc`).  This must precede the scalar branch,
-    // whose range is capped at s101.  See encoding.md 4c.
+    // whose range is capped at s101.
     if (op.reg_no >= regNoForName("P0") && op.reg_no <= regNoForName("P3")) {
       value = 0x7cu + (op.reg_no - regNoForName("P0"));
       return true;
@@ -305,7 +305,6 @@ bool encodeRule(const GenRow &row, const GenRule &r, const Opd &op,
     // 0x7c + index); this port had dropped the branch, so `czb p0, ...` and
     // `s_and_b32 (scc) p1, p0, s6` were rejected with "register class not
     // allowed in scalar field" although the vendor assembler accepts them.
-    // See loonggpu-re/authority/lg200/encoding.md 4c.
     if (op.reg_no >= regNoForName("P0") && op.reg_no <= regNoForName("P3")) {
       value = 0x7cu + (op.reg_no - regNoForName("P0"));
       return true;

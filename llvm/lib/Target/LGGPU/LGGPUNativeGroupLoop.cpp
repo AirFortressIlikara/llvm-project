@@ -8,7 +8,7 @@
 //
 // The launcher submits one KCD packet per work-group, and a packet costs
 // 131-239 us of round-trip latency while the wave itself runs for about 13 us
-// (2026-11-01 measurements, journal/lg200/lacm-vs-native-20261101.md). Throughput
+// (measured). Throughput
 // is therefore fixed by "32 work-items per submission", not by the GPU.
 //
 // Give the shader the loop instead: the launcher keeps sending one dispatch,
@@ -114,7 +114,7 @@ static void HoistLoopInvariants(BasicBlock &Body, BasicBlock *Preheader) {
 // but the fence pass still emits one CHECK per load, because the store of each
 // group sits between two loads and a store ends a load run. Making that pay off
 // needs the loads batched ahead of the stores, which requires proving the
-// buffers do not alias (journal section 78). Keep the code so the measurement
+// buffers do not alias. Keep the code so the measurement
 // can be repeated with -lggpu-native-group-unroll=4 once that exists.
 static llvm::cl::opt<unsigned> GroupUnroll(
     "lggpu-native-group-unroll",
@@ -124,7 +124,7 @@ static llvm::cl::opt<unsigned> GroupUnroll(
 // One wave, one 128-byte request: that is the ceiling this target hits on a
 // streaming kernel, and it is not a fence problem -- `tools/opencl_vec_probe.c`
 // measures the same copy at 509 MB/s with one float per work-item and 1279 MB/s
-// with a float4 (journal section 84). Four times the bytes per wave buys 2.5x,
+// with a float4. Four times the bytes per wave buys 2.5x,
 // so the way up is to make each lane move a small vector of adjacent items.
 //
 // With V items per lane the id mapping becomes `id = (group * 32 + lane) * V +
@@ -163,7 +163,7 @@ static llvm::cl::opt<bool> CopyRows(
 // Load the wide value as 128-bit rows.  Off by default: the row load needs the
 // same sixteen-byte alignment the row store gets for free from an array base,
 // so the rewrite only takes it when the access promises that alignment.  It
-// halves the load instruction count of a copy kernel (journal section 86.32).
+// halves the load instruction count of a copy kernel.
 static llvm::cl::opt<bool> LoadRows(
     "lggpu-wide-load-rows",
     llvm::cl::desc("Load a widened value as 128-bit rows"), llvm::cl::init(false));
@@ -177,10 +177,10 @@ static llvm::cl::opt<bool> StoreRows(
 //
 // A width above one is not a local optimisation: it changes how many work-items one iteration of the loop covers, and
 // therefore what the *launcher* must have put in the geometry record.  A launcher that does not implement wide items --
-// the ONNX Runtime provider is one -- silently gets a kernel that does sixteen times the work.  Measured 2026-11-13:
-// the 112-block int8 GEMM picked 16 here and ran the whole GEMM body sixteen times per work-group, which was the second
-// half of D28 (journal/lg200/d28-wide-items-20261113.md).  The auto-pick remains available as -lggpu-wide-items=0, and
-// the streaming kernels in journal section 86.21 keep their widths by asking for them explicitly (4, 8, 16).
+// the ONNX Runtime provider is one -- silently gets a kernel that does sixteen times the work.  Measured on hardware:
+// the 112-block int8 GEMM picked 16 here and ran the whole GEMM body sixteen times per work-group.  The auto-pick
+// remains available as -lggpu-wide-items=0, and the streaming kernels keep their widths by asking for them explicitly
+// (4, 8, 16).
 static llvm::cl::opt<unsigned> WideItems(
     "lggpu-wide-items",
     llvm::cl::desc("Work-items one lane handles per iteration "
@@ -191,8 +191,7 @@ static llvm::cl::opt<unsigned> WideItems(
 // per item, and doubling the items per lane halves the number of group
 // iterations that pay the drain.  A copy moves eight and is already down to two
 // rows on the store side, so it stays narrow - measured: Triad 2096-2177 MB/s at
-// 16 against 1660-1788 at 8, copy 1429-1463 at 8 against 182-1397 at 16
-// (journal section 86.21).
+// 16 against 1660-1788 at 8, copy 1429-1463 at 8 against 182-1397 at 16.
 // Every value the item index is built from.  A geometry read inside this set is
 // reproduced by the rewrite; one outside it is not.
 static void indexTree(Value *V, SmallPtrSetImpl<Value *> &Set,
@@ -460,7 +459,7 @@ static bool canSplitRows(Type *VecTy, unsigned V) {
 // quad type is a legal value here (VGPR128), so building the rows explicitly
 // turns eight stores and eight addresses into two of each.  The lane
 // extract/insert pair folds into the scalar registers the value already lives
-// in (journal section 86.16).
+// in.
 static void storeRowValues(IRBuilder<> &B, Value *Val, Value *VecAddr,
                            unsigned V, Align A, unsigned AS) {
   Type *I32 = B.getInt32Ty();
@@ -485,7 +484,7 @@ static void storeRowValues(IRBuilder<> &B, Value *Val, Value *VecAddr,
 // A store whose value is exactly one of the plan's loads needs no wide value
 // at all: the rows can go straight from the load to the store, which keeps the
 // quad type on both sides and turns sixteen addresses into four for a copy
-// kernel (journal section 86.16).
+// kernel.
 static void copyRows(IRBuilder<> &B, Value *LoadAddr, Value *StoreAddr,
                      unsigned V, Align A, unsigned AS) {
   Type *RowI = FixedVectorType::get(B.getInt32Ty(), 4);
@@ -507,7 +506,7 @@ static void copyRows(IRBuilder<> &B, Value *LoadAddr, Value *StoreAddr,
 // Load \p V items of a 32-bit element as 128-bit rows and reassemble the wide
 // value.  The lane extracts fold into the scalar registers the quad already
 // occupies, exactly as the store side does, so four b32 loads and four
-// addresses collapse into one of each (journal section 86.32).
+// addresses collapse into one of each.
 static Value *loadRows(IRBuilder<> &B, const WidePlan &Plan, LoadInst *L,
                        Type *VecTy, unsigned AS) {
   const unsigned V = elementsOf(VecTy);
@@ -538,7 +537,7 @@ static Value *loadRows(IRBuilder<> &B, const WidePlan &Plan, LoadInst *L,
 // float vector is split into one b32 load per element, each with its own 64-bit
 // address; an i64 load is a real b64 row, and its two halves are read as
 // subregisters for free, so half the loads and half the addresses disappear.
-// The arithmetic still happens on scalars (journal section 86.20).
+// The arithmetic still happens on scalars.
 static Value *loadPairs(IRBuilder<> &B, const WidePlan &Plan, LoadInst *L,
                         Type *VecTy, unsigned AS) {
   Type *I64 = B.getInt64Ty();
@@ -571,7 +570,7 @@ static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
   if (auto *L = dyn_cast<LoadInst>(V)) {
     // Two 32-bit elements are one legal 64-bit load whatever they hold; the
     // halves come back as free subregisters, so integers pair at the same cost
-    // as floats (journal section 86.20).
+    // as floats.
     if (LoadRows && canSplitRows(VecTy, elementsOf(VecTy)) &&
         L->getAlign().value() >= WideRowBytes)
       Result = loadRows(B, Plan, L, VecTy, AS);
@@ -593,7 +592,7 @@ static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
     // FMA to a multiply plus an add, and the scalar form is what selects this
     // target's fused v_mac_f32.  Emit one scalar call per element and rebuild
     // the vector; the extracts and inserts fold into the loads and stores that
-    // produced and consume them (journal section 86.3).
+    // produced and consume them.
     Function *Scalar = Intrinsic::getOrInsertDeclaration(
         Call->getModule(), Intrinsic::fmuladd, {Plan.Elem});
     const unsigned V = elementsOf(VecTy);
@@ -639,9 +638,9 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
   };
   // 32 items per lane is the ceiling the splice below can express; the useful
   // range is 2..16, because each step halves the number of group-loop
-  // iterations and the loop time is per iteration, not per byte (journal
-  // section 86.8: Copy and Add take the same 1.85 us per iteration at V=8 with
-  // 2 KB and 3 KB of traffic respectively).
+  // iterations and the loop time is per iteration, not per byte: Copy and Add
+  // take the same 1.85 us per iteration at V=8 with 2 KB and 3 KB of traffic
+  // respectively.
   if (V < 2 || V > 32 || !isPowerOf2_32(V))
     return false;
 
@@ -1022,7 +1021,7 @@ public:
     // predecessors, and the step PHI below has to name them. A kernel that
     // stayed on the straight path keeps its frontend CFG (the return sits in a
     // join block, not in the old entry), which is only possible since the
-    // if-conversion pass started removing divergence (journal 86.39).
+    // if-conversion pass started removing divergence.
     SmallVector<ReturnInst *, 4> Returns;
     SmallVector<BasicBlock *, 4> ReturnBlocks;
     for (BasicBlock &BB : F) {
@@ -1046,7 +1045,7 @@ public:
     // completion CHECK (~1.9 us measured per load in a 32-lane wave).
     // Kernel argument reads go the same way: the record is host-written and
     // read-only for the whole dispatch, so one read in the preheader serves
-    // every work-group (journal section 60).
+    // every work-group.
     SmallVector<CallInst *, 8> Kernargs;
     for (Instruction &I : instructions(F)) {
       auto *Call = dyn_cast<CallInst>(&I);
@@ -1074,7 +1073,7 @@ public:
     // for every work-group. That computation is not cheap: `local_id` is
     // `thread_id % local_size` and the ISA has no integer divide, so the
     // lowering expands it into a trial-subtraction chain of about forty
-    // instructions (journal section 77). Hoist pure instructions out of the
+    // instructions. Hoist pure instructions out of the
     // body until nothing moves: the lane number, its remainder and quotient
     // then cost one expansion per dispatch instead of one per work-group.
     B.SetInsertPoint(Latch);

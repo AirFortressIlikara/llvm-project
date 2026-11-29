@@ -37,19 +37,21 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
     return true;
   }
   if (ID && ID->getZExtValue() == Intrinsic::lggpu_workitem_id) {
-    // v0 holds the lane the dispatch preloaded: 0..31, measured at both wg=32 and wg=256 on the
-    // native vehicle (STATUS G83), matching journal section 768.2.  It is NOT a group-wide
-    // work-item id; section 767's "0..255" reading was retracted by section 768.3 and by
-    // retractions.md R218.  Anchoring the copy at the entry node and marking v0 live-in is what
+    // v0 holds the lane the dispatch preloaded: 0..31, measured on hardware at
+    // both a single-wave group width and 256 threads.  It is NOT a group-wide
+    // work-item id, and no other register carries one either: the vendor's own
+    // kernels have to claim a block from a kernel-argument table.  Anchoring the
+    // copy at the entry node and marking v0 live-in is what
     // keeps the allocator from treating it as free before this point.
     MachineFunction &MF = CurDAG->getMachineFunction();
     // v0 is preloaded by the dispatch for the whole wave, so it is genuinely available in every
     // block -- and it has to be declared that way.  Declaring it live-in on the entry block alone
     // is not enough: the COPY is a value node anchored to the entry chain, and the scheduler may
     // sink it into a later block, where the verifier then rejects it as an undefined physical
-    // register.  That is D38: `for (i<256) acc += (int)(P[i] & 255u);` failed with
-    // "%N:vgpr = COPY $v0" in the .exit block while the float-accumulating version of the same
-    // loop compiled, because only the integer form's copy got sunk.
+    // register.  Observed with `for (i<256) acc += (int)(P[i] & 255u);`, which
+    // failed with "%N:vgpr = COPY $v0" in the .exit block while the
+    // float-accumulating version of the same loop compiled, because only the
+    // integer form's copy got sunk.
     // LGGPURegisterInfo reserves v0 for exactly these functions, so the blanket live-in is legal:
     // the machine verifier rejects an *allocatable* live-in on a non-entry block, and every
     // `--abi 5` kernel used to abort there.
@@ -94,8 +96,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
       report_fatal_error("LGGPU user SGPR read requires a literal index");
     // The field is six bits wide -- the assembler encodes s40 and s63 without complaint -- so
     // the old s0-s31 limit was guessing, not encoding.  The vendor's kernel reads s40-s43
-    // before writing them, which is above that limit and out of reach because of it
-    // (journal 842).
+    // before writing them, which is above that limit and out of reach because of it.
     if (Sel->getZExtValue() > 63)
       report_fatal_error("LGGPU user SGPR read covers s0-s63 only");
     SDValue Ops[] = {CurDAG->getTargetConstant(uint32_t(Sel->getZExtValue()), DL,
@@ -114,9 +115,9 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
     // to exactly that window instead of killing every VGPR. A and B are the
     // same constant repeated-word quads the C=A form accepts.
     // Window word readback. The window form above returns word zero only,
-    // while the measured layout (loonggpu-re/authority/lg200/encoding.md:
-    // row = reg/8, col = (reg%8)/2, all 32 dwords distinct, one MMA covers
-    // 32x32x16) means a kernel needs the other 31 words too. The index is a
+    // while the measured layout (row = reg/8, col = (reg%8)/2, all 32 dwords
+    // distinct, one MMA covers 32x32x16) means a kernel needs the other 31 words
+    // too. The index is a
     // constant so the physical register is fixed at selection time, and the
     // call is side-effecting so its chain lands after the MMA that wrote the
     // window.
@@ -248,14 +249,12 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
         // single mask for the whole wave, so the value is only meaningful
         // where the guard held, and the tensor unit needs the quad itself.
         // Looking through that select is what lets a row live inside a guard
-        // -- the shape a wave-owned work item needs
-        // (journal/lg200/wave-concurrency-20261106.md section 14).
+        // -- the shape a wave-owned work item needs.
         // If conversion guards a load that feeds a row, so the quad arrives as
         // a select whose other arm is the placeholder for "guard false":
         // undef, or the staged zero. The tensor unit needs the load itself,
         // and the interpreter re-emits the row with one mask for the whole
-        // wave, so the value is only meaningful where the guard held
-        // (journal/lg200/wave-concurrency-20261106.md section 14).
+        // wave, so the value is only meaningful where the guard held.
         for (unsigned Depth = 0; Depth != 4; ++Depth) {
           SDValue TrueArm, FalseArm;
           if (Value.getOpcode() == ISD::SELECT ||
@@ -286,8 +285,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
             // Both arms are vector loads: the guard decides *which row* the
             // row reads, so select the address and issue one load from it.
             // Selecting the value instead needs a v4i32 select, which this
-            // backend does not model at all
-            // (journal/lg200/wave-concurrency-20261106.md section 17).
+            // backend does not model at all.
             auto *LA = cast<LoadSDNode>(TrueArm.getNode());
             auto *LB = cast<LoadSDNode>(FalseArm.getNode());
             SDValue Ptr = CurDAG->getSelectCC(
@@ -302,7 +300,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
         // The published form is a constant splat, materialised as one MOV per
         // word. A four-element BUILD_VECTOR is bound word by word instead,
         // which is what lets a kernel feed real matrix data through ordinary
-        // loads (D25 in loonggpu-re/authority/lg200/experiments.md). Anything
+        // loads. Anything
         // else still fails loudly rather than silently computing garbage.
         SDValue Stages[4];
         auto StageConstant = [&](uint32_t Bits) {
@@ -327,8 +325,8 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
           // straight through is what keeps the operands off the MMA's
           // critical path: the element-by-element form costs four scalar
           // loads plus the address arithmetic, and the `check k vm vs` that
-          // guards them sits immediately before the MMA (journal: 17
-          // instructions per MMA, 8 of them loads).
+          // guards them sits immediately before the MMA: 17 instructions per
+          // MMA, 8 of them loads.
           auto *LD = cast<LoadSDNode>(Value);
           if (LD->getAlign() < Align(16))
             report_fatal_error("MMA323216 vector operand load needs align 16",
@@ -379,8 +377,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
       // read issued directly after the instruction returns the
       // pre-instruction contents, and inserting the barrier path's CHECK
       // (mask 15) does not change that, so the right completion wait is still
-      // unknown and no fake drain is emitted here. Evidence:
-      // journal/lg200/compiler-issues-verification-20261030.md §51.
+      // unknown and no fake drain is emitted here.
       SDValue Word = CurDAG->getCopyFromReg(SDValue(MMA, 0), DL, WindowBase,
                                             MVT::i32);
       SDValue Results[] = {Word, SDValue(MMA, 0)};
@@ -535,13 +532,13 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
     return true;
   unsigned BufferOpcode = 0;
   // True for the *_off intrinsics: their operand 1 is the immediate byte offset
-  // that belongs in the instruction's $uo12 field (journal section 146).
+  // that belongs in the instruction's $uo12 field.
   bool OffsetFromOperand = false;
   // True for the *_off_idx intrinsics: operand 2 is a per-lane byte index that the instruction
   // adds with idxen set.  This is what a kernel whose operand base differs per lane needs: the
   // descriptor itself is an SGPR quad and therefore wave-uniform, so a lane-varying base cannot
   // live in it at all -- selecting one anyway is what made the fp32 GEMM take a VM protection
-  // fault on hardware (journal 792, 793).  Flat loads have no such split; the buffer form does,
+  // fault on hardware.  Flat loads have no such split; the buffer form does,
   // and the ISA defines the address as descriptor base + constant offset (offen) + per-lane
   // index (idxen).
   bool IndexFromOperand = false;
@@ -593,8 +590,8 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
     case Intrinsic::lggpu_load_buffer_b64: BufferOpcode = LGGPU::LOAD_V_BUFF_B64; break;
     case Intrinsic::lggpu_load_buffer_b32: BufferOpcode = LGGPU::LOAD_V_BUFF_B32; break;
     // The *_off forms carry an immediate byte offset that the instruction writes
-    // into $uo12, so a lane's operands need no address arithmetic (journal
-    // section 146).  OffsetZeroStays is false for them, which is what makes the
+    // into $uo12, so a lane's operands need no address arithmetic.
+    // OffsetZeroStays is false for them, which is what makes the
     // selection below read the offset from operand 1 instead of hardcoding 0.
     case Intrinsic::lggpu_load_buffer_b128_off_idx:
       BufferOpcode = LGGPU::LOAD_V_BUFF_B128; OffsetFromOperand = true;
@@ -673,7 +670,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
                Descriptor.getValueType().isVector()) {
       // A descriptor that was legalised before selection no longer arrives as the descriptor
       // intrinsic: the three-operand form measured descop=52 with two operands, i.e. the
-      // 128-bit value was split and re-concatenated (journal 795).  Any 128-bit vector in this
+      // 128-bit value was split and re-concatenated.  Any 128-bit vector in this
       // operand position is the descriptor -- nothing else is passed there -- so accept it and
       // let the register class check decide whether it can be materialised.
       ScalarQuad = true;
@@ -767,7 +764,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
         // selects the tested bit27-set mode; do not invent a vector address.
         // vq8 is the per-lane vector address the hardware adds when idxen is set.  The plain
         // forms leave it IMPLICIT_DEF; the *_off_idx form supplies the lane's own byte offset
-        // here, which is the only place a lane-varying value can go (journal 793, 795).
+        // here, which is the only place a lane-varying value can go.
         Ops.push_back(IndexFromOperand
                           ? N->getOperand(4)
                           : SDValue(CurDAG->getMachineNode(
@@ -775,8 +772,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
       // $uo12 is the byte offset the instruction adds to the descriptor base.
       // The offset-zero forms keep the 0 this backend has always emitted; the
       // *_off forms take it from their immediate operand, which is what lets an
-      // inner loop address its operands without building a 64-bit address
-      // (journal section 146).
+      // inner loop address its operands without building a 64-bit address.
       // The offset operand has to reach the encoder as a target constant: $uo12
       // is an immediate field, and handing it a generic i32 value asserts later.
       // The intrinsic marks it ImmArg, so a non-constant here is a caller bug and
@@ -795,19 +791,19 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
       // as ZERO with idxen clear, which is why a lane-varying base could not be expressed.
       // The field only accepts a vector register: an index that arrives in another class has to
       // be copied, which the encoder otherwise rejects with "register class not allowed in
-      // offset source" (journal 795).
+      // offset source".
       // rk8 is a SCALAR offset field (the encoder accepts only s0..s255 there), so it stays
       // ZERO; the per-lane index is the vector address operand vq8, which the plain forms fill
-      // with IMPLICIT_DEF further down (journal 795).
+      // with IMPLICIT_DEF further down.
       SDValue IndexReg = CurDAG->getRegister(LGGPU::ZERO, MVT::i32);
       Ops.append({Descriptor, IndexReg,
                   ByteOffset,
                   // offen: the vendor's own buffer rows all carry it set, and with
                   // it clear the hardware may ignore the immediate offset entirely
-                  // (journal section 155's wrong results with offen(0)).
+                  // (wrong results with offen(0)).
                   CurDAG->getTargetConstant(OffsetFromOperand ? 1 : 0, DL, MVT::i32),
-                  // idxen stays clear on purpose.  The vendor's own rows never set it
-                  // (journal 798): their vq8 holds the same VGPR in every row and their rk8 is
+                  // idxen stays clear on purpose.  The vendor's own rows never set it:
+                  // their vq8 holds the same VGPR in every row and their rk8 is
                   // sometimes an SGPR, so the vector operand is added unconditionally and
                   // idxen names a different index source.  Setting it here made the per-lane
                   // index have no effect at all, which is what the unit probe measured.
@@ -874,7 +870,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
     case Intrinsic::lggpu_load_sm_matrix_x4:
       // Four consecutive planes into one 128-bit tuple.  The destination class is what makes it
       // selectable at all -- a single VGPR cannot hold v4i32 -- so this case only became
-      // expressible once LOAD_SM_MATRIX_X4 declared VGPR128 (journal 909.4).
+      // expressible once LOAD_SM_MATRIX_X4 declared VGPR128.
       LoadOpcode = LGGPU::LOAD_SM_MATRIX_X4;
       break;
     case Intrinsic::lggpu_load_sm_matrix_x1:
@@ -1004,10 +1000,10 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
       SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
       SDValue Addr;
       if (F.hasFnAttribute("lggpu-opencl-kernarg-dynamic")) {
-        // ABI 6: the record is at s6:s7 + the offset the attribute carries
-        // (journal/lg200/abi6-gate0-kernarg-sgpr-20261128.md measured that
-        // pair: 0x00010000:0x00000007 for slot 0, 0x00080000:0x00000007 for
-        // slot 1). The flat row's address operand is a VGPR pair, so copy the
+        // ABI 6: the record is at s6:s7 + the offset the attribute carries.
+        // Measured on hardware: 0x00010000:0x00000007 for slot 0,
+        // 0x00080000:0x00000007 for slot 1. The flat row's address operand is a
+        // VGPR pair, so copy the
         // two scalar halves in and add the offset there. The kernel never
         // writes s6/s7 and both are reserved in this mode, so the copies read
         // the dispatch's own values.
@@ -1089,8 +1085,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
     // s6:s7 + (kernarg offset + argument offset). Keeping this intrinsic on the
     // dynamic ABI matters for more than tidiness: the kernels that use the
     // tile/MMA family compile differently when their pointer arguments are
-    // ordinary loads, and that shape is not correct on this board yet
-    // (loonggpu-re/authority/lg200/experiments.md D30).
+    // ordinary loads, and that shape is not correct on this board yet.
     if (F.hasFnAttribute("lggpu-opencl-kernarg-dynamic")) {
       uint64_t KernargOffset = 0;
       const Attribute OffAttr =
@@ -1181,12 +1176,12 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
     SDValue Address = readFirstLaneI64(N->getOperand(1), DL);
     // The bound is what the hardware masks an access against.  64 bytes covers a
     // lane's whole operand row (16 A rows x 4 B, or 8 B columns x 4 B); with the
-    // offset enable set this bound was measured to be correct (journal section
-    // 155/156: a 512^3 GEMM came back bad=0 with 64 and with 4096, so the bound
-    // was never the defect -- offen was).
+    // offset enable set this bound was measured to be correct: a 512^3 GEMM came
+    // back bad=0 with 64 and with 4096, so the bound was never the defect --
+    // offen was.
     // descriptor_row: one A row at KMAX=1024 is exactly 4096 bytes, which is also the largest
     // span the instruction's 12-bit immediate offset can name, so a row descriptor plus
-    // immediate offsets replaces the per-access 64-bit address computation (journal 786).
+    // immediate offsets replaces the per-access 64-bit address computation.
     unsigned Extent = ID->getZExtValue() == Intrinsic::lggpu_buffer_descriptor_row ? 4096 :
                       ID->getZExtValue() == Intrinsic::lggpu_buffer_descriptor64 ? 64 :
                       ID->getZExtValue() == Intrinsic::lggpu_buffer_descriptor16 ? 16 : 8;
@@ -1423,7 +1418,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
     // explicit intrinsic reaches these rows.  The ISA records that they flush a
     // denormal candidate to a signed zero before comparing, so synthesizing one
     // from a maxnum chain would change results on denormals; a caller that wants
-    // the row must ask for it (journal section 296/298).
+    // the row must ask for it.
     SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
                      N->getOperand(2), N->getOperand(3),
                      CurDAG->getTargetConstant(0, DL, MVT::i32),

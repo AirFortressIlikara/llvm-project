@@ -51,9 +51,9 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // here are the work-group coordinates.  The vendor's kernel has sixty scalar registers and never
   // writes s12, s13 or s102 -- those are exactly the preloaded ones, and s13 is used as a group
   // index times a stride.  Our images declare about twenty-five scalars, i.e. everything from s0
-  // up was fair game for the allocator, so s13 was being used as scratch and read back as zero
-  // (journal 783).  Reserving the low preloaded range keeps those values intact so getsgpr can
-  // see them; journal 783.3 gives the two readings that decide whether they really arrive.
+  // up was fair game for the allocator, so s13 was being used as scratch and read back as zero.
+  // Reserving the low preloaded range keeps those values intact so getsgpr can
+  // see them.
   for (unsigned Reg : {LGGPU::S12, LGGPU::S13, LGGPU::S14, LGGPU::S15}) {
     Reserved.set(Reg);
     markSuperRegs(Reserved, Reg);
@@ -62,8 +62,7 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // preloads from STSCFG(0x58,2); the geometry record is read as an offset from
   // the same pair. Both halves are ABI inputs for the whole kernel: the reads
   // are physical-register reads with no declared def, so the allocator must
-  // never hand them out as scratch (measured pair: journal/lg200/
-  // abi6-gate0-kernarg-sgpr-20261128.md). ABI 5 keeps them allocatable, which is
+  // never hand them out as scratch. ABI 5 keeps them allocatable, which is
   // why this is conditional rather than global.
   if (MF.getFunction().hasFnAttribute("lggpu-opencl-kernarg-dynamic")) {
     for (unsigned Reg : {LGGPU::S6, LGGPU::S7}) {
@@ -83,7 +82,7 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // The native dispatch preloads v0 with the work-item id.  ISel turns
   // `llvm.lggpu.workitem.id` into a copy from it and declares it live-in on
   // every block, because the machine scheduler may sink that copy into a block
-  // (D38).  A live-in of an allocatable register on a non-entry block is
+  // (the scheduler may sink that copy into a later block).  A live-in of an allocatable register on a non-entry block is
   // illegal, and the native group loop always gives an OpenCL kernel more than
   // one block, so every `--abi 5` kernel used to abort with "MBB has
   // allocatable live-in $v0".  Reserve v0 exactly when the function reads it:

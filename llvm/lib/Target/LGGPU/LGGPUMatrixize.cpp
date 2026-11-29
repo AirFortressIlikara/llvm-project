@@ -9,8 +9,8 @@
 // What this matches, and why only this
 // ------------------------------------
 // `v_mma_323216` computes, per window word, the four-byte dot product of one A word with one B word, **times four**, because
-// the hardware sums the four lanes of a quad (measured: one-hot 1x1 -> 4, 2x1 -> 8, 0x01010101 squared -> 16; and
-// encoding.md:466-477 puts A's row index at lane/4).
+// the hardware sums the four lanes of a quad (measured: one-hot 1x1 -> 4, 2x1 -> 8, 0x01010101 squared -> 16; and the
+// row index of A sits at lane/4).
 //
 // Scalar code computes a value per work item.  So a per-lane `dot4` is NOT equivalent to the instruction -- replacing it would
 // multiply the answer by four.  The only shape that is provably equivalent is one that already produces the quad-summed value:

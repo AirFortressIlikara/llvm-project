@@ -45,7 +45,7 @@ public:
   // The machine scheduler is off by default and runs only with -lggpu-machine-sched.
   //
   // It was turned on unconditionally on 2026-11-11 so that the scheduling model would finally have a reader.  Measured
-  // 2026-11-13 on the 112-block int8 kernel (D28 in loonggpu-re/authority/lg200/experiments.md): with the pass on the
+  // on the 112-block int8 kernel: with the pass on the
   // image is 2878 instructions, 256 VGPR, 25 instructions of the shared-memory (spill) class; with it off the same source
   // and the same flags give 2584 instructions, 200 VGPR and 6.  The spilling image runs at 6316.9 ms per dispatch against
   // 2.98 ms for the shipped one, so the pass turned the one kernel whose speed is the goal into one that trips the

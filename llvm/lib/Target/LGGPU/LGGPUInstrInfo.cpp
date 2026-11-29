@@ -30,7 +30,7 @@ LGGPUInstrInfo::LGGPUInstrInfo(const LGGPUSubtarget &STI)
 // Leaf copies are ordinary moves. P0 is the function's initial active-lane
 // gate, not a promise that all lanes are enabled. Vector copies preserve that
 // gate and use zero modifiers. Scalar/predicate destinations use s_mov_b32;
-// its source domain is documented in authority encoding.md 4c.
+// its 8-bit source field carries a scalar register, or p0..p3 at 0x7c..0x7f.
 //
 // Spills go to the raw scratch space, one private slot block per lane:
 //
@@ -51,30 +51,29 @@ LGGPUInstrInfo::LGGPUInstrInfo(const LGGPUSubtarget &STI)
 // silently corrupting.
 //
 // Why this exists at all: the fp32 GEMM needs 192 accumulators to reach the
-// next load-per-FMA step (journal section 57), and that request used to abort
-// with "needs register spills" (journal section 65).  The wall was never the
-// hardware but this missing hook.
+// next load-per-FMA step, and that request used to abort with "needs register
+// spills".  The wall was never the hardware but this missing hook.
 static constexpr unsigned SPILL_BASE = 0x1000;  // clear of the staged operand areas
 static constexpr unsigned SPILL_LANE_SHIFT = 4; // 16 bytes per lane inside a slab
 static constexpr unsigned SPILL_SLAB_SHIFT = 9; // 512 bytes per slot index (32 lanes)
 // The budget is bounded by the shared object the launcher allocates, not by the vendor kernels'
 // footprint.  `lggpu_kcd_launch.c` allocates SCRATCH_BYTES = 0x20000 (128 KiB), and a probe that
 // stores a lane word at SMOFF + lane*4 and reads it back returns the same value at 0x1000, 0x4000,
-// 0x8000, 0x10000 and 0x20000 (journal section 179), so the whole object is addressable.
+// 0x8000, 0x10000 and 0x20000, so the whole object is addressable.
 //
 // The bound used to be 47 slabs, justified by "widening it makes a 16x8 kstep-6 kernel compute the
 // wrong answer at 512^3 (bad=8192)".  That justification does not generalise: the 112-block int8
 // GEMM built with -pre-RA-sched=list-ilp spills 450 distinct slots (highest address 0x1d1f8, inside
-// the object) and is exact on hardware, 0 of 1048576 (2026-11-13, journal
-// spill-window-is-128k-20261113.md).  So the bound is derived from the object, and the layout is
-// checked statically instead of being limited to the range one kernel happened to validate.
+// the object) and is exact on hardware, 0 of 1048576.  So the bound is derived from the object, and
+// the layout is checked statically instead of being limited to the range one kernel happened to
+// validate.
 //
 // The 512^3 failure is still unexplained and stays an open defect; it is not evidence for a 47-slot
 // limit, and a kernel that refuses to compile is not safer than one that runs and is measured.
 static constexpr unsigned SCRATCH_BYTES = 0x20000;
-// The object is per *resident work-group set*, not per work-group.  Measured on the board
-// 2026-11-28 (journal abi6-phase3 section 29): one gemm32 image built with the lazy argument
-// shape, which spills 152 slabs, is exact at m=8, 16 and 32 and wrong=49140 of 65536 at m=64.
+// The object is per *resident work-group set*, not per work-group.  Measured on hardware:
+// one gemm32 image built with the lazy argument shape, which spills 152 slabs, is exact at
+// m=8, 16 and 32 and wrong=49140 of 65536 at m=64.
 // m=32 is one work-group of 32 lanes and m=64 is two, so the difference between them is the
 // second resident group: 2 x 83 KiB of spill area does not fit in the 128 KiB object while
 // 1 x 83 KiB does, and the same 2-group shape with a 20-slab image (2 x 10 KiB) is exact.
@@ -96,16 +95,15 @@ static_assert(SPILL_BASE + (SPILL_MAX_SLOT << SPILL_SLAB_SHIFT) +
 // Multi-wave spilling is opt-in, and the reason is the *key*, not the arithmetic.
 // The wave-aware layout below needs an id that tells the waves of one group apart,
 // and this machine has no such id: v0 and v_threadid_u32 both return the wave lane
-// 0..31 (journal section 768.2, and again on the native vehicle at wg=32 and
-// wg=256, STATUS G83; section 767's "v0 gives 0..255" is retracted by section
-// 768.3 and retractions.md R218).  Eight waves do run concurrently (section 764:
-// eight waves each taking a block was 4.3x faster, though only 1/8 correct), so a
-// layout that masks v0 puts all eight of them on the same slab -- wrong, not just
-// unreachable.  Until something supplies a per-wave key (the vendor's own kernels
-// claim blocks from a kernel-argument table, section 768.3) the honest state of
-// this flag is "the layout is arithmetically right and its key does not exist".
-// Opt-in keeps every kernel that spills today byte-identical and leaves the
-// refusal in place, now naming the flag that lifts it.
+// 0..31, measured on hardware at both a single-wave group width and 256 threads.
+// Eight waves do run concurrently -- eight waves each taking a block was 4.3x
+// faster, though only 1/8 correct -- so a layout that masks v0 puts all eight of
+// them on the same slab: wrong, not just unreachable.  Until something supplies a
+// per-wave key (the vendor's own kernels claim blocks from a kernel-argument
+// table) the honest state of this flag is "the layout is arithmetically right and
+// its key does not exist".  Opt-in keeps every kernel that spills today
+// byte-identical and leaves the refusal in place, now naming the flag that lifts
+// it.
 static cl::opt<bool> MultiWaveSpill(
     "lggpu-multiwave-spill", cl::init(false), cl::Hidden,
     cl::desc("Lay out spill slots across the waves of a group of up to 256 lanes "
@@ -248,7 +246,7 @@ static Register spillAddress(MachineBasicBlock &MBB,
   //
   // These are ordinary virtual registers again: while spilling, the danger was
   // never the chain's own addresses but the *spilled value's* liveness, which the
-  // single spill pseudo now states properly (D45).  Reserving physical scratch for
+  // single spill pseudo now states properly.  Reserving physical scratch for
   // the chain worked, but it also pushed any spilling kernel past the ~200 VGPR
   // occupancy cliff and renumbered ABI 5, so it is gone.
   Register Shift = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
@@ -258,10 +256,9 @@ static Register spillAddress(MachineBasicBlock &MBB,
   Register Lane = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
   if (Waves > 1) {
     // v_threadid_u32 restarts in every wave (measured: a 256-thread group's eight
-    // waves all read 0..31), and v0 does not help: it is the same wave lane
-    // (journal section 768.2, STATUS G83, retractions.md R218).  The wave-aware
-    // stride below is therefore right only if someone else supplies a per-wave
-    // key -- which is why this stays behind -lggpu-multiwave-spill and off.
+    // waves all read 0..31), and v0 does not help: it is the same wave lane.  The
+    // wave-aware stride below is therefore right only if someone else supplies a
+    // per-wave key -- which is why this stays behind -lggpu-multiwave-spill and off.
     // Declare v0 live-in on every block, as the intrinsic path does
     // (LGGPUISelDAGIntrinsic.cpp), and once per block: MachineBasicBlock::addLiveIn
     // appends to LiveIns without deduplicating, and this hook runs once per spilled
@@ -274,7 +271,7 @@ static Register spillAddress(MachineBasicBlock &MBB,
     BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_THREADID_U32), Lane).addReg(LGGPU::P0);
   // v_threadid_u32 is not the lane index alone: an unmasked value made the slot
   // address run past the 128 KiB scratch object and faulted the GPU on the first
-  // hardware run (journal section 76). Mask to the lanes of the group before
+  // hardware run. Mask to the lanes of the group before
   // scaling -- 31 for one wave, and Lanes-1 when the layout spans waves, which is
   // the line that makes the second wave write its own slots only if the id this
   // masks is group-wide.
@@ -312,8 +309,7 @@ static Register spillAddress(MachineBasicBlock &MBB,
 /// pseudo, so the in-place advance below cannot collide with anything.  While
 /// spilling the same arithmetic has to stay inside the pseudo instead: registers
 /// minted there are allocated after the reloads they sit next to, which is how
-/// the address temporaries once landed on top of a reloaded tuple (D40, journal
-/// sections 18 and 20).
+/// the address temporaries once landed on top of a reloaded tuple.
 bool LGGPUInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
   const unsigned Opcode = MI.getOpcode();
   if (Opcode != LGGPU::SPILL_SAVE_V128 &&
@@ -366,10 +362,10 @@ void LGGPUInstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
   // two b32-pair writes eight bytes apart.  Storing only SrcReg, as this once
   // did, saved the low word and left the other three registers live across the
   // spill: the MMA input quads came back half old data, which is what made the
-  // runtime-base GEMM accumulate blended rows (D40).  The pair is emitted as one
+  // runtime-base GEMM accumulate blended rows.  The pair is emitted as one
   // pseudo that names the whole tuple, because the spiller records only the last
   // instruction it inserts -- two sub-register definitions of the same virtual
-  // register left the first half out of LiveIntervals (D45, journal section 20).
+  // register left the first half out of LiveIntervals.
   if (LGGPU::VGPR128RegClass.hasSubClassEq(RC) ||
       LGGPU::MMA323InputRegClass.hasSubClassEq(RC)) {
     Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
@@ -402,8 +398,8 @@ void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
   // Spill code is inserted *during* register allocation, which is after the pass
   // that puts a completion CHECK in front of every flat-load consumer, so nothing
   // else orders this reload against the store that wrote the slot.  Without the
-  // wait the accumulator came back as zero and the whole kernel computed zeros
-  // (journal section 83): the 12x8 kernel that had stores in place returned all
+  // wait the accumulator came back as zero and the whole kernel computed zeros:
+  // the 12x8 kernel that had stores in place returned all
   // zeros while the same kernel with an early return, which allocates no spills,
   // was correct.  Mask 15 drains every class, the same conservative choice the
   // function prologue uses.
@@ -411,11 +407,10 @@ void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
       LGGPU::MMA323InputRegClass.hasSubClassEq(RC)) {
     // One pseudo defining the whole tuple: the expansion after allocation emits
     // the completion drain and both scratch reads, and because the definition is
-    // a single instruction the spiller records every one of the four registers
-    // (D45, journal section 20).  The drain is emitted once for the pair -- the
+    // a single instruction the spiller records every one of the four registers.
+    // The drain is emitted once for the pair -- the
     // second read is after the first in program order -- and it matters: without
-    // it the accumulator came back as zero and the whole kernel computed zeros
-    // (journal section 83).
+    // it the accumulator came back as zero and the whole kernel computed zeros.
     Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
     BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::SPILL_RESTORE_V128), DestReg)
         .addReg(Addr, RegState::Kill);

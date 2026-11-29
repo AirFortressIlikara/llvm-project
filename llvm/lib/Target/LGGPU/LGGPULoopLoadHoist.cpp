@@ -11,8 +11,7 @@
 // reads are already hoisted to the preheader by that pass, but the *kernel
 // argument* loads are not: they are created during instruction selection and
 // happen to be scheduled inside the loop body, where each one costs a flat
-// load plus the completion CHECK that LGGPUFlatLoadFence puts after it
-// (journal/lg200/lacm-vs-native-20261101.md section 58).
+// load plus the completion CHECK that LGGPUFlatLoadFence puts after it.
 //
 // This pass moves a load - and the CHECK that immediately fences it - into the
 // loop preheader when every register it reads is defined outside the loop.  The
@@ -34,7 +33,7 @@
 // (`-disable-machine-sink` changes nothing).  The durable fix is to lower
 // kernel arguments through an intrinsic cached at function entry, exactly like
 // `llvm.lggpu.opencl.geometry`, so LGGPUNativeGroupLoop can hoist the calls the
-// same way it already hoists the geometry reads -- journal section 59.
+// same way it already hoists the geometry reads.
 //
 // Off by default (-enable-lggpu-loop-load-hoist): it changes where a completion
 // wait happens, which matters on real hardware and cannot be checked without
@@ -111,7 +110,7 @@ public:
         continue;
       // Overlap, not equality: an instruction can read the pair `v4_v5` while
       // the loop defines the single `v4`.  Comparing exact registers hid that
-      // dependency (the same mistake as the fence pass, journal section 54).
+      // dependency (the same mistake the fence pass made).
       for (Register D : Defs)
         if (TRI->regsOverlap(D, MO.getReg())) {
           LLVM_DEBUG(dbgs() << "hoist:   " << MO.getReg()

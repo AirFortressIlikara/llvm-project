@@ -170,8 +170,8 @@ static cl::opt<uint64_t> KernelArgumentBase("lggpu-opencl-kernarg-base", cl::Hid
 // ABI 6: do not bake the argument record's address into the code. The firmware
 // preloads the kernarg VA from the dispatch packet's STSCFG(0x58,2) word into
 // s6:s7 before the shader starts, and the same code object then runs on any of
-// the launcher's ring slots. Measured on the board for slot 0 and slot 1 in
-// journal/lg200/abi6-gate0-kernarg-sgpr-20261128.md: slot 0 read back
+// the launcher's ring slots. Measured on hardware for slot 0 and slot 1:
+// slot 0 read back
 // s6:s7 = 0x00010000:0x00000007 and slot 1 0x00080000:0x00000007, i.e. exactly
 // di.kernarg_va. With this on, every argument and the geometry record are
 // addressed as s6:s7 + offset, and the absolute base options below must not be
@@ -209,8 +209,8 @@ static cl::opt<uint64_t> WorkspaceOffset(
 
 /// ABI 6: the argument record's base, read from the SGPR pair the dispatch
 /// preloads. Two 32-bit reads are how the ISA exposes a user SGPR without a
-/// scalar destination, and GetSGPR is the already-tested path for that (journal
-/// section 764). The value is per-dispatch, not per-work-item: the same two
+/// scalar destination, and GetSGPR is the already-tested path for that. The
+/// value is per-dispatch, not per-work-item: the same two
 /// numbers arrive in every lane, so the loads through it stay uniform and the
 /// wide-load merge keeps working.
 ///
@@ -307,7 +307,7 @@ static Type *laneType(Type *Vec) {
 // bits map to load_v_flat_b96/b128 and store_v_flat_b96/b128.  Those are the
 // four-lane f32 GEMM operand rows: one instruction per 16-byte row instead of
 // four b32 loads plus three 64-bit address adds each, which is what the fp32
-// kernel measured as its dominant cost (journal section 35: a b64 load costs
+// kernel measured as its dominant cost: a b64 load costs
 // the same as a b32 one, so the loop is limited by load *instructions*, and 16
 // of them per k iteration cost 4x the 64 FMAs).
 //
@@ -566,8 +566,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     for (Instruction &I : instructions(F)) {
       // The offset-carrying buffer rows are wide memory too: one instruction moves
       // 16 bytes into a single 128-bit register, and the pass must keep it and its
-      // extractelement view out of the lane machinery exactly like a vector load
-      // (journal sections 146 and 148).
+      // extractelement view out of the lane machinery exactly like a vector load.
       bool IsBufferRow = false;
       if (auto *CB = dyn_cast<CallInst>(&I))
         if (const Function *Callee = CB->getCalledFunction()) {
@@ -582,7 +581,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           // The four-plane matrix read joins the wide memory rows: it returns <4 x i32>, its result
           // is consumed by constant-index extracts, and instruction selection already knows how to
           // turn that pair into one load_sm_matrix_x4.  Leaving it out of this set is what made the
-          // lowering abort with "narrow vector ... call is not implemented" (journal 910.5).
+          // lowering abort with "narrow vector ... call is not implemented".
           //
           // The scalar flat rows join for the same reason and with the same failure when left out: they deliver a native quad
           // from SGPRs -- one instruction for the whole wave -- and its consumers read it by constant index, so it is not a
@@ -719,7 +718,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
       // into one load plus register renames.  The bitcast that retypes a loaded row
       // (`bitcast <4 x i32> %9 to <4 x float>`) is reached here even though the traversal below
       // adds it to the set, which is why the offset-carrying buffer kernels stopped compiling
-      // with "narrow vector operand" while everything in the set looked correct (journal 787).
+      // with "narrow vector operand" while everything in the set looked correct.
       // Returning undefined lanes keeps the pass going; nothing consumes them.
       if (auto *WI = dyn_cast<Instruction>(V); WI && WideMem.count(WI)) {
         // A wide-memory value has no lane mapping of its own, but something outside the set may
@@ -728,7 +727,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         // extractelement per lane right after the value gives it exactly what scalarising a
         // narrow vector expects, and the extracts are the same renames instruction selection
         // already does.  Returning undefined lanes instead made the pass continue and crash
-        // inside lggpuScalarizeVectorValues (journal 788).
+        // inside lggpuScalarizeVectorValues.
         LaneVec Produced;
         IRBuilder<> B(WI->getNextNode());
         auto *VecTy = cast<VectorType>(V->getType());
@@ -795,7 +794,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
         // row loads into one <R*C x float> load and then shuffles 4-lane groups out of
         // it.  The source is already expanded into lanes here, so the shuffle can be
         // expanded the same way; skipping it leaves the value out of the lane map and
-        // the FMA consumer aborts with "narrow vector operand" (journal section 695).
+        // the FMA consumer aborts with "narrow vector operand".
         if (!scalarize(SV->getType()) && !isWideMemoryVector(SV->getType()))
           continue;
         LaneVec &A = lanesOf(SV->getOperand(0));
@@ -1138,7 +1137,7 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
           continue;
         // The offset-carrying buffer rows and their descriptor return the 128-bit
         // operand itself; they are selected as single instructions and must not be
-        // split into per-lane values here (journal sections 146 and 148).
+        // split into per-lane values here.
         if (const Function *CF = C->getCalledFunction()) {
           StringRef N = CF->getName();
           if (N == "llvm.lggpu.load.buffer.b128.off" ||
@@ -1456,8 +1455,7 @@ public:
     if (LoadGeometry) {
       // Static mode stores the record's absolute GPU address. ABI 6 stores the
       // same number minus the page base, i.e. the record's offset from s6:s7;
-      // the selector reads it as an offset when the dynamic marker is present
-      // (journal/lg200/abi6-gate0-kernarg-sgpr-20261128.md).
+      // the selector reads it as an offset when the dynamic marker is present.
       const uint64_t GeometryAddress =
           GeometryBase != 0 ? GeometryBase : KernargOffset + GeometryOffset;
       F.addFnAttr("lggpu-opencl-geometry-base", Twine(GeometryAddress).str());
@@ -1724,8 +1722,8 @@ public:
     // llvm.lggpu.opencl.kernarg, at the top of the entry block.  The read is a
     // fixed-address load of a record nothing in the kernel writes, so it is
     // loop invariant and LGGPUNativeGroupLoop moves it into the work-group
-    // loop preheader -- one load per dispatch instead of one per work-group
-    // (journal section 60).  The lazy per-use load below stays the default
+    // loop preheader -- one load per dispatch instead of one per work-group.
+    // The lazy per-use load below stays the default
     // because a 1024-byte parameter list cannot keep every argument live from
     // entry to exit in 128 VGPRs, so the eager form is bounded to small lists.
     // ABI 6 leaves KernelArgumentBase at zero, so this branch used to be dead
@@ -1733,7 +1731,7 @@ public:
     // went through the lazy per-use load below.  That was not a style problem --
     // the lazy shape is what produced the 148 four-word tuple spills (33208 B,
     // 4135 lines) in the MMA family, while the intrinsic shape is the ~20 KB form
-    // that lifts the reads into the work-group preheader (journal section 60).
+    // that lifts the reads into the work-group preheader.
     if ((KernelArgumentBase || Dynamic) && KernargIntrinsic) {
       const DataLayout &Layout = F.getParent()->getDataLayout();
       SmallVector<uint64_t, 16> Offsets;
@@ -1898,7 +1896,7 @@ public:
         // constant offsets, so a fresh reload per use makes every use a different base and the merge can never fire.  And
         // its alignment gate reads the promise from an `llvm.assume` of the shape `(ptrtoint p & 15) == 0`
         // (LGGPUWideLoad.cpp:170-193), which has to name the same value the loads use.  Both were lost when this path
-        // started reloading the pointer word per use (D29, journal/lg200/wide-load-dead-on-kernarg-path-20261113.md).
+        // started reloading the pointer word per use.
         //
         // The promise itself is the driver's: every buffer is page-aligned (lggpu_resource.c:61 asks for 4096), which is
         // the same claim the align attribute above makes on the argument.
@@ -2467,7 +2465,7 @@ public:
     // Values produced by the offset-carrying buffer rows are one native 128-bit
     // register, not a per-lane vector: the load is a single instruction and its
     // consumers extract words by index.  Collect them so the operand walk below
-    // does not try to split them into lanes (journal sections 146 and 148).
+    // does not try to split them into lanes.
     SmallPtrSet<Value *, 8> NativeWideRows;
     auto IsNativeWideRow = [](const Value *V) -> bool {
       if (auto *CB = dyn_cast<CallInst>(V))
@@ -2488,7 +2486,7 @@ public:
       if (isa<AllocaInst>(I))
         reportUnsupported(F, "native OpenCL private memory (alloca) is not implemented");
       // The buffer rows that carry an immediate byte offset return the 128-bit
-      // operand itself (journal sections 146 and 148).  That is the same shape as
+      // operand itself.  That is the same shape as
       // the vector loads this pass already lets through, not a per-lane vector
       // value the lane map has to split, so it is exempt here.
       bool IsLGGPUBufferRow = false;
@@ -2600,7 +2598,7 @@ public:
         // into one intrinsic call, so the preheader holds one load per slot
         // instead of one per query.  The group offsets (slots 6..8) are
         // deliberately not cached: the work-group loop rewrites those per
-        // iteration (journal/lg200/lacm-vs-native-20261101.md section 58).
+        // iteration.
         DenseMap<unsigned, Value *> GeometryCache;
         auto Geometry = [&](unsigned Slot) -> Value * {
           if (Slot > 21)
@@ -2648,12 +2646,14 @@ public:
           return Quotient;
         };
         auto LocalId = [&](unsigned D) -> Value * {
-          // The work-item id, not the lane.  v_threadid gives 0..31 in every wave, so a
-          // 256-thread group had its eight waves all compute local id 0..31 and seven eighths of
-          // the block was never written (journal section 764).  The selector marks V0 live-in and
-          // anchors the copy at the entry node, so this form is well defined; the earlier retreat
-          // to v_threadid was made to clear an undefined-register error in SM kernels and cost the
-          // fp32 GEMM 36% (journal 870).
+          // Two intrinsics can supply this, and they differ in *how* they read
+          // the value rather than in what the value means on this machine:
+          // both v_threadid_u32 and v0 return the wave lane 0..31.  The v0 form
+          // is the default because the selector marks V0 live-in and anchors the
+          // copy at the entry node, so it is well defined even when the
+          // scheduler sinks the copy; the earlier retreat to v_threadid was made
+          // to clear an undefined-register error in SM kernels and cost the fp32
+          // GEMM 36%.
           Function *ThreadID = Intrinsic::getOrInsertDeclaration(
               F.getParent(), LocalIdFromThreadId ? Intrinsic::lggpu_thread_id
                                                  : Intrinsic::lggpu_workitem_id);

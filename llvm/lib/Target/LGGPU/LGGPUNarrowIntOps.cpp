@@ -71,7 +71,7 @@ bool widenInstruction(Instruction &I) {
     case Instruction::SRem:
       // Division was the one arithmetic family left narrow, and a 16-bit constant
       // division lowers into a 16-bit mulhi/shift pair that the selector has no
-      // row for ("Cannot select: t15: i16 = srl", journal section 142).  Widening
+      // row for ("Cannot select: t15: i16 = srl").  Widening
       // is exact here too: zero-extending preserves an unsigned value and
       // sign-extending preserves a signed one, so the wide division answers the
       // same bits as the narrow one and the truncation is lossless.
@@ -125,8 +125,8 @@ bool widenInstruction(Instruction &I) {
 /// Rewrite one half-precision arithmetic instruction in single precision, or
 /// return false when it is not one of the operations this is exact for.
 ///
-/// The ISA has no half rows for arithmetic, so `fadd half` had to be refused
-/// (journal section 167).  Widening is exact for a *single* operation: f32 carries
+/// The ISA has no half rows for arithmetic, so `fadd half` has to be refused.
+/// Widening is exact for a *single* operation: f32 carries
 /// more than twice the significand plus two bits of f16, so computing in f32 and
 /// rounding once to f16 yields the same result as a correctly rounded f16
 /// operation.  That covers add, subtract, multiply and divide; a fused multiply-add

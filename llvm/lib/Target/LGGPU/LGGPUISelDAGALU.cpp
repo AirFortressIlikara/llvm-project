@@ -156,8 +156,7 @@ bool LGGPUDAGToDAGISel::selectNarrowBinaryALU(SDNode *N) {
     // Shifts use the same widening: the 32-bit row shifts the widened value and
     // the low half is the narrow result.  An amount at or past the narrow width
     // is poison in IR, so no masking is needed here.  Without these the selector
-    // aborted on a re-narrowed shift ("Cannot select: i16 = shl", journal
-    // section 184).
+    // aborted on a re-narrowed shift ("Cannot select: i16 = shl").
     case ISD::SHL: case ISD::SRL: case ISD::SRA: case ISD::ROTR:
       if (Opc) {
         SDLoc DL(N);
@@ -805,8 +804,7 @@ bool LGGPUDAGToDAGISel::selectScalarALU(SDNode *N) {
 // the ISA probe files both as observation-only and why neither appears in the vendor
 // corpus.  The unsigned rows are the ones the vendor compiler actually emits, and a
 // wrapping add is bit-identical either way; a negative ADD literal becomes unsigned
-// SUB with its two's-complement negation.  Evidence:
-// loonggpu-re/journal/lg200/llvm-i32-imm-20261008.md.
+// SUB with its two's-complement negation.
 //
 // MUL does take the signed spelling under nsw, because nsw is a promise and not
 // saturating arithmetic; signed ADD/SUB stay excluded by the counterexample above.
@@ -828,8 +826,7 @@ bool LGGPUDAGToDAGISel::selectIntegerImmediateALU(SDNode *N) {
     // why neither appears in the vendor corpus.  The unsigned rows are the
     // ones the vendor compiler actually emits, and a wrapping add is
     // bit-identical either way. Negative ADD literals use unsigned SUB
-    // with their two's-complement negation. Evidence:
-    // loonggpu-re/journal/lg200/llvm-i32-imm-20261008.md.
+    // with their two's-complement negation.
     auto *Literal = dyn_cast<ConstantSDNode>(N->getOperand(1));
     if (Literal) {
       unsigned Opcode = 0;
@@ -942,7 +939,7 @@ bool LGGPUDAGToDAGISel::selectHighMulImmediateALU(SDNode *N) {
 // it into FMINIMUM/FMAXIMUM under nnan+nsz (and into a NaN-fixup select chain
 // without them).  Matching only FMINNUM left v_min_imm_f32 / v_max_imm_f32
 // unreachable, so `minnum(x, 0.5)` cost a v_mov_imm_b32 plus the register row
-// instead of the single immediate row (journal section 301).
+// instead of the single immediate row.
 //
 // Extracted from selectBinaryALU, where it sat after the rev_imm shift rows; body
 // unchanged.
@@ -956,7 +953,7 @@ bool LGGPUDAGToDAGISel::selectMinMaxImmediateALU(SDNode *N) {
       // nnan+nsz (and into a NaN-fixup select chain without them).  Matching only
       // FMINNUM left v_min_imm_f32 / v_max_imm_f32 unreachable, so
       // `minnum(x, 0.5)` cost a v_mov_imm_b32 plus the register row instead of the
-      // single immediate row (journal section 301).  Admit the strict forms only
+      // single immediate row.  Admit the strict forms only
       // with nnan+nsz, where minimum/maximum and minnum/maxnum agree.
       !(((Op == ISD::FMINIMUM || Op == ISD::FMAXIMUM) &&
          N->getFlags().hasNoNaNs() && N->getFlags().hasNoSignedZeros())))
@@ -1388,7 +1385,6 @@ bool LGGPUDAGToDAGISel::selectFloatImmediateSrcALU(SDNode *N) {
     // `v_subrev_imm_f32` handles without a sign flip.  Vendor `llc` picks the
     // same row and literal for this shape (0x3fc00000 for 1.5, 0xbfc00000 for
     // -1.5, 0x00000000 for 0.0); the KCD readback pins the direction.
-    // Evidence: loonggpu-re/journal/lg200/llvm-f32-subrev-20261008.md.
     auto *Literal = dyn_cast<ConstantFPSDNode>(N->getOperand(0));
     if (Literal) {
       APInt Bits = Literal->getValueAPF().bitcastToAPInt();
@@ -1536,7 +1532,7 @@ bool LGGPUDAGToDAGISel::selectByteReplaceALU(SDNode *N) {
           // precedes a saturating float->u8 conversion reaches the selector as the
           // strict form (the custom lowering rewrites minnum under nnan+nsz), so
           // accepting only FMINNUM left V_PACK_U8_F32 unreachable -- the last dead
-          // selection found by the corpus audit (journal section 302).
+          // selection found by the corpus audit.
           const bool Min = Opcode == ISD::FMINNUM;
           const bool Max = Opcode == ISD::FMAXNUM;
           const bool OpcodeOk =

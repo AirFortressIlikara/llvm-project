@@ -33,8 +33,7 @@ using namespace llvm;
 char LGGPUAsmPrinter::ID = 0;
 
 // The image contract, not a compiler preference: the loader's
-// `lggpu_native_valid` accepts only `image[7]` in {127, 128}
-// (loonggpu-re/journal/lg200/opencl3-api-argtypes-20261023.md:524).  A kernel
+// `lggpu_native_valid` accepts only `image[7]` in {127, 128}.  A kernel
 // that needs more than this compiles fine and is then refused at submit time,
 // with nothing in the build to say why -- so the refusal is moved here, to the
 // only place that sees the allocation.  The bound is a flag so the gate itself
@@ -104,7 +103,7 @@ void LGGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
     // One instruction: the dispatch packet wrote this scalar before the shader
     // started, so reading it is a plain register move, not a memory access.
     // s0-s63: the field is six bits wide, and the vendor's kernel reads s40-s43 before
-    // writing them, so stopping at s31 put the values it uses out of reach (journal 842).
+    // writing them, so stopping at s31 put the values it uses out of reach.
     static const MCRegister kUserSGPR[64] = {
         LGGPU::S0,  LGGPU::S1,  LGGPU::S2,  LGGPU::S3,  LGGPU::S4,  LGGPU::S5,
         LGGPU::S6,  LGGPU::S7,  LGGPU::S8,  LGGPU::S9,  LGGPU::S10, LGGPU::S11,

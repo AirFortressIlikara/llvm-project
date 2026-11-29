@@ -66,7 +66,7 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // A lane mask lives in a predicate register, so i1 must be PRED-class: an i1
   // that crosses a block boundary is carried in a register, and while this was
   // VGPR-class the boundary copy had to move a vector register into a predicate,
-  // which no instruction in this ISA does (journal §30).
+  // which no instruction in this ISA does.
   addRegisterClass(MVT::i1, &LGGPU::PREDRegClass);
   // 64-bit values live in a VGPR pair (see VReg64 in the generated
   // register file).  Pointers use this pair too; the numeric meaning of the
@@ -137,15 +137,14 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::FP_EXTEND, MVT::f64, Legal);
   setOperationAction(ISD::FP_ROUND, MVT::f32, Legal);
   // A signed 64-bit to f32 conversion is rebuilt after operation legalization, so
-  // the Custom action never sees it; fold it in a DAG combine instead (journal
-  // section 174).
+  // the Custom action never sees it; fold it in a DAG combine instead.
   setTargetDAGCombine(ISD::SINT_TO_FP);
   // A dynamic element index into a four-lane vector becomes a comparison chain.
   setTargetDAGCombine(ISD::EXTRACT_VECTOR_ELT);
   setTargetDAGCombine(ISD::INSERT_VECTOR_ELT);
   // bfloat16 is storage plus two conversions: the ISA has no bf16 ALU row, and
   // LLVM already promotes bf16 arithmetic to f32, so only the two conversion nodes
-  // needed a lowering (journal section 168).
+  // needed a lowering.
   // The action table is keyed by the node's RESULT type: BF16_TO_FP produces f32
   // and FP_TO_BF16 produces i16 (getting these backwards leaves the node with no
   // action at all and selection aborts with "Cannot select: bf16_to_fp").
@@ -238,13 +237,13 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::FMINNUM, MVT::f32, Legal);
   setOperationAction(ISD::FMAXNUM, MVT::f32, Legal);
   // ... but minnum/maxnum SUPPRESS a NaN and the rows propagate it, so they are
-  // lowered by hand on top of the row (journal section 171).
+  // lowered by hand on top of the row.
   setOperationAction(ISD::FMINNUM, MVT::f32, Custom);
   setOperationAction(ISD::FMAXNUM, MVT::f32, Custom);
   // `v_min_f32`/`v_max_f32` PROPAGATE a NaN candidate and resolve equal-magnitude
   // zeros towards the negative zero, which is IEEE `minimum`/`maximum` -- not
   // `minnum`/`maxnum`, which suppress the NaN.  So the exact rows belong to
-  // FMINIMUM/FMAXIMUM (journal section 170).  `llvm.minimum` used to expand into an
+  // FMINIMUM/FMAXIMUM.  `llvm.minimum` used to expand into an
   // is_fpclass/select_cc sequence that this backend cannot select at all.
   setOperationAction(ISD::FMINIMUM, MVT::f32, Legal);
   setOperationAction(ISD::FMAXIMUM, MVT::f32, Legal);
@@ -276,8 +275,8 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // DAGCombine fuses a neighbouring div and rem of the same operands into one
   // SDIVREM/UDIVREM node.  Without an expansion action that fused node reached
   // selection unchanged and aborted ("Cannot select: t12: i32,i32 = sdivrem"),
-  // which is what a 16-bit divide-plus-remainder widened into (journal section
-  // 166).  Expand splits it back into the division and remainder this target does
+  // which is what a 16-bit divide-plus-remainder widened into.  Expand splits it
+  // back into the division and remainder this target does
   // model.
   setOperationAction(ISD::SDIVREM, MVT::i32, Expand);
   setOperationAction(ISD::UDIVREM, MVT::i32, Expand);
@@ -292,7 +291,7 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // Static local variables are addressed by a launcher-owned constant address.
   setOperationAction(ISD::GlobalAddress, MVT::i64, Custom);
   // Booleans are 0/1 values in 32-bit registers, which is what the mask construction in LGGPUISelDAGToDAG.cpp
-  // (`booleanMask`) already assumes.  Saying so here does not fix D32 on its own -- that needed the missing
+  // (`booleanMask`) already assumes.  Saying so here is not enough on its own -- that needs the missing
   // `trunc i64 -> i1` case -- but a target that leaves this Undefined is asserting something its own selector
   // contradicts.
   setBooleanContents(ZeroOrOneBooleanContent);
@@ -474,8 +473,8 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
 
   const Function &F = MF.getFunction();
   // ABI 6: s6-s7 hold the kernarg base the dispatch preloaded, and the geometry
-  // record is addressed as an offset from that pair (journal/lg200/
-  // abi6-gate0-kernarg-sgpr-20261128.md). Both halves are execution inputs, so
+  // record is addressed as an offset from that pair. Both halves are execution
+  // inputs, so
   // the verifier has to see them as entry live-ins; getReservedRegs keeps the
   // allocator away from them in this mode.
   if (F.hasFnAttribute("lggpu-opencl-kernarg-dynamic")) {
@@ -737,7 +736,7 @@ SDValue LGGPUTargetLowering::PerformDAGCombine(SDNode *N,
   // changed, so the shape is not present when this hook runs -- `-debug-only=isel`
   // shows the S_SRL_B32/V_AND_IMM_B32 pair only as *machine* nodes, i.e. it is built
   // during selection.  Reaching the bit-test rows therefore needs work inside the
-  // selection of that chain, not a pre-selection combine (journal sections 293/309).
+  // selection of that chain, not a pre-selection combine.
   if (N->getOpcode() == ISD::SINT_TO_FP && N->getValueType(0) == MVT::f32 &&
       N->getOperand(0).getValueType() == MVT::i64)
     return LowerSintToFpI64(SDValue(N, 0), DAG);
@@ -850,7 +849,7 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
   // selector builds the wide case from the unsigned form, so move the sign out of
   // the value and back into the result here.  This used to live only in the OpenCL
   // lowering pass, which meant a plain `sitofp i64` aborted the compiler on an
-  // assertion in selectI64ToF32 (journal section 173).
+  // assertion in selectI64ToF32.
   if (Op.getOpcode() == ISD::SINT_TO_FP && Op.getValueType() == MVT::f32 &&
       Op.getOperand(0).getValueType() == MVT::i64)
     return LowerSintToFpI64(Op, DAG);
@@ -874,8 +873,7 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
     // `llvm.maxnum(a, b)` written with those two flags -- the common shape, see
     // test/Phase2/f32_alu.ll's f32_max -- still paid the two compares and two
     // selects below, so the same function cost five instructions instead of one and
-    // the coverage report's per-case slot bound could no longer find the row
-    // (journal section 291).
+    // the coverage report's per-case slot bound could no longer find the row.
     if (Op.getNode()->getFlags().hasNoNaNs() &&
         Op.getNode()->getFlags().hasNoSignedZeros())
       return DAG.getNode(Op.getOpcode() == ISD::FMINNUM ? ISD::FMINIMUM
@@ -930,8 +928,7 @@ MachineBasicBlock *LGGPUTargetLowering::EmitInstrWithCustomInserter(
 
 // Inline assembly, first half: which constraint letters name a register class.
 // Anything else falls through to the base class, which knows the generic
-// letters ('i' immediate, 'm' memory, 'X' anything, ...).  See D1 in
-// loonggpu-re/authority/lg200/experiments.md.
+// letters ('i' immediate, 'm' memory, 'X' anything, ...).
 TargetLowering::ConstraintType
 LGGPUTargetLowering::getConstraintType(StringRef Constraint) const {
   if (Constraint.size() == 1) {

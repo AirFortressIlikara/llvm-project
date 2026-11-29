@@ -10,8 +10,8 @@
 // branch has a divergent condition, and when it runs it turns the whole kernel
 // into an item interpreter: every source block becomes a visit in a dispatch
 // loop, each visit gated by `any()` - store a flag, a completion check, then
-// scan 32 lane flags that sit 32 bytes apart. Measured 2026-11-03 (journal
-// 86.35, 86.37): a divergent wave costs about 28 us per group against 0.02 us
+// scan 32 lane flags that sit 32 bytes apart. Measured: a divergent wave costs
+// about 28 us per group against 0.02 us
 // for one that stays on the straight path, and the interpreter is entered for
 // divergence alone - a loop with a uniform trip count costs nothing.
 //

@@ -266,7 +266,7 @@ SDValue normalized16Source(SDValue Value, bool Signed) {
     // reaches the selector as FMINNUM: the custom lowering either expands it into a
     // NaN-fixup select chain or, with nsz, rewrites it into FMINIMUM.  Matching only
     // FMINNUM therefore made the non-immediate V_PACK_UNORM16_F32 / _SNORM16_F32
-    // patterns unreachable (journal section 300).  With nnan there is no NaN to
+    // patterns unreachable.  With nnan there is no NaN to
     // suppress, so minimum/maximum and minnum/maxnum agree on the surviving value.
     const bool Min = Opcode == ISD::FMINNUM;
     const bool Max = Opcode == ISD::FMAXNUM;
@@ -347,7 +347,7 @@ SDValue LGGPUDAGToDAGISel::readFirstLaneI64(SDValue Address, const SDLoc &DL) {
 // 64-bit add/subtract as the vendor's carry chain: the low half is the plain
 // form, which *writes* the carry field, and the high half is the carry form,
 // which *reads the same field back*.  Two independent measurements fix that
-// direction (loonggpu-re/authority/lg200/backend.md, retraction R93):
+// direction:
 //   - over the whole vendor corpus the plain/carry pairs land on the same field
 //     in 99.05% (v_add_u32 -> v_addc_u32) and 100.00% (v_sub_u32 -> v_subb_u32)
 //     of occurrences, against a 3.93% baseline for unrelated neighbours;
@@ -776,7 +776,7 @@ bool LGGPUDAGToDAGISel::selectExtendTrunc(SDNode *N) {
     }
     // i64 -> i16 is the low word of the pair, then the same i32 -> i16 copy.
     // The two rows above did not compose: the i64 source had no row at all, so
-    // `trunc i64 to i16` aborted ISel (D35).  Extract the low word first so the
+    // `trunc i64 to i16` aborted ISel.  Extract the low word first so the
     // value handed to the COPY is a plain 32-bit value, not a subregister view
     // of a 64-bit pair.
     if (N->getValueType(0) == MVT::i16 &&
@@ -866,7 +866,7 @@ bool LGGPUDAGToDAGISel::selectExtendTrunc(SDNode *N) {
     }
     // `sext (i1 x) to i64` -- a boolean widened to a full 64-bit mask. The input half carries the bit in position 0, so
     // move it to position 31 and shift it back arithmetically: both halves become all-ones or all-zeroes. The old high
-    // word must not be copied. Three instructions, and both rows already exist (D33, test/OpenCL/int64_float_cvt.cl).
+    // word must not be copied. Three instructions, and both rows already exist.
     if (N->getValueType(0) == MVT::i64 &&
         cast<VTSDNode>(N->getOperand(1))->getVT() == MVT::i1) {
       SDLoc DL(N);
@@ -1439,7 +1439,7 @@ bool LGGPUDAGToDAGISel::selectUnaryAndConvert(SDNode *N) {
           // The 128-bit row is one VGPR128 whichever element type it is spelled
           // with, so v4f32 <-> v4i32 is the same register copy.  Without this the
           // cast is unselectable, which is what a kernel that loads an int4 and
-          // uses it as float4 hits (journal section 97).
+          // uses it as float4 hits.
           (From == MVT::v4f32 && To == MVT::v4i32) ||
           (From == MVT::v4i32 && To == MVT::v4f32)))
       return false;

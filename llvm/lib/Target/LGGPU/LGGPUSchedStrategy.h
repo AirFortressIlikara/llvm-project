@@ -23,8 +23,8 @@
 //
 // The second half is not optional.  Without it, turning this target's scheduler on turned the 112-block int8 kernel from
 // 215 VGPR and no spilling into 256 VGPR and twenty-five shared-memory instructions -- 2100x slower on the board, because
-// on this ISA a spill costs a shared-memory round trip plus a completion wait
-// (journal/lg200/d28-machine-scheduler-20261113.md).  A candidate ordering cannot prevent that: at the register-class
+// on this ISA a spill costs a shared-memory round trip plus a completion wait.
+// A candidate ordering cannot prevent that: at the register-class
 // limit the allocator has already lost, so the check has to happen on the finished region.
 //
 //===----------------------------------------------------------------------===//

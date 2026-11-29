@@ -113,7 +113,7 @@ def MMA323InputOp : RegisterOperand<MMA323Input>;
 // sub-register definitions therefore left the first half out of LiveIntervals:
 // the machine verifier reports "No live segment at use/def", and the allocator,
 // unable to see those registers as live, put the address chain's temporaries on
-// top of them -- the corruption chased through D40 (journal section 18).  One
+// top of them -- the corruption this pseudo shape exists to prevent.  One
 // pseudo per direction keeps the whole tuple in one definition, and
 // expandPostRAPseudo turns it into the address advance plus two scratch accesses
 // after allocation, when the registers are physical.
@@ -211,8 +211,8 @@ def MMA323216_I8_U8_ACC_WIN2 : MMA323216AccWin2;
 def MMA323216_U8_I8_ACC_WIN2 : MMA323216AccWin2;
 def MMA323216_U8_U8_ACC_WIN2 : MMA323216AccWin2;
 
-// Windows three and four, at V128 and V160. loonggpu-re/authority/lg200/
-// encoding.md already measured that all of V64/V96/V128/V160 accumulate
+// Windows three and four, at V128 and V160. All of V64/V96/V128/V160 were
+// measured to accumulate
 // correctly (32-aligned bases, mismatch=0, chk=512), so the only reason these
 // need new pseudos is that `Uses` is a static register list. They are cheap in a
 // different way from windows one and two: VGPR128 is the allocatable class, so
