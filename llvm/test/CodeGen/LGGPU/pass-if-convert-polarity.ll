@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=lggpu -lggpu-if-convert -lggpu-if-convert-standalone \
+; RUN: llc -mtriple=lggpu -enable-lggpu-if-convert -lggpu-if-convert-standalone \
 ; RUN:     -stop-after=lggpu-if-convert < %s -o - | FileCheck %s --check-prefix=CHECK-TRUE --check-prefix=CHECK-FALSE
 ;
 ; The two functions are the same diamond with the branch's successors swapped, so

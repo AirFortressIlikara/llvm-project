@@ -1,5 +1,5 @@
 ; RUN: llc -mtriple=lggpu < %s -o %t.off
-; RUN: llc -mtriple=lggpu -lggpu-loop-load-hoist < %s -o %t.on
+; RUN: llc -mtriple=lggpu -enable-lggpu-loop-load-hoist < %s -o %t.on
 ; RUN: diff %t.off %t.on
 ; RUN: llc -mtriple=lggpu -stop-before=lggpu-loop-load-hoist < %s -o - | FileCheck %s
 ;

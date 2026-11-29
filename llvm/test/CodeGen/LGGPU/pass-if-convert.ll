@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=lggpu -lggpu-if-convert -stop-after=lggpu-if-convert < %s -o - | FileCheck %s
+; RUN: llc -mtriple=lggpu -enable-lggpu-if-convert -stop-after=lggpu-if-convert < %s -o - | FileCheck %s
 ;
 ; LGGPUIfConvert had no test, and it cannot have a positive one in plain IR: it
 ; predicated a guarded per-lane update, which only exists after the OpenCL lowering

@@ -36,8 +36,12 @@
 // `llvm.lggpu.opencl.geometry`, so LGGPUNativeGroupLoop can hoist the calls the
 // same way it already hoists the geometry reads -- journal section 59.
 //
-// Off by default (-lggpu-loop-load-hoist): it changes where a completion wait
-// happens, which matters on real hardware and cannot be checked without it.
+// Off by default (-enable-lggpu-loop-load-hoist): it changes where a completion
+// wait happens, which matters on real hardware and cannot be checked without
+// it.  The switch is prefixed "enable-" rather than taking the pass's own name
+// because that name is the INITIALIZE_PASS argument below, and `opt` registers
+// every legacy pass argument as a command-line option: one name twice aborts
+// the tool at startup.
 //
 //===----------------------------------------------------------------------===//
 
@@ -65,7 +69,7 @@ using namespace llvm;
 namespace {
 
 static cl::opt<bool> LoopLoadHoist(
-    "lggpu-loop-load-hoist",
+    "enable-lggpu-loop-load-hoist",
     cl::desc("Hoist loop-invariant flat loads (and their completion fence) into "
              "the work-group loop preheader"),
     cl::Hidden, cl::init(false));

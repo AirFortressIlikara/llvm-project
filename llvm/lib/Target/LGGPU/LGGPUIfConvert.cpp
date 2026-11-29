@@ -52,8 +52,15 @@ using namespace llvm;
 // this pass reaches the conversion (2026-11-03) and then a downstream pass
 // trips over the rewritten CFG, so the default pipeline keeps the verifier
 // numbers (Copy 1415 / Add 2102 / Triad 2128 / Dot 0.348) until that is fixed.
+//
+// The enable switch carries the "enable-" prefix that target passes use for
+// their own switches, and is deliberately *not* spelled "lggpu-if-convert":
+// that string is the pass argument in INITIALIZE_PASS below, and `opt`
+// registers every legacy pass argument as a command-line option.  Two options
+// with one name abort at startup ("registered more than once") in every tool
+// that has a pass-name parser, which is why `opt` could not run at all.
 static cl::opt<bool> EnableIfConvert(
-    "lggpu-if-convert", cl::init(false), cl::Hidden,
+    "enable-lggpu-if-convert", cl::init(false), cl::Hidden,
     cl::desc("Predicate small divergent diamonds into masked accesses"));
 
 // Test-only: run this pass and nothing else, so the transformation can be
