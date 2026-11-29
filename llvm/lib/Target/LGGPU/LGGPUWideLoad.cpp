@@ -195,14 +195,22 @@ static Align alignmentOf(Value *V, const DataLayout &DL,
     Align Base = alignmentOf(GEP->getPointerOperand(), DL, AC, AssumedAligned);
     // A constant element index keeps whatever the base promised when it is a multiple of the element count that fills 16
     // bytes; a runtime index only keeps it when it is provably a multiple of four i32 elements.
-    // A byte GEP with a constant byte offset keeps the base's alignment whenever the offset is a
-    // multiple of 16 -- and, for the purposes of a 16-byte-aligned base, whenever it is a multiple
-    // of 4 provided the base is at least 16 (which the caller checks).  This is the shape the four
-    // consecutive word loads actually take: one i32 GEP for the block, then i8 GEPs at 4, 8 and 12.
+    // A byte GEP keeps the base's alignment only when its constant offset is a
+    // multiple of 16: that is the only step that cannot leave the 16-byte block.
+    //
+    // This used to accept any multiple of 4, on the theory that the four
+    // consecutive word loads are p, p+4, p+8, p+12 and the +4 step should not
+    // destroy the knowledge.  The reasoning is wrong about which pointer the
+    // caller asks about: it asks about the *block base*, which is the first
+    // load's address, so a base like `p - 8` or `p + 20` was accepted as
+    // 16-byte aligned (offset -8 and 20 are both multiples of 4) and the wide
+    // row was emitted at an address that is only 8- and 4-byte aligned.
+    // Measured: a block whose base is `p - 8` compiled to load_v_flat_b128 with
+    // align 16; it must stay four b32 loads.
     if (GEP->getNumIndices() == 1 &&
         GEP->getSourceElementType()->isIntegerTy(8)) {
       if (auto *CI = dyn_cast<ConstantInt>(GEP->getOperand(1))) {
-        if (CI->getSExtValue() % 4 == 0)
+        if (CI->getSExtValue() % 16 == 0)
           return Base;
         return std::min(Base, Align(4));
       }
