@@ -29,6 +29,8 @@
 ; RUN: not llc -lggpu-max-vgprs=256 -mtriple=lggpu < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=MANY
 ; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill < %s -o - \
 ; RUN:     | FileCheck %s --check-prefix=LAYOUT
+; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill \
+; RUN:     -lggpu-spill-groups=1 < %s -o - | FileCheck %s --check-prefix=LAYOUT
 ; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-opencl-native -lggpu-opencl-kernarg-base=0x700010800 \
 ; RUN:     -stop-after=lggpu-opencl-lowering < %s -o - | FileCheck %s --check-prefix=ATTR
 ;

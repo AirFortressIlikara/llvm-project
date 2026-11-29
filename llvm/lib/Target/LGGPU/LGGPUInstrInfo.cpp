@@ -105,6 +105,18 @@ static cl::opt<bool> MultiWaveSpill(
     "lggpu-multiwave-spill", cl::init(false), cl::Hidden,
     cl::desc("Lay out spill slots across the waves of a group of up to 256 lanes"));
 
+/// How many work-groups the launcher keeps resident at once.  The 128 KiB
+/// scratch object is shared between them, so this divides every group's spill
+/// area; four is the measured-conservative default (footprints up to 32 KiB stay
+/// correct with four groups).  It is a flag because the division is the only
+/// reason a wide group cannot spill at all: eight waves already take eight times
+/// the slab stride, and at 256 lanes the four-way split leaves six slots.  A
+/// caller that knows it runs one group at a time can say so and get the whole
+/// object back instead of being refused.
+static cl::opt<unsigned> SpillGroups(
+    "lggpu-spill-groups", cl::init(4), cl::Hidden,
+    cl::desc("Work-groups resident at once; divides the spill scratch budget"));
+
 /// Group width in lanes as the code generator knows it: the declaration, else one
 /// wave.  Rounded up to whole waves, because the layout is per wave.
 static unsigned spillGroupLanes(const MachineFunction &MF) {
@@ -212,7 +224,9 @@ static Register spillAddress(MachineBasicBlock &MBB,
   unsigned SlabShift = SPILL_SLAB_SHIFT;
   for (unsigned W = Waves; W > 1; W >>= 1)
     ++SlabShift;
-  const unsigned MaxSlot = (SPILL_GROUP_BUDGET - SPILL_BASE -
+  const unsigned Groups = SpillGroups < 1 ? 1 : (SpillGroups > 4 ? 4 : SpillGroups);
+  const unsigned Budget = SCRATCH_BYTES / Groups;
+  const unsigned MaxSlot = (Budget - SPILL_BASE -
                             Lanes * (1u << SPILL_LANE_SHIFT)) /
                            (1u << SlabShift);
   // The area models MaxSlot slabs from SPILL_BASE; a kernel that needs more
