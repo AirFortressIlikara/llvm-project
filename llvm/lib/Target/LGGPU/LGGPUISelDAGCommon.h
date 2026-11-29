@@ -101,6 +101,64 @@ struct FcmpRows {
 
 } // namespace llvm
 
+// The three command-line knobs.  Inline variables, so every unit shares the one
+// instance the option parser sees.  The comments record what each knob was
+// measured to do; they moved here with the definitions.
+//
+/// Which completion classes a control-transfer CHECK waits for
+/// (INST_LO[3:0]): bit0=k, bit1=vm, bit2=vs, bit3=sm.  Every branch in this
+/// backend drains all four classes before the wave transfers control, because
+/// the scheduler here does not model per-class outstanding operations.  That
+/// is one drain per group-loop iteration on top of the load fence, so the
+/// classes it actually needs are worth measuring: 15 stays the default, and
+/// the compile command passes -lggpu-completion-mask from the environment so a
+/// sweep needs a rebuild of nothing (journal section 86).
+inline llvm::cl::opt<unsigned> CompletionMask(
+    "lggpu-completion-mask",
+    llvm::cl::desc("Completion classes a control-transfer CHECK waits for"),
+    llvm::cl::Hidden, llvm::cl::init(15));
+
+// Carry-free 64-bit addressing (see selectI64AddSub).  Only meaningful when the
+// host guarantees that a buffer plus its largest index stays inside one 4 GiB
+// window, so the low-word addition can never wrap into the high word; then the
+// carry row is unnecessary and the high half is passed through untouched.
+// Default off: enabling it without that guarantee silently mis-addresses.
+inline llvm::cl::opt<bool> LGGPUAssumeNoHighCarry(
+    "lggpu-assume-no-high-carry",
+    llvm::cl::desc("Elide the i64 address carry row when the right high word "
+                   "is zero (requires a no-4GiB-crossing guarantee)"),
+    llvm::cl::Hidden, llvm::cl::init(false));
+
+// Three-address FMA instead of the destructive MAC in IEEE denormal mode.
+//
+// The default prefers V_MAC_F32 because KCD confirms it preserves subnormal
+// inputs and results, while V_FMA_F32 does not.  That preference costs a copy
+// per accumulator per iteration: the MAC's addend is tied to its output, so
+// every accumulate becomes "COPY phi -> tmp; MAC tmp, a, b, tmp", and the phi
+// stays live across the loop.  A 64-accumulator GEMM therefore holds twice the
+// accumulator registers it needs (measured: 271 simultaneous live values,
+// journal section 71), which is what pushes it past the 256-register file and
+// keeps eight waves from ever being resident together.
+//
+// Opt-in, and only for kernels whose inputs are known not to be subnormal: the
+// GEMM path uses it, and a kernel that needs denormal behaviour keeps the MAC.
+inline llvm::cl::opt<bool> LGGPUNondestructiveFma(
+    "lggpu-nondestructive-fma",
+    llvm::cl::desc("Use the three-address FMA in IEEE denormal mode (loses "
+                   "subnormal preservation, halves accumulator copies)"),
+    llvm::cl::Hidden, llvm::cl::init(false));
+
+// Helper tables that two units use.  They are defined once, in the convert unit
+// (which is where the rows that need them are heaviest), and named here.
+bool permitsLegacyF32(llvm::SelectionDAG *DAG, const llvm::SDNode *N);
+unsigned binOpToOpcode(unsigned ISDOpcode);
+bool packedDot4(llvm::SDValue V, llvm::SDValue &A, llvm::SDValue &B,
+                llvm::SDValue &Acc, bool &ASigned, bool &BSigned);
+llvm::SDValue saturatedInteger(llvm::SDValue Value, bool Signed, unsigned Bits);
+llvm::SDValue packedRTZSource(llvm::SDValue Value, bool High);
+llvm::SDValue normalized16Source(llvm::SDValue Value, bool Signed = false);
+llvm::SDValue source24(llvm::SDValue Value, bool Signed);
+
 // Shared comparison and completion helpers.  These are defined once in
 // LGGPUISelDAGToDAG.cpp rather than inline here: they are tables, not one-liners,
 // and one definition keeps a table from drifting between units.  They stay at
