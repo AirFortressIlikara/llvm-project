@@ -27,11 +27,11 @@
 ; RUN: llvm-extract --func=spill_one_wave %s -o - \
 ; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -verify-machineinstrs -o - | FileCheck %s --check-prefix=ONE
 ; RUN: llvm-extract --func=spill_one_wave %s -o - \
-; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill -o - | FileCheck %s --check-prefix=ONE-THREADID
+; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill -verify-machineinstrs -o - | FileCheck %s --check-prefix=ONE-THREADID
 ; RUN: not llc -lggpu-max-vgprs=256 -mtriple=lggpu < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=MANY
-; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill < %s -o - \
+; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill -verify-machineinstrs < %s -o - \
 ; RUN:     | FileCheck %s --check-prefix=LAYOUT
-; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill \
+; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill -verify-machineinstrs \
 ; RUN:     -lggpu-spill-groups=1 < %s -o - | FileCheck %s --check-prefix=LAYOUT
 ; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-opencl-native -lggpu-opencl-kernarg-base=0x700010800 \
 ; RUN:     -stop-after=lggpu-opencl-lowering < %s -o - | FileCheck %s --check-prefix=ATTR
@@ -47,13 +47,17 @@
 ; the whole group (63 for two waves, not 31 for one) and the slab stride grows from
 ; 512 bytes to 512 x waves (1024 here), so two lanes with the same wave-relative id
 ; in different waves no longer share a slot.  The capacity is the price: at 256
-; lanes the stride is 4096 and the per-group budget leaves six slots, which this
-; kernel exceeds -- the refusal names the lane count and the slot count it gets.  Off by default: the layout is only
-; correct if the id the mask takes is group-wide, which is not settled -- see the
-; flag's comment in LGGPUInstrInfo.cpp.
-; The lane term is v0, not v_threadid_u32: the latter restarts in every wave
-; (measured -- a 256-thread group's eight waves all read 0..31), so it cannot tell
-; the waves apart.  v0 carries the work-item id the dispatch preloaded.
+; lanes the stride is 4096 and the per-group budget leaves six slots, so a 256-lane
+; kernel is refused and the refusal names the lane count and the slot count it
+; gets.  The function in this file is 64 lanes (two waves), which fits -- the
+; refusal is exercised only by the diagnostic check below, not by a 256-lane body.
+; Off by default, and the reason is the key: no register here distinguishes the
+; waves of a group.  v_threadid_u32 restarts at 0..31 in every wave (measured on a
+; 256-thread group, journal section 764), and v0 does the same (section 768.2 and
+; the native-vehicle readback in STATUS G83); section 767's "v0 gives 0..255" was
+; retracted by section 768.3 and retractions.md R218.  So both candidate lane terms
+; collide, and the flag is off because the key does not exist -- see the flag's
+; comment in LGGPUInstrInfo.cpp.
 ; LAYOUT-LABEL: spill_multi_wave:
 ; LAYOUT: v_mov_imm_b32 p0, {{v[0-9]+}}, 0x0000003f
 ; LAYOUT: v_and_b32 p0, {{v[0-9]+}}, {{v[0-9]+}}, {{v[0-9]+}}

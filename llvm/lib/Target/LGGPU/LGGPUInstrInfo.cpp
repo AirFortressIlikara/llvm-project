@@ -93,17 +93,23 @@ static_assert(SPILL_BASE + (SPILL_MAX_SLOT << SPILL_SLAB_SHIFT) +
                   SCRATCH_BYTES,
               "the spill layout must stay inside the object the launcher allocates");
 
-// Multi-wave spilling is opt-in.  The wave-aware layout below is only correct if
-// the thread id that the scratch address masks is group-wide rather than
-// wave-relative, and that is not settled: on the OpenCL path `get_local_id`
-// never exceeds 31 because a group there is one wave (mesa-opencl.md:94-102,
-// probe max_lid=31 at local=128), so the question can only be answered on the
-// native dispatch path, where a 256-item ticket really is eight waves.  Opt-in
-// keeps every kernel that spills today byte-identical and leaves the refusal in
-// place, now naming the flag that lifts it.
+// Multi-wave spilling is opt-in, and the reason is the *key*, not the arithmetic.
+// The wave-aware layout below needs an id that tells the waves of one group apart,
+// and this machine has no such id: v0 and v_threadid_u32 both return the wave lane
+// 0..31 (journal section 768.2, and again on the native vehicle at wg=32 and
+// wg=256, STATUS G83; section 767's "v0 gives 0..255" is retracted by section
+// 768.3 and retractions.md R218).  Eight waves do run concurrently (section 764:
+// eight waves each taking a block was 4.3x faster, though only 1/8 correct), so a
+// layout that masks v0 puts all eight of them on the same slab -- wrong, not just
+// unreachable.  Until something supplies a per-wave key (the vendor's own kernels
+// claim blocks from a kernel-argument table, section 768.3) the honest state of
+// this flag is "the layout is arithmetically right and its key does not exist".
+// Opt-in keeps every kernel that spills today byte-identical and leaves the
+// refusal in place, now naming the flag that lifts it.
 static cl::opt<bool> MultiWaveSpill(
     "lggpu-multiwave-spill", cl::init(false), cl::Hidden,
-    cl::desc("Lay out spill slots across the waves of a group of up to 256 lanes"));
+    cl::desc("Lay out spill slots across the waves of a group of up to 256 lanes "
+             "(no per-wave key exists: v0 is the wave lane, so waves still alias)"));
 
 bool llvm::LGGPUUseMultiWaveSpill() { return MultiWaveSpill; }
 
@@ -252,10 +258,17 @@ static Register spillAddress(MachineBasicBlock &MBB,
   Register Lane = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
   if (Waves > 1) {
     // v_threadid_u32 restarts in every wave (measured: a 256-thread group's eight
-    // waves all read 0..31), so it cannot tell the waves apart.  v0 holds the
-    // work-item id the dispatch preloaded, 0..255 for such a group, and it is
-    // reserved for exactly this function (LGGPURegisterInfo).
-    MBB.addLiveIn(LGGPU::V0);
+    // waves all read 0..31), and v0 does not help: it is the same wave lane
+    // (journal section 768.2, STATUS G83, retractions.md R218).  The wave-aware
+    // stride below is therefore right only if someone else supplies a per-wave
+    // key -- which is why this stays behind -lggpu-multiwave-spill and off.
+    // Declare v0 live-in on every block, as the intrinsic path does
+    // (LGGPUISelDAGIntrinsic.cpp), and once per block: MachineBasicBlock::addLiveIn
+    // appends to LiveIns without deduplicating, and this hook runs once per spilled
+    // value, so the unguarded form left nineteen copies of $v0 in one block.
+    for (MachineBasicBlock &M : *MBB.getParent())
+      if (!M.isLiveIn(LGGPU::V0))
+        M.addLiveIn(LGGPU::V0);
     BuildMI(MBB, MI, DL, TII2.get(TargetOpcode::COPY), Lane).addReg(LGGPU::V0);
   } else
     BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_THREADID_U32), Lane).addReg(LGGPU::P0);

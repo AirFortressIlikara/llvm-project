@@ -37,9 +37,11 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
     return true;
   }
   if (ID && ID->getZExtValue() == Intrinsic::lggpu_workitem_id) {
-    // v0 holds the work-item id the dispatch preloaded: 0..31 for a one-wave group, and
-    // 0..255 for a 256-thread one.  Anchoring the copy at the entry node and marking v0
-    // live-in is what keeps the allocator from treating it as free before this point.
+    // v0 holds the lane the dispatch preloaded: 0..31, measured at both wg=32 and wg=256 on the
+    // native vehicle (STATUS G83), matching journal section 768.2.  It is NOT a group-wide
+    // work-item id; section 767's "0..255" reading was retracted by section 768.3 and by
+    // retractions.md R218.  Anchoring the copy at the entry node and marking v0 live-in is what
+    // keeps the allocator from treating it as free before this point.
     MachineFunction &MF = CurDAG->getMachineFunction();
     // v0 is preloaded by the dispatch for the whole wave, so it is genuinely available in every
     // block -- and it has to be declared that way.  Declaring it live-in on the entry block alone
