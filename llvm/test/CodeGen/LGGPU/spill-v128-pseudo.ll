@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=lggpu -mcpu=lg200 -verify-machineinstrs \
+; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -mcpu=lg200 -verify-machineinstrs \
 ; RUN:     -lggpu-allow-dynamic-mma-window -lggpu-opencl-native \
 ; RUN:     -lggpu-opencl-kernarg-base=0x700010800 \
 ; RUN:     -lggpu-opencl-private-base=0x770000000 < %s -o - | FileCheck %s
@@ -22,6 +22,9 @@ declare i32 @llvm.lggpu.mma.323216.i8.i8.acc.win3(<4 x i32>, <4 x i32>)
 declare i32 @llvm.lggpu.mma.323216.i8.i8.acc.win4(<4 x i32>, <4 x i32>)
 declare i32 @llvm.lggpu.workitem.id()
 
+; This kernel needs 192 VGPRs, above the 128 the image contract allows
+; (LGGPUAsmPrinter refuses anything above it by default).  It is here for the
+; spiller, not to produce a loadable image, so the bound is raised explicitly.
 define spir_kernel void @spill_v128_mma(ptr addrspace(1) %in, ptr addrspace(1) %out) {
 entry:
   %tid = call i32 @llvm.lggpu.workitem.id()

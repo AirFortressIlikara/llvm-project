@@ -16,6 +16,8 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/MC/MCStreamer.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
@@ -30,11 +32,57 @@ using namespace llvm;
 
 char LGGPUAsmPrinter::ID = 0;
 
+// The image contract, not a compiler preference: the loader's
+// `lggpu_native_valid` accepts only `image[7]` in {127, 128}
+// (loonggpu-re/journal/lg200/opencl3-api-argtypes-20261023.md:524).  A kernel
+// that needs more than this compiles fine and is then refused at submit time,
+// with nothing in the build to say why -- so the refusal is moved here, to the
+// only place that sees the allocation.  The bound is a flag so the gate itself
+// can be tested on a kernel small enough to read.
+static cl::opt<unsigned> MaxVGPRs(
+    "lggpu-max-vgprs", cl::init(128), cl::Hidden,
+    cl::desc("Refuse a function whose allocation needs more VGPRs than this"));
+
+// Highest VGPR word any instruction reads or writes, plus one: the count the
+// image header reports.  A pair or quad is counted through its word aliases,
+// which the alias iterator visits, so V4_V5 reports word 6, not register 4.
+static unsigned highestVGPR(const MachineFunction &MF) {
+  const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
+  const TargetRegisterClass *VGPRs = TRI->getRegClass(LGGPU::VGPRRegClassID);
+  unsigned Highest = 0;
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB)
+      for (const MachineOperand &MO : MI.operands()) {
+        if (!MO.isReg() || !MO.getReg().isValid())
+          continue;
+        Register R = MO.getReg();
+        if (R.isVirtual())
+          continue;
+        // Position in the class, not the encoding value: reading the
+        // encodings back gave a count of one for a kernel that uses eight
+        // words, so the class order is what this walks.
+        for (unsigned I = 0, E = VGPRs->getNumRegs(); I != E; ++I)
+          if (VGPRs->getRegister(I) == R.id() ||
+              TRI->isSuperRegisterEq(R, VGPRs->getRegister(I))) {
+            if (I + 1 > Highest)
+              Highest = I + 1;
+          }
+      }
+  return Highest;
+}
+
 // The vendor opens every function with `check k|vm|vs|sm(15)` (encoded
 // 0x4032000f): the execution-domain guard that waits on the pending-operation
 // classes named by the 4-bit scope mask.  The matching pre-return guard is
 // emitted from ISel (RET_GLUE -> CHECK + EXIT).
 void LGGPUAsmPrinter::emitFunctionBodyStart() {
+  const unsigned Needed = highestVGPR(*MF);
+  if (Needed > MaxVGPRs)
+    report_fatal_error(Twine("LGGPU: ") + MF->getName() + " needs " +
+                           Twine(Needed) + " VGPRs, the image contract allows " +
+                           Twine(MaxVGPRs) +
+                           " (reduce the live values or split the kernel)",
+                       false);
   MCInst Guard;
   Guard.setOpcode(LGGPU::CHECK);
   Guard.addOperand(MCOperand::createImm(15));

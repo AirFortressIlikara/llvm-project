@@ -25,9 +25,9 @@
 ; about spilling as such.
 ;
 ; RUN: llvm-extract --func=spill_one_wave %s -o - \
-; RUN:     | llc -mtriple=lggpu -verify-machineinstrs -o - | FileCheck %s --check-prefix=ONE
-; RUN: not llc -mtriple=lggpu < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=MANY
-; RUN: llc -mtriple=lggpu -lggpu-opencl-native -lggpu-opencl-kernarg-base=0x700010800 \
+; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -verify-machineinstrs -o - | FileCheck %s --check-prefix=ONE
+; RUN: not llc -lggpu-max-vgprs=256 -mtriple=lggpu < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=MANY
+; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-opencl-native -lggpu-opencl-kernarg-base=0x700010800 \
 ; RUN:     -stop-after=lggpu-opencl-lowering < %s -o - | FileCheck %s --check-prefix=ATTR
 ;
 ; ONE-LABEL: spill_one_wave:
@@ -41,6 +41,9 @@
 ; ATTR: spill_multi_wave
 ; ATTR: "lggpu-multi-wave-group"
 
+; This kernel needs 256 VGPRs, above the 128 the image contract allows
+; (LGGPUAsmPrinter refuses anything above it by default).  It is here for the
+; spiller, not to produce a loadable image, so the bound is raised explicitly.
 define spir_kernel void @spill_one_wave(ptr addrspace(1) %p) {
   %v0 = load volatile <4 x i32>, ptr addrspace(1) %p, align 16
   %v1 = load volatile <4 x i32>, ptr addrspace(1) %p, align 16
