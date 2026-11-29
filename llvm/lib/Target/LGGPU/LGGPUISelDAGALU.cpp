@@ -1952,6 +1952,97 @@ bool LGGPUDAGToDAGISel::selectRotateLeft(SDNode *N) {
   return true;
 }
 
+
+// Moved out of Select(): the absolute-difference rows.  The body is unchanged
+// apart from the two return forms -- `break` on the type test became `return
+// false`, and every return after a successful selection became `return true`.
+bool LGGPUDAGToDAGISel::selectAbsoluteDifference(SDNode *N) {
+    if (N->getValueType(0) != MVT::i32)
+      return false;
+    // LLVM combines max(a,b)-min(a,b) into this standard node, retaining
+    // signedness and the full magnitude. Keeping it legal avoids expanding
+    // it through freeze copies that hide explicit first-lane inputs.
+    bool Signed = N->getOpcode() == ISD::ABDS;
+    SDValue A = N->getOperand(0), B = N->getOperand(1);
+    SDLoc DL(N);
+    if (Signed) {
+      // Native signed ABSDIFF computes abs(wrapping subtraction), not LLVM's
+      // full signed magnitude: INT_MIN vs INT_MAX gives 1, not 0xffffffff.
+      // Preserve ABDS semantics with signed bounds and a wrapping subtraction.
+      if (isFirstLaneValue(A) && isFirstLaneValue(B)) {
+        SDValue Ops[] = {A, B};
+        SDValue Hi(CurDAG->getMachineNode(LGGPU::S_MAX_I32, DL, MVT::i32, Ops), 0);
+        SDValue Lo(CurDAG->getMachineNode(LGGPU::S_MIN_I32, DL, MVT::i32, Ops), 0);
+        SDValue SubOps[] = {Hi, Lo};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_SUB_U32, DL, MVT::i32, SubOps));
+        return true;
+      }
+      auto *Literal = dyn_cast<ConstantSDNode>(B);
+      SDValue Src = A;
+      if (!Literal) {
+        Literal = dyn_cast<ConstantSDNode>(A);
+        Src = B;
+      }
+      auto Bound = [&](bool Max) {
+        if (Literal) {
+          SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), Src,
+              CurDAG->getTargetConstant(uint32_t(Literal->getZExtValue()), DL, MVT::i32)};
+          return SDValue(CurDAG->getMachineNode(
+              Max ? LGGPU::V_MAX_IMM_I32 : LGGPU::V_MIN_IMM_I32, DL, MVT::i32, Ops), 0);
+        }
+        SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
+            CurDAG->getTargetConstant(0, DL, MVT::i32),
+            CurDAG->getTargetConstant(0, DL, MVT::i32)};
+        return SDValue(CurDAG->getMachineNode(
+            Max ? LGGPU::V_MAX_I32 : LGGPU::V_MIN_I32, DL, MVT::i32, Ops), 0);
+      };
+      SDValue Hi = Bound(true), Lo = Bound(false);
+      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), Hi, Lo,
+          CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32),
+          CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SUB_I32, DL, MVT::i32, Ops));
+      return true;
+    }
+    if (isFirstLaneValue(A) && isFirstLaneValue(B)) {
+      SDValue Ops[] = {A, B};
+      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_ABSDIFF_U32, DL, MVT::i32, Ops));
+      return true;
+    }
+    // Preserve the established vector immediate and register forms. Absolute
+    // difference is symmetric; the literal may occur in either position.
+    auto *Literal = dyn_cast<ConstantSDNode>(B);
+    SDValue Src = A;
+    if (!Literal) {
+      Literal = dyn_cast<ConstantSDNode>(A);
+      Src = B;
+    }
+    if (Literal) {
+      if (isFirstLaneValue(Src)) {
+        // This branch is ABDU: its unsigned magnitude fits in the low word.
+        SDValue Ops[] = {Src, CurDAG->getTargetConstant(
+            uint32_t(Literal->getZExtValue()), DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_ABSDIFF_IMM_U32,
+                                              DL, MVT::i32, Ops));
+        return true;
+      }
+      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), Src,
+          CurDAG->getTargetConstant(uint32_t(Literal->getZExtValue()), DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(
+                         Signed ? LGGPU::V_ABSDIFF_IMM_I32 : LGGPU::V_ABSDIFF_IMM_U32,
+                         DL, MVT::i32, Ops));
+      return true;
+    }
+    SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
+        CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+        CurDAG->getTargetConstant(0, DL, MVT::i32),
+        CurDAG->getTargetConstant(0, DL, MVT::i32)};
+    ReplaceNode(N, CurDAG->getMachineNode(
+                       Signed ? LGGPU::V_ABSDIFF_I32 : LGGPU::V_ABSDIFF_U32,
+                       DL, MVT::i32, Ops));
+    return true;
+}
+
 FunctionPass *llvm::createLGGPUISelDag(LGGPUTargetMachine &TM) {
   return new LGGPUDAGToDAGISelLegacy(TM);
 }

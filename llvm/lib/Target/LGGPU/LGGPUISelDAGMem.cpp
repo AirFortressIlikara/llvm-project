@@ -421,3 +421,90 @@ bool LGGPUDAGToDAGISel::selectScalarFlatLoad(SDNode *N, ConstantSDNode *ID) {
       Opcode, DL, CurDAG->getVTList(N->getValueType(0), MVT::Other), Ops));
   return true;
 }
+
+// Moved out of Select(): choosing one word of a wide load or of a register
+// tuple.  It belongs with the memory rows because the wide scalar load is what
+// defines the whole consecutive register group it reads.
+bool LGGPUDAGToDAGISel::selectExtractVectorElement(SDNode *N) {
+    // Wide scalar loads define the entire consecutive register group. A
+    // constant extraction chooses one real word, without narrowing the load.
+    if (N->getOperand(0).getValueType() == MVT::v8i32 ||
+        N->getOperand(0).getValueType() == MVT::v16i32)
+      if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+        unsigned I = unsigned(Index->getZExtValue());
+        unsigned Width = N->getOperand(0).getValueType() == MVT::v8i32 ? 8 : 16;
+        const unsigned Parts[] = {sub0, sub1, sub2, sub3, sub4, sub5, sub6, sub7,
+                                  sub8, sub9, sub10, sub11, sub12, sub13, sub14, sub15};
+        if (I < Width) {
+          SDValue Word = CurDAG->getTargetExtractSubreg(
+              Parts[I], SDLoc(N), MVT::i32, N->getOperand(0));
+          ReplaceNode(N, Word.getNode());
+          return true;
+        }
+      }
+    // VGPR96 has three direct word subregisters, unlike the nested pair
+    // representation of VGPR128. Never widen this result to a fourth word.
+    if (N->getOperand(0).getValueType() == MVT::v3i32)
+      if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+        unsigned I = unsigned(Index->getZExtValue());
+        if (I < 3) {
+          unsigned Parts[] = {sub0, sub1, sub2};
+          SDValue Word = CurDAG->getTargetExtractSubreg(
+              Parts[I], SDLoc(N), MVT::i32, N->getOperand(0));
+          ReplaceNode(N, Word.getNode());
+          return true;
+        }
+      }
+    if (N->getOperand(0).getValueType() == MVT::v4i32 ||
+        N->getOperand(0).getValueType() == MVT::v4f32)
+      if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+        unsigned I = unsigned(Index->getZExtValue());
+        if (I < 4) {
+          SDLoc DL(N);
+          SDValue Pair = CurDAG->getTargetExtractSubreg(
+              I < 2 ? sublo64 : subhi64, DL, MVT::i64, N->getOperand(0));
+          SDValue Word = CurDAG->getTargetExtractSubreg(
+              I & 1 ? sub1 : sub0, DL, N->getValueType(0), Pair);
+          ReplaceNode(N, Word.getNode());
+          return true;
+        }
+      }
+    return false;
+}
+
+// Moved out of Select(): the four-register window a <4 x i32> or <4 x f32>
+// value is built from.  REG_SEQUENCE, not a splat: MMA reads consecutive words.
+bool LGGPUDAGToDAGISel::selectBuildVector(SDNode *N) {
+    // Construct a real four-register window, including repeated elements.
+    // A splat cannot alias one physical word: MMA reads consecutive words.
+    //
+    // v4f32 takes the same route: the words go in bitcast so the REG_SEQUENCE stays in the integer domain, and the quad is bitcast back on the way out
+    // (BITCAST v4i32 <-> v4f32 is Legal).  Without this case a `store <4 x float>` whose value is four computed scalars falls through, and the store is split
+    // into four word stores during type legalisation -- which is why a kernel that computes its output could never reach STORE_V_FLAT_B128 while a pure copy
+    // could.
+    const bool AsFloat = N->getValueType(0) == MVT::v4f32;
+    if (N->getValueType(0) != MVT::v4i32 && !AsFloat)
+      return false;
+    SDLoc DL(N);
+    // No bitcast on the way in: an f32 and an i32 are both one 32-bit word, and a leftover `bitcast f32 -> i32` is not a node this backend selects (it aborts in
+    // InstrEmitter with "This target-independent node should have been selected!").
+    auto Word = [&](unsigned I) -> SDValue { return N->getOperand(I); };
+    SDValue Pairs[2];
+    for (unsigned I = 0; I != 2; ++I) {
+      SDValue Ops[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          Word(2*I), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          Word(2*I+1), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      Pairs[I] = SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE,
+                                              DL, MVT::i64, Ops), 0);
+    }
+    SDValue Ops[] = {
+        CurDAG->getTargetConstant(LGGPU::VGPR128RegClassID, DL, MVT::i32),
+        Pairs[0], CurDAG->getTargetConstant(sublo64, DL, MVT::i32),
+        Pairs[1], CurDAG->getTargetConstant(subhi64, DL, MVT::i32)};
+    // The quad is built directly in the destination type: a `bitcast <4 x i32> -> <4 x f32>` left in the DAG is not a node this backend selects.
+    EVT QuadTy = AsFloat ? EVT(MVT::v4f32) : EVT(MVT::v4i32);
+    SDValue Quad(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, QuadTy, Ops), 0);
+    ReplaceNode(N, Quad.getNode());
+    return true;
+}

@@ -121,6 +121,11 @@ private:
   // Defined in LGGPUISelDAGALU.cpp: bodies that used to sit inline in Select()
   // and belong with the rows they build.
   bool selectRotateLeft(SDNode *N);
+  bool selectAbsoluteDifference(SDNode *N);
+  // Defined in LGGPUISelDAGMem.cpp: word extraction from a wide load's register
+  // group.
+  bool selectExtractVectorElement(SDNode *N);
+  bool selectBuildVector(SDNode *N);
   bool selectBinaryALU(SDNode *N);
   bool selectUnaryAndConvert(SDNode *N);
 };

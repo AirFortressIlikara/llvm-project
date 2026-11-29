@@ -423,143 +423,19 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     break;
 
   case ISD::EXTRACT_VECTOR_ELT:
-    // Wide scalar loads define the entire consecutive register group. A
-    // constant extraction chooses one real word, without narrowing the load.
-    if (N->getOperand(0).getValueType() == MVT::v8i32 ||
-        N->getOperand(0).getValueType() == MVT::v16i32)
-      if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
-        unsigned I = unsigned(Index->getZExtValue());
-        unsigned Width = N->getOperand(0).getValueType() == MVT::v8i32 ? 8 : 16;
-        const unsigned Parts[] = {sub0, sub1, sub2, sub3, sub4, sub5, sub6, sub7,
-                                  sub8, sub9, sub10, sub11, sub12, sub13, sub14, sub15};
-        if (I < Width) {
-          SDValue Word = CurDAG->getTargetExtractSubreg(
-              Parts[I], SDLoc(N), MVT::i32, N->getOperand(0));
-          ReplaceNode(N, Word.getNode());
-          return;
-        }
-      }
-    // VGPR96 has three direct word subregisters, unlike the nested pair
-    // representation of VGPR128. Never widen this result to a fourth word.
-    if (N->getOperand(0).getValueType() == MVT::v3i32)
-      if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
-        unsigned I = unsigned(Index->getZExtValue());
-        if (I < 3) {
-          unsigned Parts[] = {sub0, sub1, sub2};
-          SDValue Word = CurDAG->getTargetExtractSubreg(
-              Parts[I], SDLoc(N), MVT::i32, N->getOperand(0));
-          ReplaceNode(N, Word.getNode());
-          return;
-        }
-      }
-    if (N->getOperand(0).getValueType() == MVT::v4i32 ||
-        N->getOperand(0).getValueType() == MVT::v4f32)
-      if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
-        unsigned I = unsigned(Index->getZExtValue());
-        if (I < 4) {
-          SDLoc DL(N);
-          SDValue Pair = CurDAG->getTargetExtractSubreg(
-              I < 2 ? sublo64 : subhi64, DL, MVT::i64, N->getOperand(0));
-          SDValue Word = CurDAG->getTargetExtractSubreg(
-              I & 1 ? sub1 : sub0, DL, N->getValueType(0), Pair);
-          ReplaceNode(N, Word.getNode());
-          return;
-        }
-      }
+    if (selectExtractVectorElement(N))
+      return;
     break;
-
 
   case ISD::ROTL:
     if (selectRotateLeft(N))
       return;
     break;
 
-  case ISD::ABDS: case ISD::ABDU: {
-    if (N->getValueType(0) != MVT::i32)
-      break;
-    // LLVM combines max(a,b)-min(a,b) into this standard node, retaining
-    // signedness and the full magnitude. Keeping it legal avoids expanding
-    // it through freeze copies that hide explicit first-lane inputs.
-    bool Signed = N->getOpcode() == ISD::ABDS;
-    SDValue A = N->getOperand(0), B = N->getOperand(1);
-    SDLoc DL(N);
-    if (Signed) {
-      // Native signed ABSDIFF computes abs(wrapping subtraction), not LLVM's
-      // full signed magnitude: INT_MIN vs INT_MAX gives 1, not 0xffffffff.
-      // Preserve ABDS semantics with signed bounds and a wrapping subtraction.
-      if (isFirstLaneValue(A) && isFirstLaneValue(B)) {
-        SDValue Ops[] = {A, B};
-        SDValue Hi(CurDAG->getMachineNode(LGGPU::S_MAX_I32, DL, MVT::i32, Ops), 0);
-        SDValue Lo(CurDAG->getMachineNode(LGGPU::S_MIN_I32, DL, MVT::i32, Ops), 0);
-        SDValue SubOps[] = {Hi, Lo};
-        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_SUB_U32, DL, MVT::i32, SubOps));
-        return;
-      }
-      auto *Literal = dyn_cast<ConstantSDNode>(B);
-      SDValue Src = A;
-      if (!Literal) {
-        Literal = dyn_cast<ConstantSDNode>(A);
-        Src = B;
-      }
-      auto Bound = [&](bool Max) {
-        if (Literal) {
-          SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), Src,
-              CurDAG->getTargetConstant(uint32_t(Literal->getZExtValue()), DL, MVT::i32)};
-          return SDValue(CurDAG->getMachineNode(
-              Max ? LGGPU::V_MAX_IMM_I32 : LGGPU::V_MIN_IMM_I32, DL, MVT::i32, Ops), 0);
-        }
-        SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
-            CurDAG->getTargetConstant(0, DL, MVT::i32),
-            CurDAG->getTargetConstant(0, DL, MVT::i32)};
-        return SDValue(CurDAG->getMachineNode(
-            Max ? LGGPU::V_MAX_I32 : LGGPU::V_MIN_I32, DL, MVT::i32, Ops), 0);
-      };
-      SDValue Hi = Bound(true), Lo = Bound(false);
-      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), Hi, Lo,
-          CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_SUB_I32, DL, MVT::i32, Ops));
+  case ISD::ABDS: case ISD::ABDU:
+    if (selectAbsoluteDifference(N))
       return;
-    }
-    if (isFirstLaneValue(A) && isFirstLaneValue(B)) {
-      SDValue Ops[] = {A, B};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_ABSDIFF_U32, DL, MVT::i32, Ops));
-      return;
-    }
-    // Preserve the established vector immediate and register forms. Absolute
-    // difference is symmetric; the literal may occur in either position.
-    auto *Literal = dyn_cast<ConstantSDNode>(B);
-    SDValue Src = A;
-    if (!Literal) {
-      Literal = dyn_cast<ConstantSDNode>(A);
-      Src = B;
-    }
-    if (Literal) {
-      if (isFirstLaneValue(Src)) {
-        // This branch is ABDU: its unsigned magnitude fits in the low word.
-        SDValue Ops[] = {Src, CurDAG->getTargetConstant(
-            uint32_t(Literal->getZExtValue()), DL, MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_ABSDIFF_IMM_U32,
-                                              DL, MVT::i32, Ops));
-        return;
-      }
-      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), Src,
-          CurDAG->getTargetConstant(uint32_t(Literal->getZExtValue()), DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(
-                         Signed ? LGGPU::V_ABSDIFF_IMM_I32 : LGGPU::V_ABSDIFF_IMM_U32,
-                         DL, MVT::i32, Ops));
-      return;
-    }
-    SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
-        CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
-        CurDAG->getTargetConstant(0, DL, MVT::i32),
-        CurDAG->getTargetConstant(0, DL, MVT::i32)};
-    ReplaceNode(N, CurDAG->getMachineNode(
-                       Signed ? LGGPU::V_ABSDIFF_I32 : LGGPU::V_ABSDIFF_U32,
-                       DL, MVT::i32, Ops));
-    return;
-  }
+    break;
 
   case ISD::ADD: case ISD::SUB: case ISD::MUL:
   case ISD::AND: case ISD::OR: case ISD::XOR:
@@ -597,40 +473,10 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
       return;
     break;
 
-  case ISD::BUILD_VECTOR: {
-    // Construct a real four-register window, including repeated elements.
-    // A splat cannot alias one physical word: MMA reads consecutive words.
-    //
-    // v4f32 takes the same route: the words go in bitcast so the REG_SEQUENCE stays in the integer domain, and the quad is bitcast back on the way out
-    // (BITCAST v4i32 <-> v4f32 is Legal).  Without this case a `store <4 x float>` whose value is four computed scalars falls through, and the store is split
-    // into four word stores during type legalisation -- which is why a kernel that computes its output could never reach STORE_V_FLAT_B128 while a pure copy
-    // could.
-    const bool AsFloat = N->getValueType(0) == MVT::v4f32;
-    if (N->getValueType(0) != MVT::v4i32 && !AsFloat)
-      break;
-    SDLoc DL(N);
-    // No bitcast on the way in: an f32 and an i32 are both one 32-bit word, and a leftover `bitcast f32 -> i32` is not a node this backend selects (it aborts in
-    // InstrEmitter with "This target-independent node should have been selected!").
-    auto Word = [&](unsigned I) -> SDValue { return N->getOperand(I); };
-    SDValue Pairs[2];
-    for (unsigned I = 0; I != 2; ++I) {
-      SDValue Ops[] = {
-          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
-          Word(2*I), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
-          Word(2*I+1), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
-      Pairs[I] = SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE,
-                                              DL, MVT::i64, Ops), 0);
-    }
-    SDValue Ops[] = {
-        CurDAG->getTargetConstant(LGGPU::VGPR128RegClassID, DL, MVT::i32),
-        Pairs[0], CurDAG->getTargetConstant(sublo64, DL, MVT::i32),
-        Pairs[1], CurDAG->getTargetConstant(subhi64, DL, MVT::i32)};
-    // The quad is built directly in the destination type: a `bitcast <4 x i32> -> <4 x f32>` left in the DAG is not a node this backend selects.
-    EVT QuadTy = AsFloat ? EVT(MVT::v4f32) : EVT(MVT::v4i32);
-    SDValue Quad(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, QuadTy, Ops), 0);
-    ReplaceNode(N, Quad.getNode());
-    return;
-  }
+  case ISD::BUILD_VECTOR:
+    if (selectBuildVector(N))
+      return;
+    break;
 
   case ISD::ATOMIC_CMP_SWAP:
   case ISD::ATOMIC_LOAD_ADD:
