@@ -30,7 +30,8 @@ static bool expandCmpXchgSuccessBit(Function &F) {
     if (!CAS)
       continue;
     unsigned AS = CAS->getPointerAddressSpace();
-    if ((AS != 1 && AS != 3) || !CAS->getCompareOperand()->getType()->isIntegerTy(32) ||
+    if ((AS != 1 && AS != 3) ||
+        !CAS->getCompareOperand()->getType()->isIntegerTy(32) ||
         CAS->getSyncScopeID() != SyncScope::System ||
         CAS->getSuccessOrdering() != AtomicOrdering::Monotonic)
       continue;
@@ -85,8 +86,8 @@ public:
       Value *Data = Call->getArgOperand(1);
       BasicBlock *Entry = Call->getParent();
       BasicBlock *Done = Entry->splitBasicBlock(Call, "sm.rsub.done");
-      BasicBlock *Retry = BasicBlock::Create(F.getContext(), "sm.rsub.retry",
-                                             &F, Done);
+      BasicBlock *Retry =
+          BasicBlock::Create(F.getContext(), "sm.rsub.retry", &F, Done);
       Entry->getTerminator()->eraseFromParent();
       IRBuilder<> Before(Entry);
       Before.SetCurrentDebugLocation(Call->getDebugLoc());
@@ -101,8 +102,8 @@ public:
       Value *Desired = B.CreateSub(Data, Old, "sm.rsub.desired");
       Function *CAS = Intrinsic::getOrInsertDeclaration(
           F.getParent(), Intrinsic::lggpu_atomic_sm_cmpswap_i32);
-      CallInst *Observed = B.CreateCall(CAS, {Address, Old, Desired},
-                                       "sm.rsub.observed");
+      CallInst *Observed =
+          B.CreateCall(CAS, {Address, Old, Desired}, "sm.rsub.observed");
       Old->addIncoming(Observed, Retry);
       Value *Success = B.CreateICmpEQ(Observed, Old, "sm.rsub.success");
       B.CreateCondBr(Success, Done, Retry);

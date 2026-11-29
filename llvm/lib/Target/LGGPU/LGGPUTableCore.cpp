@@ -17,6 +17,7 @@
 
 #include "TargetInfo/LGGPUTargetInfo.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
@@ -24,7 +25,6 @@
 #include "llvm/MC/MCRegisterInfo.h"
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/TargetRegistry.h"
-#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -74,12 +74,12 @@ uint32_t extractField(const GenField &f, uint32_t lo, uint32_t hi) {
 /// True when `value` can be written into a field of `bits` bits without losing
 /// information, either as an unsigned or as a sign-extended negative number.
 ///
-/// Both spellings occur: an immediate arrives as a uint32, so `-1` is 0xffffffff
-/// and has to be accepted for a 16-bit field (it is written as 0xffff), while
-/// `0x800` must *not* be accepted for an 11-bit one -- it would encode exactly
-/// like 0.  This is what the text parser uses to refuse a written literal that
-/// cannot be represented; `insertField` itself stays lenient on purpose (see the
-/// note there).
+/// Both spellings occur: an immediate arrives as a uint32, so `-1` is
+/// 0xffffffff and has to be accepted for a 16-bit field (it is written as
+/// 0xffff), while `0x800` must *not* be accepted for an 11-bit one -- it would
+/// encode exactly like 0.  This is what the text parser uses to refuse a
+/// written literal that cannot be represented; `insertField` itself stays
+/// lenient on purpose (see the note there).
 bool immediateFitsField(uint32_t value, unsigned bits) {
   if (bits >= 32)
     return true;
@@ -169,10 +169,10 @@ bool inlineEncode(const Opd &op, uint32_t &value) {
     return false;
   }
   if (op.kind == Opd::Kind::InlineFloat) {
-    static const uint32_t kFloat[11] = {
-        0x3f000000u, 0xbf000000u, 0x3f800000u, 0xbf800000u, 0x40000000u,
-        0xc0000000u, 0x40800000u, 0xc0800000u, 0x40490fdbu, 0x402df854u,
-        0x3e22f983u};
+    static const uint32_t kFloat[11] = {0x3f000000u, 0xbf000000u, 0x3f800000u,
+                                        0xbf800000u, 0x40000000u, 0xc0000000u,
+                                        0x40800000u, 0xc0800000u, 0x40490fdbu,
+                                        0x402df854u, 0x3e22f983u};
     for (unsigned k = 0; k < 11; ++k)
       if (op.value == kFloat[k]) {
         value = 0xf0u + k;
@@ -193,10 +193,10 @@ bool inlineDecode(uint32_t value, Opd &op) {
     op.value = 0x100000000u - (value - 0xdfu);
     return true;
   }
-  static const uint32_t kFloat[11] = {
-      0x3f000000u, 0xbf000000u, 0x3f800000u, 0xbf800000u, 0x40000000u,
-      0xc0000000u, 0x40800000u, 0xc0800000u, 0x40490fdbu, 0x402df854u,
-      0x3e22f983u};
+  static const uint32_t kFloat[11] = {0x3f000000u, 0xbf000000u, 0x3f800000u,
+                                      0xbf800000u, 0x40000000u, 0xc0000000u,
+                                      0x40800000u, 0xc0800000u, 0x40490fdbu,
+                                      0x402df854u, 0x3e22f983u};
   for (unsigned k = 0; k < 11; ++k)
     if (value == 0xf0u + k) {
       op.kind = Opd::Kind::InlineFloat;
@@ -627,8 +627,7 @@ std::string formatRegText(const Opd &op, const GenRule &r) {
   if (op.reg_no == regNoForName("SCC"))
     return "SCC";
   if (r.sem == RuleSem::Vcc8) {
-    std::snprintf(buf, sizeof(buf), "vcc(s%u)",
-                  op.reg_no - regNoForName("S0"));
+    std::snprintf(buf, sizeof(buf), "vcc(s%u)", op.reg_no - regNoForName("S0"));
     return buf;
   }
   const unsigned v0 = regNoForName("V0");
@@ -716,7 +715,7 @@ std::string formatOpd(const Opd &op, const GenRule &r) {
   return "<invalid>";
 }
 
-}  // namespace
+} // namespace
 
 // --------------------------------------------------------------------------
 void initMaps(const MCSubtargetInfo &STI) {
@@ -787,8 +786,8 @@ int findRowByWords(uint32_t lo, uint32_t hi) {
     if ((lo & row.fixed_lo) != (row.inst_lo & row.fixed_lo) ||
         (hi & row.fixed_hi) != (row.inst_hi & row.fixed_hi))
       continue;
-    const unsigned bits = __builtin_popcount(row.fixed_lo) +
-                          __builtin_popcount(row.fixed_hi);
+    const unsigned bits =
+        __builtin_popcount(row.fixed_lo) + __builtin_popcount(row.fixed_hi);
     if ((int)bits > (int)bestBits || best < 0) {
       bestBits = bits;
       best = (int)r;
@@ -830,15 +829,15 @@ bool encode(const Inst &I, uint32_t &lo, uint32_t &hi, std::string &err) {
   lo = row.tmpl_lo;
   hi = row.tmpl_hi;
 
-  if (row.special == 1) {  // no_operands
+  if (row.special == 1) { // no_operands
     return true;
   }
-  if (row.special == 2) {  // check
+  if (row.special == 2) { // check
     uint32_t mask = I.ops.empty() ? 0 : I.ops[0].value;
     lo = (lo & ~0xfu) | (mask & 0xfu);
     return true;
   }
-  if (row.special == 3) {  // sioexport
+  if (row.special == 3) { // sioexport
     uint32_t sioid = 0, pred = 0, channum = 0;
     for (const Opd &op : I.ops) {
       if (op.kind == Opd::Kind::Modifier && op.text == "sio")
@@ -864,13 +863,13 @@ bool encode(const Inst &I, uint32_t &lo, uint32_t &hi, std::string &err) {
     insertField(*findField(row, "M.channum12"), channum, lo, hi);
     return true;
   }
-  if (row.special == 4) {  // siowrrot_imm
+  if (row.special == 4) { // siowrrot_imm
     uint32_t sioid = 1, pred = 0, vj = 0, channum = 0, imm = 0, chan = 0;
     for (const Opd &op : I.ops) {
       if (op.kind == Opd::Kind::Modifier && op.text == "sio")
         sioid = op.value;
-      else if (op.kind == Opd::Kind::Reg &&
-               op.reg_no >= regNoForName("P0") && op.reg_no <= regNoForName("P3"))
+      else if (op.kind == Opd::Kind::Reg && op.reg_no >= regNoForName("P0") &&
+               op.reg_no <= regNoForName("P3"))
         pred = op.reg_no - regNoForName("P0");
       else if (op.kind == Opd::Kind::Reg)
         vj = op.reg_no - regNoForName("V0");
@@ -1170,8 +1169,10 @@ bool parseOne(const std::string &tok, const GenRule &r, Opd &op,
       static const struct {
         const char *text;
         uint32_t bits;
-      } kFloats[] = {{"1.0", 0x3f800000u}, {"2.0", 0x40000000u},
-                     {"-1.0", 0xbf800000u}, {"-2.0", 0xc0000000u}};
+      } kFloats[] = {{"1.0", 0x3f800000u},
+                     {"2.0", 0x40000000u},
+                     {"-1.0", 0xbf800000u},
+                     {"-2.0", 0xc0000000u}};
       op.value = 0;
       for (const auto &e : kFloats)
         if (v == e.text)
@@ -1183,9 +1184,9 @@ bool parseOne(const std::string &tok, const GenRule &r, Opd &op,
     // Reserved-encoding passthrough: disassembly prints values outside the
     // register/inline spaces as plain hex; accept them verbatim so corpus
     // round trips are exact (mirror encodeRule's Imm passthrough).
-    if ((r.sem == RuleSem::GeneralSource8 || r.sem == RuleSem::GeneralSource11 ||
-         r.sem == RuleSem::OffsetSource8 || r.sem == RuleSem::SccSource8 ||
-         r.sem == RuleSem::ScalarCmp8) &&
+    if ((r.sem == RuleSem::GeneralSource8 ||
+         r.sem == RuleSem::GeneralSource11 || r.sem == RuleSem::OffsetSource8 ||
+         r.sem == RuleSem::SccSource8 || r.sem == RuleSem::ScalarCmp8) &&
         std::isdigit((unsigned char)tok[0])) {
       const char *s = tok.c_str();
       char *end = nullptr;
@@ -1305,7 +1306,7 @@ bool parseOne(const std::string &tok, const GenRule &r, Opd &op,
   return false;
 }
 
-}  // namespace
+} // namespace
 
 bool parse(unsigned rowNum, const std::string &region, Inst &I,
            std::string &err) {
@@ -1344,7 +1345,7 @@ bool parse(unsigned rowNum, const std::string &region, Inst &I,
   }
 
   if (row.special == 1) {
-    return true;  // bare mnemonic; any trailing operands ignored
+    return true; // bare mnemonic; any trailing operands ignored
   }
   if (row.special == 2) {
     Opd op;
@@ -1355,9 +1356,8 @@ bool parse(unsigned rowNum, const std::string &region, Inst &I,
       size_t pos = 0;
       while (pos < text.size()) {
         size_t sp = text.find(' ', pos);
-        const std::string tok =
-            text.substr(pos, sp == std::string::npos ? std::string::npos
-                                                     : sp - pos);
+        const std::string tok = text.substr(
+            pos, sp == std::string::npos ? std::string::npos : sp - pos);
         bool found = false;
         for (unsigned i = 0; i < 4; ++i)
           if (tok == kScope[i]) {
@@ -1510,8 +1510,8 @@ bool parse(unsigned rowNum, const std::string &region, Inst &I,
       }
     }
     if (ti >= toks.size()) {
-      err = std::string(row.mnemonic) + ": missing operand for field " +
-            r.field;
+      err =
+          std::string(row.mnemonic) + ": missing operand for field " + r.field;
       return false;
     }
     if (!parseOne(toks[ti], r, op, err))
@@ -1541,7 +1541,7 @@ static void addOpdToMCInst(const Opd &op, MCInst &MI) {
     // (the 0xa0-0xfa slot value); mcInstToInst decodes back to i()/f().
     uint32_t code = 0;
     if (!inlineEncode(op, code))
-      code = op.value;  // unreachable: parse validates encodability
+      code = op.value; // unreachable: parse validates encodability
     MI.addOperand(MCOperand::createImm(code));
     break;
   }
@@ -1550,11 +1550,10 @@ static void addOpdToMCInst(const Opd &op, MCInst &MI) {
     MI.addOperand(MCOperand::createImm(op.value));
     break;
   case Opd::Kind::Raw:
-    MI.addOperand(MCOperand::createImm(op.text == "<inline-reserved>"
-                                          ? kRawInlineReserved
-                                      : op.text == "<reserved-encoding>"
-                                          ? kRawReserved
-                                          : kRawInvalid));
+    MI.addOperand(
+        MCOperand::createImm(op.text == "<inline-reserved>" ? kRawInlineReserved
+                             : op.text == "<reserved-encoding>" ? kRawReserved
+                                                                : kRawInvalid));
     break;
   }
 }
@@ -1628,10 +1627,9 @@ bool mcInstToInst(const MCInst &MI, Inst &I, std::string &err) {
       } else if (mo.isImm() && mo.getImm() >= kRawInlineReserved &&
                  mo.getImm() <= kRawInvalid) {
         op.kind = Opd::Kind::Raw;
-        op.text = mo.getImm() == kRawInlineReserved
-                      ? "<inline-reserved>"
-                  : mo.getImm() == kRawReserved ? "<reserved-encoding>"
-                                                : "<invalid>";
+        op.text = mo.getImm() == kRawInlineReserved ? "<inline-reserved>"
+                  : mo.getImm() == kRawReserved     ? "<reserved-encoding>"
+                                                    : "<invalid>";
       } else if (mo.isImm()) {
         op.value = (uint32_t)mo.getImm();
         if (rowRef.special == 3) {
@@ -1641,7 +1639,8 @@ bool mcInstToInst(const MCInst &MI, Inst &I, std::string &err) {
         } else if (rowRef.special == 4) {
           // siowrrot_imm: [sio, pred, vj, channum, imm, chan]
           op.kind = Opd::Kind::Modifier;
-          op.text = i == 0 ? "sio" : (i == 3 ? "channum" : (i == 5 ? "chan" : ""));
+          op.text =
+              i == 0 ? "sio" : (i == 3 ? "channum" : (i == 5 ? "chan" : ""));
           if (i == 4) {
             op.kind = Opd::Kind::Imm;
             op.text.clear();
@@ -1666,8 +1665,7 @@ bool mcInstToInst(const MCInst &MI, Inst &I, std::string &err) {
   I.ops.resize(rowRef.rule_count);
   for (unsigned mcIdx = 0; mcIdx < MI.getNumOperands(); ++mcIdx) {
     const MCOperand &mo = MI.getOperand(mcIdx);
-    unsigned ruleIdx = (mcIdx < mcOpToRule.size()) ? mcOpToRule[mcIdx]
-                                                    : mcIdx;
+    unsigned ruleIdx = (mcIdx < mcOpToRule.size()) ? mcOpToRule[mcIdx] : mcIdx;
     Opd op;
     if (mo.isReg()) {
       op.kind = Opd::Kind::Reg;
@@ -1677,10 +1675,9 @@ bool mcInstToInst(const MCInst &MI, Inst &I, std::string &err) {
     } else if (mo.isImm() && mo.getImm() >= kRawInlineReserved &&
                mo.getImm() <= kRawInvalid) {
       op.kind = Opd::Kind::Raw;
-      op.text = mo.getImm() == kRawInlineReserved
-                    ? "<inline-reserved>"
-                : mo.getImm() == kRawReserved ? "<reserved-encoding>"
-                                              : "<invalid>";
+      op.text = mo.getImm() == kRawInlineReserved ? "<inline-reserved>"
+                : mo.getImm() == kRawReserved     ? "<reserved-encoding>"
+                                                  : "<invalid>";
     } else if (mo.isImm()) {
       op.value = (uint32_t)mo.getImm();
       if (ruleIdx < rowRef.rule_count) {
@@ -1688,11 +1685,12 @@ bool mcInstToInst(const MCInst &MI, Inst &I, std::string &err) {
         if (r.sem == RuleSem::Modifier || r.sem == RuleSem::SioId ||
             r.sem == RuleSem::SioChannum || r.sem == RuleSem::SioChan) {
           op.kind = Opd::Kind::Modifier;
-          op.text = r.modifier ? r.modifier
-                   : (r.sem == RuleSem::SioId
-                          ? "sio"
-                          : (r.sem == RuleSem::SioChannum ? "channum"
-                                                          : "chan"));
+          op.text =
+              r.modifier
+                  ? r.modifier
+                  : (r.sem == RuleSem::SioId
+                         ? "sio"
+                         : (r.sem == RuleSem::SioChannum ? "channum" : "chan"));
         } else if (r.sem == RuleSem::GeneralSource8 ||
                    r.sem == RuleSem::GeneralSource11 ||
                    r.sem == RuleSem::OffsetSource8 ||
@@ -1756,4 +1754,4 @@ bool formatMCInst(const MCInst &MI, const MCAsmInfo &MAI, std::string &Out,
   return true;
 }
 
-}  // namespace lgpu
+} // namespace lgpu

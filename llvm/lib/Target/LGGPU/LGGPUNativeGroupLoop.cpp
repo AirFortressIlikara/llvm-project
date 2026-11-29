@@ -24,14 +24,14 @@
 //===----------------------------------------------------------------------===//
 
 #include "LGGPU.h"
+#include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
-#include "llvm/IR/InstIterator.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
-#include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Support/CommandLine.h"
 
 using namespace llvm;
@@ -50,7 +50,6 @@ enum {
   SlotPackedGeometry = 22,
   SlotWorkDim = 18,
 };
-
 
 // Move pure instructions of the loop body into the preheader. Only the block
 // that used to be the entry is considered: it dominates the whole region, so
@@ -105,7 +104,6 @@ static void HoistLoopInvariants(BasicBlock &Body, BasicBlock *Preheader) {
   }
 }
 
-
 // How many work-groups one iteration of the fast path covers. Four is sized by
 // the completion CHECK: each one drains the wave's memory pipeline, so a body
 // with four independent loads amortises that drain over four groups while the
@@ -118,7 +116,8 @@ static void HoistLoopInvariants(BasicBlock &Body, BasicBlock *Preheader) {
 // can be repeated with -lggpu-native-group-unroll=4 once that exists.
 static llvm::cl::opt<unsigned> GroupUnroll(
     "lggpu-native-group-unroll",
-    llvm::cl::desc("Work-groups inlined per iteration of the native group loop"),
+    llvm::cl::desc(
+        "Work-groups inlined per iteration of the native group loop"),
     llvm::cl::init(0));
 
 // One wave, one 128-byte request: that is the ceiling this target hits on a
@@ -150,37 +149,40 @@ static llvm::cl::opt<unsigned> GroupUnroll(
 // index cannot absorb it), one whose id feeds anything but an address, and any
 // op in the value tree with no elementwise vector form. Those keep V = 1 and
 // behave exactly as before.
-static llvm::cl::opt<bool> LoadPairs(
-    "lggpu-wide-load-pairs",
-    llvm::cl::desc("Load a widened float value as 64-bit pairs"),
-    llvm::cl::Hidden, llvm::cl::init(true));
+static llvm::cl::opt<bool>
+    LoadPairs("lggpu-wide-load-pairs",
+              llvm::cl::desc("Load a widened float value as 64-bit pairs"),
+              llvm::cl::Hidden, llvm::cl::init(true));
 
-static llvm::cl::opt<bool> CopyRows(
-    "lggpu-wide-copy-rows",
-    llvm::cl::desc("Copy a widened load through 128-bit rows"),
-    llvm::cl::Hidden, llvm::cl::init(false));
+static llvm::cl::opt<bool>
+    CopyRows("lggpu-wide-copy-rows",
+             llvm::cl::desc("Copy a widened load through 128-bit rows"),
+             llvm::cl::Hidden, llvm::cl::init(false));
 
 // Load the wide value as 128-bit rows.  Off by default: the row load needs the
 // same sixteen-byte alignment the row store gets for free from an array base,
 // so the rewrite only takes it when the access promises that alignment.  It
 // halves the load instruction count of a copy kernel.
-static llvm::cl::opt<bool> LoadRows(
-    "lggpu-wide-load-rows",
-    llvm::cl::desc("Load a widened value as 128-bit rows"), llvm::cl::init(false));
+static llvm::cl::opt<bool>
+    LoadRows("lggpu-wide-load-rows",
+             llvm::cl::desc("Load a widened value as 128-bit rows"),
+             llvm::cl::init(false));
 
-static llvm::cl::opt<bool> StoreRows(
-    "lggpu-wide-store-rows",
-    llvm::cl::desc("Store a widened value through 128-bit rows"),
-    llvm::cl::Hidden, llvm::cl::init(true));
+static llvm::cl::opt<bool>
+    StoreRows("lggpu-wide-store-rows",
+              llvm::cl::desc("Store a widened value through 128-bit rows"),
+              llvm::cl::Hidden, llvm::cl::init(true));
 
 // Default 1 (scalar), not 0 (choose per kernel).
 //
-// A width above one is not a local optimisation: it changes how many work-items one iteration of the loop covers, and
-// therefore what the *launcher* must have put in the geometry record.  A launcher that does not implement wide items --
-// the ONNX Runtime provider is one -- silently gets a kernel that does sixteen times the work.  Measured on hardware:
-// the 112-block int8 GEMM picked 16 here and ran the whole GEMM body sixteen times per work-group.  The auto-pick
-// remains available as -lggpu-wide-items=0, and the streaming kernels keep their widths by asking for them explicitly
-// (4, 8, 16).
+// A width above one is not a local optimisation: it changes how many work-items
+// one iteration of the loop covers, and therefore what the *launcher* must have
+// put in the geometry record.  A launcher that does not implement wide items --
+// the ONNX Runtime provider is one -- silently gets a kernel that does sixteen
+// times the work.  Measured on hardware: the 112-block int8 GEMM picked 16 here
+// and ran the whole GEMM body sixteen times per work-group.  The auto-pick
+// remains available as -lggpu-wide-items=0, and the streaming kernels keep
+// their widths by asking for them explicitly (4, 8, 16).
 static llvm::cl::opt<unsigned> WideItems(
     "lggpu-wide-items",
     llvm::cl::desc("Work-items one lane handles per iteration "
@@ -190,8 +192,8 @@ static llvm::cl::opt<unsigned> WideItems(
 // Auto width: a kernel that reads two arrays and writes one moves twelve bytes
 // per item, and doubling the items per lane halves the number of group
 // iterations that pay the drain.  A copy moves eight and is already down to two
-// rows on the store side, so it stays narrow - measured: Triad 2096-2177 MB/s at
-// 16 against 1660-1788 at 8, copy 1429-1463 at 8 against 182-1397 at 16.
+// rows on the store side, so it stays narrow - measured: Triad 2096-2177 MB/s
+// at 16 against 1660-1788 at 8, copy 1429-1463 at 8 against 182-1397 at 16.
 // Every value the item index is built from.  A geometry read inside this set is
 // reproduced by the rewrite; one outside it is not.
 static void indexTree(Value *V, SmallPtrSetImpl<Value *> &Set,
@@ -299,7 +301,7 @@ struct WidePlan {
   SmallVector<LoadInst *, 4> Loads;
   SmallVector<StoreInst *, 4> Stores;
   Value *Index = nullptr;
-  Value *Offset = nullptr;   // global_work_offset, uniform
+  Value *Offset = nullptr; // global_work_offset, uniform
   Type *Elem = nullptr;
   llvm::Align VecAlign{1};
 };
@@ -393,9 +395,10 @@ static bool widenable(Value *V, const WidePlan &Plan, unsigned Depth,
   if (!Seen.insert(V).second)
     return true;
   if (isUniform(V))
-    return true;   // splatted
+    return true; // splatted
   if (auto *L = dyn_cast<LoadInst>(V))
-    return llvm::is_contained(Plan.Loads, L) ? true : no("load outside the plan");
+    return llvm::is_contained(Plan.Loads, L) ? true
+                                             : no("load outside the plan");
   // `a[i] = b[i] + s * c[i]` comes out of clang as llvm.fmuladd, which is
   // elementwise and has a vector form.
   if (auto *Call = dyn_cast<CallInst>(V)) {
@@ -472,14 +475,12 @@ static void storeRowValues(IRBuilder<> &B, Value *Val, Value *VecAddr,
         E = B.CreateBitCast(E, I32);
       Row = B.CreateInsertElement(Row, E, K);
     }
-    Value *Bytes =
-        B.CreateBitCast(VecAddr, B.getPtrTy(AS));
-    Value *P = B.CreateGEP(B.getInt8Ty(), Bytes,
-                           B.getInt32(R * WideRowBytes), "wide.srow");
+    Value *Bytes = B.CreateBitCast(VecAddr, B.getPtrTy(AS));
+    Value *P = B.CreateGEP(B.getInt8Ty(), Bytes, B.getInt32(R * WideRowBytes),
+                           "wide.srow");
     B.CreateAlignedStore(Row, B.CreateBitCast(P, B.getPtrTy(AS)), A);
   }
 }
-
 
 // A store whose value is exactly one of the plan's loads needs no wide value
 // at all: the rows can go straight from the load to the store, which keeps the
@@ -489,16 +490,14 @@ static void copyRows(IRBuilder<> &B, Value *LoadAddr, Value *StoreAddr,
                      unsigned V, Align A, unsigned AS) {
   Type *RowI = FixedVectorType::get(B.getInt32Ty(), 4);
   for (unsigned R = 0; R < V / 4; ++R) {
-    Value *LBytes =
-        B.CreateBitCast(LoadAddr, B.getPtrTy(AS));
-    Value *SBase =
-        B.CreateBitCast(StoreAddr, B.getPtrTy(AS));
-    Value *LP = B.CreateGEP(B.getInt8Ty(), LBytes,
-                            B.getInt32(R * WideRowBytes), "wide.cpld");
-    Value *Row = B.CreateAlignedLoad(
-        RowI, B.CreateBitCast(LP, B.getPtrTy(AS)), A, "wide.cpval");
-    Value *SP = B.CreateGEP(B.getInt8Ty(), SBase,
-                            B.getInt32(R * WideRowBytes), "wide.cpst");
+    Value *LBytes = B.CreateBitCast(LoadAddr, B.getPtrTy(AS));
+    Value *SBase = B.CreateBitCast(StoreAddr, B.getPtrTy(AS));
+    Value *LP = B.CreateGEP(B.getInt8Ty(), LBytes, B.getInt32(R * WideRowBytes),
+                            "wide.cpld");
+    Value *Row = B.CreateAlignedLoad(RowI, B.CreateBitCast(LP, B.getPtrTy(AS)),
+                                     A, "wide.cpval");
+    Value *SP = B.CreateGEP(B.getInt8Ty(), SBase, B.getInt32(R * WideRowBytes),
+                            "wide.cpst");
     B.CreateAlignedStore(Row, B.CreateBitCast(SP, B.getPtrTy(AS)), A);
   }
 }
@@ -518,9 +517,8 @@ static Value *loadRows(IRBuilder<> &B, const WidePlan &Plan, LoadInst *L,
   for (unsigned R = 0; R < V / 4; ++R) {
     Value *P = B.CreateGEP(B.getInt8Ty(), Bytes, B.getInt32(R * WideRowBytes),
                            "wide.lrow");
-    Value *Row = B.CreateAlignedLoad(
-        RowI, B.CreateBitCast(P, B.getPtrTy(AS)), Align(WideRowBytes),
-        "wide.lval");
+    Value *Row = B.CreateAlignedLoad(RowI, B.CreateBitCast(P, B.getPtrTy(AS)),
+                                     Align(WideRowBytes), "wide.lval");
     for (unsigned K = 0; K < 4; ++K) {
       Value *E = B.CreateExtractElement(Row, K);
       if (Plan.Elem != I32)
@@ -547,9 +545,10 @@ static Value *loadPairs(IRBuilder<> &B, const WidePlan &Plan, LoadInst *L,
   Value *Bytes = B.CreateBitCast(VecAddr, B.getPtrTy(AS));
   Value *Acc = PoisonValue::get(VecTy);
   for (unsigned K = 0; K < V / 2; ++K) {
-    Value *P = B.CreateGEP(B.getInt8Ty(), Bytes, B.getInt32(K * 8), "wide.pair");
-    Value *Pair = B.CreateAlignedLoad(
-        I64, B.CreateBitCast(P, B.getPtrTy(AS)), Align(8), "wide.pval");
+    Value *P =
+        B.CreateGEP(B.getInt8Ty(), Bytes, B.getInt32(K * 8), "wide.pair");
+    Value *Pair = B.CreateAlignedLoad(I64, B.CreateBitCast(P, B.getPtrTy(AS)),
+                                      Align(8), "wide.pval");
     Value *Lo = B.CreateTrunc(Pair, B.getInt32Ty());
     Value *Hi = B.CreateTrunc(B.CreateLShr(Pair, 32), B.getInt32Ty());
     if (!Elem->isIntegerTy(32)) {
@@ -562,8 +561,8 @@ static Value *loadPairs(IRBuilder<> &B, const WidePlan &Plan, LoadInst *L,
   return Acc;
 }
 
-static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
-                    Type *VecTy, unsigned AS, DenseMap<Value *, Value *> &Map) {
+static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B, Type *VecTy,
+                    unsigned AS, DenseMap<Value *, Value *> &Map) {
   if (Value *Done = Map.lookup(V))
     return Done;
   Value *Result = nullptr;
@@ -578,10 +577,9 @@ static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
              elementsOf(VecTy) % 2 == 0)
       Result = loadPairs(B, Plan, L, VecTy, AS);
     else
-      Result = B.CreateAlignedLoad(VecTy,
-                                   vectorAddress(B, Plan, L->getPointerOperand(),
-                                                 VecTy, AS),
-                                   Plan.VecAlign, L->getName());
+      Result = B.CreateAlignedLoad(
+          VecTy, vectorAddress(B, Plan, L->getPointerOperand(), VecTy, AS),
+          Plan.VecAlign, L->getName());
   } else if (isUniform(V)) {
     Result = B.CreateVectorSplat(elementsOf(VecTy), V);
   } else if (auto *Call = dyn_cast<CallInst>(V)) {
@@ -615,10 +613,10 @@ static Value *widen(Value *V, const WidePlan &Plan, IRBuilder<> &B,
     } else {
       // A cast keeps its own element type: `trunc i64 to i32` widens to
       // <V x i64> -> <V x i32>, not to the vector type of the stored value.
-      Type *DestTy = V->getType()->isVectorTy()
-                        ? VecTy
-                        : FixedVectorType::get(V->getType(),
-                                               elementsOf(VecTy));
+      Type *DestTy =
+          V->getType()->isVectorTy()
+              ? VecTy
+              : FixedVectorType::get(V->getType(), elementsOf(VecTy));
       Result = B.CreateCast(cast<CastInst>(O)->getOpcode(), Ops[0], DestTy);
     }
   }
@@ -701,7 +699,7 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
           auto *Slot = dyn_cast<ConstantInt>(Call->getArgOperand(0));
           if (!Slot)
             return bail("geometry slot is not a constant");
-          if (Slot->getZExtValue() == 0)   // global offset x
+          if (Slot->getZExtValue() == 0) // global offset x
             Plan.Offset = Call;
         }
 
@@ -812,7 +810,7 @@ static bool WidenItemAccesses(Function &F, unsigned V) {
 // loads adjacent, the late-fence scan reaches over the pure address arithmetic
 // and drains once for the whole batch.
 static bool BatchLoadsBeforeStores(BasicBlock &Block, AAResults &AA,
-                                  bool AssumeDisjoint) {
+                                   bool AssumeDisjoint) {
   SmallVector<LoadInst *, 8> Loads;
   SmallVector<StoreInst *, 8> Stores;
   for (Instruction &I : Block) {
@@ -851,10 +849,11 @@ static bool BatchLoadsBeforeStores(BasicBlock &Block, AAResults &AA,
 // Only a single-block body is inlined: with a branch inside it the copies would
 // land in different blocks and the fence fusion this is for would not happen
 // anyway.
-static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader,
-                            Instruction *GroupOffset, BasicBlock *Header,
-                            BasicBlock *Latch, PHINode *Group, PHINode *Step,
-                            Value *Groups, Value *BatchAllowed, AAResults &AA) {
+static void UnrollGroupBody(Function &F, BasicBlock &Body,
+                            BasicBlock &Preheader, Instruction *GroupOffset,
+                            BasicBlock *Header, BasicBlock *Latch,
+                            PHINode *Group, PHINode *Step, Value *Groups,
+                            Value *BatchAllowed, AAResults &AA) {
   const unsigned K = GroupUnroll;
   if (K < 2)
     return;
@@ -874,8 +873,8 @@ static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader
     return;
 
   LLVMContext &C = F.getContext();
-  BasicBlock *Fast = BasicBlock::Create(C, "groups.fast", Latch->getParent(),
-                                        Latch);
+  BasicBlock *Fast =
+      BasicBlock::Create(C, "groups.fast", Latch->getParent(), Latch);
 
   IRBuilder<> H(Header->getTerminator());
   Value *PlusK = H.CreateAdd(Group, H.getInt32(K), "groups.next.k");
@@ -892,7 +891,8 @@ static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader
   IRBuilder<> B(Fast);
   DenseMap<Value *, Value *> VMap;
   for (unsigned J = 0; J < K; ++J) {
-    Value *Index = J ? B.CreateAdd(Group, B.getInt32(J), "groups.index.fast") : Group;
+    Value *Index =
+        J ? B.CreateAdd(Group, B.getInt32(J), "groups.index.fast") : Group;
     for (Instruction &I : Body) {
       if (I.isTerminator())
         continue;
@@ -921,7 +921,6 @@ static void UnrollGroupBody(Function &F, BasicBlock &Body, BasicBlock &Preheader
   H2.CreateCondBr(Fits, Fast, &Body);
   (void)Preheader;
 }
-
 
 class LGGPUNativeGroupLoop : public FunctionPass {
 public:
@@ -956,16 +955,14 @@ public:
         F.getParent(), Intrinsic::lggpu_opencl_geometry);
 
     // One lane may cover several adjacent work-items; see WideItemAccesses.
-    const unsigned Width = geometryOnlyInIndexes(F)
-                              ? effectiveWidth(F, WideItems)
-                              : 1;
+    const unsigned Width =
+        geometryOnlyInIndexes(F) ? effectiveWidth(F, WideItems) : 1;
     const bool Widened = WidenItemAccesses(F, Width);
     // The record keeps the launch as the application issued it: global size,
     // group count and offsets are all in the application's units. Every divide
     // by the item width happens here, in IR, so the geometry builtins a kernel
     // reads stay faithful and the launcher never has to know the width.
-    const unsigned WideShift =
-        Width > 1 ? llvm::Log2_32(Width) : 0;
+    const unsigned WideShift = Width > 1 ? llvm::Log2_32(Width) : 0;
 
     BasicBlock *OldEntry = &F.getEntryBlock();
     BasicBlock *Preheader = BasicBlock::Create(C, "groups.entry", &F, OldEntry);
@@ -975,13 +972,14 @@ public:
 
     /* A kernel the vector rewrite cannot take - a reduction into an atomic, a
      * kernel with no loads at all - still has to honour the launcher's item
-     * contract: with `-lggpu-wide-items=N` the driver divides the group count by
-     * N, so the shader must cover N times as many items per group. Instead of
-     * widening the accesses, run the whole group loop N times and stride the
-     * group offset by the submitted group count: iteration j handles the ids that
-     * used to belong to group (g + j * groups_in_this_piece). Every item is covered
-     * exactly once and the body is untouched, which is correct for any kernel.
-     * Slow, but only for the kernels the vector shape cannot describe. */
+     * contract: with `-lggpu-wide-items=N` the driver divides the group count
+     * by N, so the shader must cover N times as many items per group. Instead
+     * of widening the accesses, run the whole group loop N times and stride the
+     * group offset by the submitted group count: iteration j handles the ids
+     * that used to belong to group (g + j * groups_in_this_piece). Every item
+     * is covered exactly once and the body is untouched, which is correct for
+     * any kernel. Slow, but only for the kernels the vector shape cannot
+     * describe. */
     const bool Strided = !Widened && Width > 1;
     BasicBlock *ItemHead = nullptr, *ItemLatch = nullptr;
     if (Strided) {
@@ -997,13 +995,13 @@ public:
     Value *Stride = nullptr;
     Value *Packed =
         B.CreateCall(Geom, {B.getInt32(SlotPackedGeometry)}, "groups.geometry");
-    Value *ChunkField = B.CreateAnd(
-        B.CreateLShr(Packed, B.getInt32(8), "groups.chunk.shift"),
-        B.getInt32(0xffff), "groups.chunk");
+    Value *ChunkField =
+        B.CreateAnd(B.CreateLShr(Packed, B.getInt32(8), "groups.chunk.shift"),
+                    B.getInt32(0xffff), "groups.chunk");
     Value *ChunkEmpty =
         B.CreateICmpEQ(ChunkField, B.getInt32(0), "groups.chunk.empty");
-    Value *Groups = B.CreateSelect(ChunkEmpty, B.getInt32(1), ChunkField,
-                                   "groups.count");
+    Value *Groups =
+        B.CreateSelect(ChunkEmpty, B.getInt32(1), ChunkField, "groups.count");
     if (Width > 1)
       Groups = B.CreateLShr(B.CreateAdd(Groups, B.getInt32(Width - 1)),
                             B.getInt32(WideShift), "groups.wide");
@@ -1078,8 +1076,7 @@ public:
     // then cost one expansion per dispatch instead of one per work-group.
     B.SetInsertPoint(Latch);
     // One is the plain loop; the unrolled fast path (below) makes it K.
-    PHINode *Step =
-        B.CreatePHI(I32, ReturnBlocks.size(), "groups.step");
+    PHINode *Step = B.CreatePHI(I32, ReturnBlocks.size(), "groups.step");
     for (BasicBlock *RetBlock : ReturnBlocks)
       Step->addIncoming(B.getInt32(1), RetBlock);
     Value *Next = B.CreateAdd(Group, Step, "groups.next");
@@ -1192,8 +1189,8 @@ public:
       Value *BatchBit = F2.CreateAnd(
           F2.CreateLShr(Packed, F2.getInt32(24), "groups.batch.shift"),
           F2.getInt32(1), "groups.batch.bit");
-      Value *BatchAllowed = F2.CreateICmpNE(BatchBit, F2.getInt32(0),
-                                           "groups.batch.allowed");
+      Value *BatchAllowed =
+          F2.CreateICmpNE(BatchBit, F2.getInt32(0), "groups.batch.allowed");
       UnrollGroupBody(F, *OldEntry, *Preheader, GroupOffset, Header, Latch,
                       Group, Step, Groups, BatchAllowed,
                       getAnalysis<AAResultsWrapperPass>().getAAResults());

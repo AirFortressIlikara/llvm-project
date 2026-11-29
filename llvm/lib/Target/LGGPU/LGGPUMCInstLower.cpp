@@ -16,10 +16,10 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
-#include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/MC/MCInst.h"
 
 #define GET_INSTRINFO_ENUM
@@ -47,9 +47,10 @@ static MCOperand lowerMachineOperand(const MachineInstr *MI,
       // A whole-pair operand (the flat address) encodes only its base
       // register, so collapse the pair to sub0 here.  Without this the MC
       // layer receives the pair's own register number and encodes that.
-      // Both vector and scalar RegisterTuples carry sub0 in this target, and asking
-      // for it is safe for every register (unlike getMinimalPhysRegClass,
-      // which asserts on ZERO/SCC since they belong to no class).
+      // Both vector and scalar RegisterTuples carry sub0 in this target, and
+      // asking for it is safe for every register (unlike
+      // getMinimalPhysRegClass, which asserts on ZERO/SCC since they belong to
+      // no class).
       Reg = TRI->getSubReg(Reg, sub0);
     }
     return MCOperand::createReg(Reg);
@@ -77,40 +78,70 @@ static MCOperand lowerMachineOperand(const MachineInstr *MI,
 void LGGPUMCInstLower::lower(const MachineInstr *MI, MCInst &OutMI) const {
   unsigned MMA = 0;
   switch (MI->getOpcode()) {
-  case LGGPU::MMA323216_I8_I8_ACC: MMA = LGGPU::V_MMA_323216_I8_I8_I32; break;
-  case LGGPU::MMA323216_I8_U8_ACC: MMA = LGGPU::V_MMA_323216_I8_U8_I32; break;
-  case LGGPU::MMA323216_U8_I8_ACC: MMA = LGGPU::V_MMA_323216_U8_I8_I32; break;
-  case LGGPU::MMA323216_U8_U8_ACC: MMA = LGGPU::V_MMA_323216_U8_U8_I32; break;
-  case LGGPU::MMA323216_I8_I8_ACC_WIN: MMA = LGGPU::V_MMA_323216_I8_I8_I32; break;
-  case LGGPU::MMA323216_I8_U8_ACC_WIN: MMA = LGGPU::V_MMA_323216_I8_U8_I32; break;
-  case LGGPU::MMA323216_U8_I8_ACC_WIN: MMA = LGGPU::V_MMA_323216_U8_I8_I32; break;
-  case LGGPU::MMA323216_U8_U8_ACC_WIN: MMA = LGGPU::V_MMA_323216_U8_U8_I32; break;
-  case LGGPU::MMA323216_I8_I8_ACC_WIN2: MMA = LGGPU::V_MMA_323216_I8_I8_I32; break;
-  case LGGPU::MMA323216_I8_U8_ACC_WIN2: MMA = LGGPU::V_MMA_323216_I8_U8_I32; break;
-  case LGGPU::MMA323216_U8_I8_ACC_WIN2: MMA = LGGPU::V_MMA_323216_U8_I8_I32; break;
-  case LGGPU::MMA323216_U8_U8_ACC_WIN2: MMA = LGGPU::V_MMA_323216_U8_U8_I32; break;
-  case LGGPU::MMA323216_I8_I8_ACC_WIN3: MMA = LGGPU::V_MMA_323216_I8_I8_I32; break;
-  case LGGPU::MMA323216_U8_U8_ACC_WIN3: MMA = LGGPU::V_MMA_323216_U8_U8_I32; break;
-  case LGGPU::MMA323216_I8_I8_ACC_WIN4: MMA = LGGPU::V_MMA_323216_I8_I8_I32; break;
-  case LGGPU::MMA323216_U8_U8_ACC_WIN4: MMA = LGGPU::V_MMA_323216_U8_U8_I32; break;
-  default: break;
+  case LGGPU::MMA323216_I8_I8_ACC:
+    MMA = LGGPU::V_MMA_323216_I8_I8_I32;
+    break;
+  case LGGPU::MMA323216_I8_U8_ACC:
+    MMA = LGGPU::V_MMA_323216_I8_U8_I32;
+    break;
+  case LGGPU::MMA323216_U8_I8_ACC:
+    MMA = LGGPU::V_MMA_323216_U8_I8_I32;
+    break;
+  case LGGPU::MMA323216_U8_U8_ACC:
+    MMA = LGGPU::V_MMA_323216_U8_U8_I32;
+    break;
+  case LGGPU::MMA323216_I8_I8_ACC_WIN:
+    MMA = LGGPU::V_MMA_323216_I8_I8_I32;
+    break;
+  case LGGPU::MMA323216_I8_U8_ACC_WIN:
+    MMA = LGGPU::V_MMA_323216_I8_U8_I32;
+    break;
+  case LGGPU::MMA323216_U8_I8_ACC_WIN:
+    MMA = LGGPU::V_MMA_323216_U8_I8_I32;
+    break;
+  case LGGPU::MMA323216_U8_U8_ACC_WIN:
+    MMA = LGGPU::V_MMA_323216_U8_U8_I32;
+    break;
+  case LGGPU::MMA323216_I8_I8_ACC_WIN2:
+    MMA = LGGPU::V_MMA_323216_I8_I8_I32;
+    break;
+  case LGGPU::MMA323216_I8_U8_ACC_WIN2:
+    MMA = LGGPU::V_MMA_323216_I8_U8_I32;
+    break;
+  case LGGPU::MMA323216_U8_I8_ACC_WIN2:
+    MMA = LGGPU::V_MMA_323216_U8_I8_I32;
+    break;
+  case LGGPU::MMA323216_U8_U8_ACC_WIN2:
+    MMA = LGGPU::V_MMA_323216_U8_U8_I32;
+    break;
+  case LGGPU::MMA323216_I8_I8_ACC_WIN3:
+    MMA = LGGPU::V_MMA_323216_I8_I8_I32;
+    break;
+  case LGGPU::MMA323216_U8_U8_ACC_WIN3:
+    MMA = LGGPU::V_MMA_323216_U8_U8_I32;
+    break;
+  case LGGPU::MMA323216_I8_I8_ACC_WIN4:
+    MMA = LGGPU::V_MMA_323216_I8_I8_I32;
+    break;
+  case LGGPU::MMA323216_U8_U8_ACC_WIN4:
+    MMA = LGGPU::V_MMA_323216_U8_U8_I32;
+    break;
+  default:
+    break;
   }
-  const bool IsWin2 =
-      MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN2 ||
-      MI->getOpcode() == LGGPU::MMA323216_I8_U8_ACC_WIN2 ||
-      MI->getOpcode() == LGGPU::MMA323216_U8_I8_ACC_WIN2 ||
-      MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN2;
-  const bool IsWin3 =
-      MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN3 ||
-      MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN3;
-  const bool IsWin4 =
-      MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN4 ||
-      MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN4;
+  const bool IsWin2 = MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN2 ||
+                      MI->getOpcode() == LGGPU::MMA323216_I8_U8_ACC_WIN2 ||
+                      MI->getOpcode() == LGGPU::MMA323216_U8_I8_ACC_WIN2 ||
+                      MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN2;
+  const bool IsWin3 = MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN3 ||
+                      MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN3;
+  const bool IsWin4 = MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN4 ||
+                      MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN4;
   if (MMA && (MI->getOpcode() == LGGPU::MMA323216_I8_I8_ACC_WIN ||
               MI->getOpcode() == LGGPU::MMA323216_I8_U8_ACC_WIN ||
               MI->getOpcode() == LGGPU::MMA323216_U8_I8_ACC_WIN ||
-              MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN ||
-              IsWin2 || IsWin3 || IsWin4)) {
+              MI->getOpcode() == LGGPU::MMA323216_U8_U8_ACC_WIN || IsWin2 ||
+              IsWin3 || IsWin4)) {
     // In-place form: the accumulator window and the destination are both one
     // 32-word window, in the vendor operand order
     // (dst, A, B, C) = (v[acc:acc+31], v[A], v[B], v[acc:acc+31]).
@@ -121,12 +152,11 @@ void LGGPUMCInstLower::lower(const MachineInstr *MI, MCInst &OutMI) const {
     // 4*dot4(previous window, A) per step.
     //
     // The base register is the only difference between the two windows, and the
-    // ISA takes it from GA11: the same instruction with v96 in that slot encodes
-    // 0x0060 where v64 encodes 0x0040. Everything else stays identical.
-    const unsigned WindowBase = IsWin4 ? LGGPU::V160
-                                       : (IsWin3 ? LGGPU::V128
-                                                 : (IsWin2 ? LGGPU::V96
-                                                           : LGGPU::V64));
+    // ISA takes it from GA11: the same instruction with v96 in that slot
+    // encodes 0x0060 where v64 encodes 0x0040. Everything else stays identical.
+    const unsigned WindowBase =
+        IsWin4 ? LGGPU::V160
+               : (IsWin3 ? LGGPU::V128 : (IsWin2 ? LGGPU::V96 : LGGPU::V64));
     OutMI.setOpcode(MMA);
     OutMI.addOperand(MCOperand::createReg(WindowBase));
     OutMI.addOperand(lowerMachineOperand(MI, MI->getOperand(0), Ctx, TRI));
@@ -153,23 +183,56 @@ void LGGPUMCInstLower::lower(const MachineInstr *MI, MCInst &OutMI) const {
   }
   unsigned ScalarCompare = 0;
   switch (MI->getOpcode()) {
-  case LGGPU::SCALAR_BITCMPREV0_IMM_B32: ScalarCompare = LGGPU::S_BITCMPREV0_IMM_B32; break;
-  case LGGPU::SCALAR_BITCMPREV1_IMM_B32: ScalarCompare = LGGPU::S_BITCMPREV1_IMM_B32; break;
-  case LGGPU::SCALAR_BITCMP0_B32: ScalarCompare = LGGPU::S_BITCMP0_B32; break;
-  case LGGPU::SCALAR_BITCMP1_B32: ScalarCompare = LGGPU::S_BITCMP1_B32; break;
-  case LGGPU::SCALAR_CMP_EQ_U32: ScalarCompare = LGGPU::S_CMP_EQ_U32; break;
-  case LGGPU::SCALAR_CMP_NE_U32: ScalarCompare = LGGPU::S_CMP_NE_U32; break;
-  case LGGPU::SCALAR_CMP_EQ_I32: ScalarCompare = LGGPU::S_CMP_EQ_I32; break;
-  case LGGPU::SCALAR_CMP_NE_I32: ScalarCompare = LGGPU::S_CMP_NE_I32; break;
-  case LGGPU::SCALAR_CMP_LT_I32: ScalarCompare = LGGPU::S_CMP_LT_I32; break;
-  case LGGPU::SCALAR_CMP_LE_I32: ScalarCompare = LGGPU::S_CMP_LE_I32; break;
-  case LGGPU::SCALAR_CMP_GT_I32: ScalarCompare = LGGPU::S_CMP_GT_I32; break;
-  case LGGPU::SCALAR_CMP_GE_I32: ScalarCompare = LGGPU::S_CMP_GE_I32; break;
-  case LGGPU::SCALAR_CMP_LT_U32: ScalarCompare = LGGPU::S_CMP_LT_U32; break;
-  case LGGPU::SCALAR_CMP_LE_U32: ScalarCompare = LGGPU::S_CMP_LE_U32; break;
-  case LGGPU::SCALAR_CMP_GT_U32: ScalarCompare = LGGPU::S_CMP_GT_U32; break;
-  case LGGPU::SCALAR_CMP_GE_U32: ScalarCompare = LGGPU::S_CMP_GE_U32; break;
-  default: break;
+  case LGGPU::SCALAR_BITCMPREV0_IMM_B32:
+    ScalarCompare = LGGPU::S_BITCMPREV0_IMM_B32;
+    break;
+  case LGGPU::SCALAR_BITCMPREV1_IMM_B32:
+    ScalarCompare = LGGPU::S_BITCMPREV1_IMM_B32;
+    break;
+  case LGGPU::SCALAR_BITCMP0_B32:
+    ScalarCompare = LGGPU::S_BITCMP0_B32;
+    break;
+  case LGGPU::SCALAR_BITCMP1_B32:
+    ScalarCompare = LGGPU::S_BITCMP1_B32;
+    break;
+  case LGGPU::SCALAR_CMP_EQ_U32:
+    ScalarCompare = LGGPU::S_CMP_EQ_U32;
+    break;
+  case LGGPU::SCALAR_CMP_NE_U32:
+    ScalarCompare = LGGPU::S_CMP_NE_U32;
+    break;
+  case LGGPU::SCALAR_CMP_EQ_I32:
+    ScalarCompare = LGGPU::S_CMP_EQ_I32;
+    break;
+  case LGGPU::SCALAR_CMP_NE_I32:
+    ScalarCompare = LGGPU::S_CMP_NE_I32;
+    break;
+  case LGGPU::SCALAR_CMP_LT_I32:
+    ScalarCompare = LGGPU::S_CMP_LT_I32;
+    break;
+  case LGGPU::SCALAR_CMP_LE_I32:
+    ScalarCompare = LGGPU::S_CMP_LE_I32;
+    break;
+  case LGGPU::SCALAR_CMP_GT_I32:
+    ScalarCompare = LGGPU::S_CMP_GT_I32;
+    break;
+  case LGGPU::SCALAR_CMP_GE_I32:
+    ScalarCompare = LGGPU::S_CMP_GE_I32;
+    break;
+  case LGGPU::SCALAR_CMP_LT_U32:
+    ScalarCompare = LGGPU::S_CMP_LT_U32;
+    break;
+  case LGGPU::SCALAR_CMP_LE_U32:
+    ScalarCompare = LGGPU::S_CMP_LE_U32;
+    break;
+  case LGGPU::SCALAR_CMP_GT_U32:
+    ScalarCompare = LGGPU::S_CMP_GT_U32;
+    break;
+  case LGGPU::SCALAR_CMP_GE_U32:
+    ScalarCompare = LGGPU::S_CMP_GE_U32;
+    break;
+  default:
+    break;
   }
   if (ScalarCompare) {
     OutMI.setOpcode(ScalarCompare);

@@ -22,8 +22,8 @@ public:
   LGGPUTargetMachine(const Target &T, const Triple &TT, StringRef CPU,
                      StringRef FS, const TargetOptions &Options,
                      std::optional<Reloc::Model> RM,
-                     std::optional<CodeModel::Model> CM,
-                     CodeGenOptLevel OL, bool JIT);
+                     std::optional<CodeModel::Model> CM, CodeGenOptLevel OL,
+                     bool JIT);
 
   const LGGPUSubtarget *getSubtargetImpl(const Function &) const override {
     return &Subtarget;
@@ -33,16 +33,20 @@ public:
 
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
 
-  /// Supplies the per-function register budget the scheduling strategy consults.  Returning nullptr would leave the
-  /// scheduler with no notion of how much a wave may use, which is the state this target was in before.
+  /// Supplies the per-function register budget the scheduling strategy
+  /// consults.  Returning nullptr would leave the scheduler with no notion of
+  /// how much a wave may use, which is the state this target was in before.
   MachineFunctionInfo *
   createMachineFunctionInfo(BumpPtrAllocator &Allocator, const Function &F,
                             const TargetSubtargetInfo *STI) const override;
 
-  /// Selects a machine scheduler for one function.  This is the seam a per-chip scheduling difference has to go through:
-  /// the decision belongs to the machine function (its subtarget and its attributes), not to a global command-line flag,
-  /// which is how the other GPU backend in this tree does it.  Returning nullptr keeps the generic scheduler, and that is
-  /// the default here -- no chip opts in until there is a measurement saying it should.
+  /// Selects a machine scheduler for one function.  This is the seam a per-chip
+  /// scheduling difference has to go through: the decision belongs to the
+  /// machine function (its subtarget and its attributes), not to a global
+  /// command-line flag, which is how the other GPU backend in this tree does
+  /// it.  Returning nullptr keeps the generic scheduler, and that is the
+  /// default here -- no chip opts in until there is a measurement saying it
+  /// should.
   ScheduleDAGInstrs *
   createMachineScheduler(MachineSchedContext *C) const override;
 

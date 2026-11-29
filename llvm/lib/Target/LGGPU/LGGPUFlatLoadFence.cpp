@@ -56,11 +56,11 @@ static llvm::cl::opt<bool> FlatFenceLate(
 /// bit1=vm, bit2=vs, bit3=sm.  Vendor compute streams use the whole subset
 /// range instead of pinning 0xf -- in one corpus the counts are 0x1 196k,
 /// 0xa 93k, 0xf 54k, 0x4 47k, 0xc 20k -- so 15 is a choice, not a constant
-/// (unofficial-loongarch-intrinsics-guide/docs/gpu/compute-corpus.md).  A flat vector load
-/// only needs the vector-memory class, so 2 is the interesting experiment;
-/// 15 stays the default until a device run shows another mask is both correct
-/// and faster.  The function-entry guard keeps its own hard-coded 15: that one
-/// is byte-identical to the vendor prologue.
+/// (unofficial-loongarch-intrinsics-guide/docs/gpu/compute-corpus.md).  A flat
+/// vector load only needs the vector-memory class, so 2 is the interesting
+/// experiment; 15 stays the default until a device run shows another mask is
+/// both correct and faster.  The function-entry guard keeps its own hard-coded
+/// 15: that one is byte-identical to the vendor prologue.
 static llvm::cl::opt<bool> FlatFenceAutoMask(
     "lggpu-flat-fence-auto-mask",
     llvm::cl::desc("Wait only for the completion classes the function touches"),
@@ -68,7 +68,8 @@ static llvm::cl::opt<bool> FlatFenceAutoMask(
 
 static llvm::cl::opt<unsigned> FlatFenceMask(
     "lggpu-flat-fence-mask",
-    llvm::cl::desc("INST_LO[3:0] completion classes a flat-load fence waits on"),
+    llvm::cl::desc(
+        "INST_LO[3:0] completion classes a flat-load fence waits on"),
     llvm::cl::init(15));
 
 /// A completion CHECK that exists only to order a flat store does not have to
@@ -111,8 +112,8 @@ static bool storesOnlyKernelBuffers(const MachineInstr &MI) {
 /// A raw `barrier` only rendezvouses the waves of a group; it does not make the
 /// scratch or flat writes of one wave visible to the others.  Measured on
 /// hardware: a probe whose wave 0 stores a sentinel, calls
-/// `barrier` and has every lane read the cell back still sees the old value, so a
-/// multi-wave group needs a completion wait *before* the rendezvous as well.
+/// `barrier` and has every lane read the cell back still sees the old value, so
+/// a multi-wave group needs a completion wait *before* the rendezvous as well.
 /// Off by default: single-wave kernels have no need for it and the vendor's
 /// single-wave streams do not pay for it.
 static llvm::cl::opt<bool> BarrierFence(
@@ -209,9 +210,9 @@ bool isFusableLoad(const MachineInstr &MI) {
 /// (shared) classes, so waiting for those is pure latency.
 ///
 /// Conservative by construction: an unknown load opcode, an atomic, an MMA, an
-/// SM (shared) load or a barrier falls back to 15.  The store class (vs) is kept
-/// whenever the function stores, because a later load may alias that store and
-/// OpenCL C requires the write to be visible.
+/// SM (shared) load or a barrier falls back to 15.  The store class (vs) is
+/// kept whenever the function stores, because a later load may alias that store
+/// and OpenCL C requires the write to be visible.
 ///
 /// Scalar loads are assumed to belong to the k class.  The guide names the bits
 /// (k, vm, vs, sm) but does not say which opcode family feeds which class, so
@@ -220,11 +221,11 @@ bool isFusableLoad(const MachineInstr &MI) {
 /// Completion class a single load's own fence has to wait for.
 ///
 /// The vendor's streams never drain all four classes at a load fence: in the
-/// dispatched fp32 kernel the 226 CHECK rows split 111 x 0xb, 58 x 0xa, 32 x 0x8,
-/// 24 x 0x4 and 1 x 0x2, i.e. every wait names exactly the
-/// classes that can feed the consumer in front of it.  This backend emitted 0xf
-/// at every site, which is a strictly stronger and slower wait -- 11 of them per
-/// 64-FMA iteration of the staged kernel, against 4.6 in theirs.
+/// dispatched fp32 kernel the 226 CHECK rows split 111 x 0xb, 58 x 0xa, 32 x
+/// 0x8, 24 x 0x4 and 1 x 0x2, i.e. every wait names exactly the classes that
+/// can feed the consumer in front of it.  This backend emitted 0xf at every
+/// site, which is a strictly stronger and slower wait -- 11 of them per 64-FMA
+/// iteration of the staged kernel, against 4.6 in theirs.
 ///
 /// Unknown opcodes still return 15: a wrong narrow mask is a data race, while a
 /// wide one is only slow.
@@ -271,87 +272,88 @@ static unsigned loadClassMask(unsigned Opcode) {
 }
 
 /// Fence each load for its own completion class instead of draining all four.
-/// Off by default: a narrow mask that does not cover the consumer is a data race,
-/// so this is opt-in until the fp32 kernel has been checked on hardware.
+/// Off by default: a narrow mask that does not cover the consumer is a data
+/// race, so this is opt-in until the fp32 kernel has been checked on hardware.
 static llvm::cl::opt<bool> FlatFenceSiteMask(
     "lggpu-flat-fence-site-mask",
-    llvm::cl::desc("Fence a load for its own completion class instead of all four"),
+    llvm::cl::desc(
+        "Fence a load for its own completion class instead of all four"),
     llvm::cl::Hidden, llvm::cl::init(false));
 
 static unsigned classifyFunctionMask(const MachineFunction &MF) {
-   bool SawLoad = false;
-   unsigned Mask = 0;
-   for (const MachineBasicBlock &MBB : MF)
-      for (const MachineInstr &MI : MBB) {
-         // Not MI.isBarrier(): EXIT and the branch opcodes are barriers too, so
-         // that test bails out of every kernel and the automatic mask silently
-         // stays 15 -- which is exactly what the first version did.
-         if (MI.isCall() || isMMACompletionPoint(MI))
-            return 15;
-         if (MI.mayStore())
-            Mask |= 4;                       // vs
-         if (!MI.mayLoad())
-            continue;
-         SawLoad = true;
-         switch (MI.getOpcode()) {
-         case LGGPU::LOAD_V_BUFF_B128:
-         case LGGPU::LOAD_V_BUFF_B32:
-         case LGGPU::LOAD_V_BUFF_B64:
-         case LGGPU::LOAD_V_BUFF_B96:
-         case LGGPU::LOAD_V_BUFF_FMTDESC_C1:
-         case LGGPU::LOAD_V_BUFF_FMTDESC_C2:
-         case LGGPU::LOAD_V_BUFF_FMTDESC_C3:
-         case LGGPU::LOAD_V_BUFF_FMTDESC_C4:
-         case LGGPU::LOAD_V_BUFF_FMTINST_C1:
-         case LGGPU::LOAD_V_BUFF_FMTINST_C2:
-         case LGGPU::LOAD_V_BUFF_FMTINST_C3:
-         case LGGPU::LOAD_V_BUFF_FMTINST_C4:
-         case LGGPU::LOAD_V_BUFF_I16:
-         case LGGPU::LOAD_V_BUFF_I8:
-         case LGGPU::LOAD_V_BUFF_U16:
-         case LGGPU::LOAD_V_BUFF_U8:
-         case LGGPU::LOAD_V_FLAT_B128:
-         case LGGPU::LOAD_V_FLAT_B32:
-         case LGGPU::LOAD_V_FLAT_B64:
-         case LGGPU::LOAD_V_FLAT_B96:
-         case LGGPU::LOAD_V_FLAT_I16:
-         case LGGPU::LOAD_V_FLAT_I8:
-         case LGGPU::LOAD_V_FLAT_U16:
-         case LGGPU::LOAD_V_FLAT_U8:
-            Mask |= 2;                       // vm
-            break;
-         case LGGPU::LOAD_SM_B32:
-         case LGGPU::LOAD_SM_B64:
-         case LGGPU::LOAD_SM_I16:
-         case LGGPU::LOAD_SM_I8:
-         case LGGPU::LOAD_SM_INTERP:
-         case LGGPU::LOAD_SM_MATRIX_X1:
-         case LGGPU::LOAD_SM_MATRIX_X2:
-         case LGGPU::LOAD_SM_MATRIX_X4:
-         case LGGPU::LOAD_SM_SWIZZLE_B64:
-         case LGGPU::LOAD_SM_U16:
-         case LGGPU::LOAD_SM_U8:
-            Mask |= 8;                       // sm
-            break;
-         case LGGPU::LOAD_S_BUFF_W1:
-         case LGGPU::LOAD_S_BUFF_W16:
-         case LGGPU::LOAD_S_BUFF_W2:
-         case LGGPU::LOAD_S_BUFF_W4:
-         case LGGPU::LOAD_S_BUFF_W8:
-         case LGGPU::LOAD_S_FLAT_W1:
-         case LGGPU::LOAD_S_FLAT_W16:
-         case LGGPU::LOAD_S_FLAT_W2:
-         case LGGPU::LOAD_S_FLAT_W4:
-         case LGGPU::LOAD_S_FLAT_W8:
-            Mask |= 1;                       // k (scalar/kernarg, assumed)
-            break;
-         default:
-            return 15;                       // unknown reader: wait for all
-         }
+  bool SawLoad = false;
+  unsigned Mask = 0;
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB) {
+      // Not MI.isBarrier(): EXIT and the branch opcodes are barriers too, so
+      // that test bails out of every kernel and the automatic mask silently
+      // stays 15 -- which is exactly what the first version did.
+      if (MI.isCall() || isMMACompletionPoint(MI))
+        return 15;
+      if (MI.mayStore())
+        Mask |= 4; // vs
+      if (!MI.mayLoad())
+        continue;
+      SawLoad = true;
+      switch (MI.getOpcode()) {
+      case LGGPU::LOAD_V_BUFF_B128:
+      case LGGPU::LOAD_V_BUFF_B32:
+      case LGGPU::LOAD_V_BUFF_B64:
+      case LGGPU::LOAD_V_BUFF_B96:
+      case LGGPU::LOAD_V_BUFF_FMTDESC_C1:
+      case LGGPU::LOAD_V_BUFF_FMTDESC_C2:
+      case LGGPU::LOAD_V_BUFF_FMTDESC_C3:
+      case LGGPU::LOAD_V_BUFF_FMTDESC_C4:
+      case LGGPU::LOAD_V_BUFF_FMTINST_C1:
+      case LGGPU::LOAD_V_BUFF_FMTINST_C2:
+      case LGGPU::LOAD_V_BUFF_FMTINST_C3:
+      case LGGPU::LOAD_V_BUFF_FMTINST_C4:
+      case LGGPU::LOAD_V_BUFF_I16:
+      case LGGPU::LOAD_V_BUFF_I8:
+      case LGGPU::LOAD_V_BUFF_U16:
+      case LGGPU::LOAD_V_BUFF_U8:
+      case LGGPU::LOAD_V_FLAT_B128:
+      case LGGPU::LOAD_V_FLAT_B32:
+      case LGGPU::LOAD_V_FLAT_B64:
+      case LGGPU::LOAD_V_FLAT_B96:
+      case LGGPU::LOAD_V_FLAT_I16:
+      case LGGPU::LOAD_V_FLAT_I8:
+      case LGGPU::LOAD_V_FLAT_U16:
+      case LGGPU::LOAD_V_FLAT_U8:
+        Mask |= 2; // vm
+        break;
+      case LGGPU::LOAD_SM_B32:
+      case LGGPU::LOAD_SM_B64:
+      case LGGPU::LOAD_SM_I16:
+      case LGGPU::LOAD_SM_I8:
+      case LGGPU::LOAD_SM_INTERP:
+      case LGGPU::LOAD_SM_MATRIX_X1:
+      case LGGPU::LOAD_SM_MATRIX_X2:
+      case LGGPU::LOAD_SM_MATRIX_X4:
+      case LGGPU::LOAD_SM_SWIZZLE_B64:
+      case LGGPU::LOAD_SM_U16:
+      case LGGPU::LOAD_SM_U8:
+        Mask |= 8; // sm
+        break;
+      case LGGPU::LOAD_S_BUFF_W1:
+      case LGGPU::LOAD_S_BUFF_W16:
+      case LGGPU::LOAD_S_BUFF_W2:
+      case LGGPU::LOAD_S_BUFF_W4:
+      case LGGPU::LOAD_S_BUFF_W8:
+      case LGGPU::LOAD_S_FLAT_W1:
+      case LGGPU::LOAD_S_FLAT_W16:
+      case LGGPU::LOAD_S_FLAT_W2:
+      case LGGPU::LOAD_S_FLAT_W4:
+      case LGGPU::LOAD_S_FLAT_W8:
+        Mask |= 1; // k (scalar/kernarg, assumed)
+        break;
+      default:
+        return 15; // unknown reader: wait for all
       }
-   if (!SawLoad)
-      return 15;
-   return Mask ? Mask : 15;
+    }
+  if (!SawLoad)
+    return 15;
+  return Mask ? Mask : 15;
 }
 
 class LGGPUFlatLoadFence final : public MachineFunctionPass {
@@ -403,16 +405,22 @@ public:
 
   bool runOnMachineFunction(MachineFunction &MF) override {
     LLVM_DEBUG({
-      dbgs() << "fence-pass: " << MF.getName() << " blocks=" << MF.size() << "\n";
+      dbgs() << "fence-pass: " << MF.getName() << " blocks=" << MF.size()
+             << "\n";
       for (MachineBasicBlock &B : MF)
         for (MachineInstr &I : B)
           if (I.getOpcode() == LGGPU::CHECK)
             dbgs() << "  check in " << B.getNumber() << " prev="
-                   << (I.getParent()->begin() == I ? -1 : (int)std::prev(I.getIterator())->getOpcode())
-                   << " store=" << (I.getParent()->begin() != I && std::prev(I.getIterator())->mayStore())
+                   << (I.getParent()->begin() == I
+                           ? -1
+                           : (int)std::prev(I.getIterator())->getOpcode())
+                   << " store="
+                   << (I.getParent()->begin() != I &&
+                       std::prev(I.getIterator())->mayStore())
                    << "\n";
     });
-    const TargetInstrInfo *TII = MF.getSubtarget<LGGPUSubtarget>().getInstrInfo();
+    const TargetInstrInfo *TII =
+        MF.getSubtarget<LGGPUSubtarget>().getInstrInfo();
     const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
     const unsigned FunctionMask = classifyFunctionMask(MF);
     bool Changed = false;
@@ -440,7 +448,8 @@ public:
         if (FlatFenceLate) {
           auto Scan = std::next(MachineBasicBlock::iterator(Run.back()));
           while (Scan != MBB.end()) {
-            if (readsRunResult(*Scan, Run, TRI) || overwritesRunResult(*Scan, Run, TRI) ||
+            if (readsRunResult(*Scan, Run, TRI) ||
+                overwritesRunResult(*Scan, Run, TRI) ||
                 isLateFenceBoundary(*Scan))
               break;
             if (isFusableLoad(*Scan))
@@ -451,10 +460,12 @@ public:
         MachineInstr *Last = Run.back();
         // Where does the first observer of this run live?  Only the late mode
         // asks: the default keeps the fence immediately after the loads.
-        MachineBasicBlock::iterator InsertAt = std::next(MachineBasicBlock::iterator(Last));
+        MachineBasicBlock::iterator InsertAt =
+            std::next(MachineBasicBlock::iterator(Last));
         if (FlatFenceLate) {
           for (auto Scan = InsertAt; Scan != MBB.end(); ++Scan) {
-            if (readsRunResult(*Scan, Run, TRI) || overwritesRunResult(*Scan, Run, TRI) ||
+            if (readsRunResult(*Scan, Run, TRI) ||
+                overwritesRunResult(*Scan, Run, TRI) ||
                 isLateFenceBoundary(*Scan)) {
               InsertAt = Scan;
               break;
@@ -475,8 +486,9 @@ public:
       }
     }
     if (BarrierFence) {
-      // The rendezvous waits for the waves, not for their writes: drain first, so
-      // a wave that reads a cell another wave stored after the barrier sees it.
+      // The rendezvous waits for the waves, not for their writes: drain first,
+      // so a wave that reads a cell another wave stored after the barrier sees
+      // it.
       for (MachineBasicBlock &MBB : MF) {
         for (auto It = MBB.begin(); It != MBB.end(); ++It) {
           if (It->getOpcode() != LGGPU::BARRIER)
@@ -496,8 +508,9 @@ public:
               isPureStore(*std::prev(MI.getIterator()))) {
             const MachineInstr &Store = *std::prev(MI.getIterator());
             LLVM_DEBUG(dbgs() << "store-check: buffers="
-                              << storesOnlyKernelBuffers(Store) << " readsAfter="
-                              << blockReadsAfter(Store) << " " << Store);
+                              << storesOnlyKernelBuffers(Store)
+                              << " readsAfter=" << blockReadsAfter(Store) << " "
+                              << Store);
             if (storesOnlyKernelBuffers(Store) && !blockReadsAfter(Store))
               Drop.push_back(&MI);
           }
@@ -534,8 +547,9 @@ public:
             // check that is already there, or the terminator.
             auto Drain = MBB.end();
             for (auto Scan = std::next(It); Scan != MBB.end(); ++Scan) {
-              if (Scan->isTerminator() || Scan->mayLoad() || Scan->isBarrier() ||
-                  Scan->isCall() || Scan->getOpcode() == LGGPU::CHECK) {
+              if (Scan->isTerminator() || Scan->mayLoad() ||
+                  Scan->isBarrier() || Scan->isCall() ||
+                  Scan->getOpcode() == LGGPU::CHECK) {
                 Drain = Scan;
                 break;
               }

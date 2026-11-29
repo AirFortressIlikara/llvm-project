@@ -1,4 +1,5 @@
-//===-- LGGPUDot4.cpp - capture the packed byte dot product in IR ----------===//
+//===-- LGGPUDot4.cpp - capture the packed byte dot product in IR
+//----------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -8,20 +9,23 @@
 //
 // Why this pass exists
 // --------------------
-// The selector's `packedDot4` matcher recognises four byte products of two words and lowers them to
-// `v_dp4a_*`.  It works on the witness (`test/Phase2/i32_dp4a.ll`, 25 instructions) but not on a
-// kernel that loads its words: by selection time the byte extraction has been folded into a bit-field
-// extract whose offset and width are registers, so the DAG no longer has the shape the matcher reads.
+// The selector's `packedDot4` matcher recognises four byte products of two
+// words and lowers them to `v_dp4a_*`.  It works on the witness
+// (`test/Phase2/i32_dp4a.ll`, 25 instructions) but not on a kernel that loads
+// its words: by selection time the byte extraction has been folded into a
+// bit-field extract whose offset and width are registers, so the DAG no longer
+// has the shape the matcher reads.
 //
 // At IR level the pattern is stable, whether the words are arguments or loads:
 //
-//   %s = ashr exact i32 (shl i32 %w, 24 - 8*idx), 24          ; signed byte idx of %w
-//   %p = mul nsw i32 %sa, %sb
-//   %t = add i32 %p, %p2 ...                                  ; four products plus one accumulator
+//   %s = ashr exact i32 (shl i32 %w, 24 - 8*idx), 24          ; signed byte idx
+//   of %w %p = mul nsw i32 %sa, %sb %t = add i32 %p, %p2 ... ; four products
+//   plus one accumulator
 //
-// This pass rewrites exactly that shape into a call to `llvm.lggpu.dp4a.i8.u8`, which selection turns
-// into one `v_dp4a_i8_u8_i32`.  It bails on anything it does not fully understand: four products, one
-// shared pair of words, distinct byte indices 0..3, and one accumulator term.
+// This pass rewrites exactly that shape into a call to `llvm.lggpu.dp4a.i8.u8`,
+// which selection turns into one `v_dp4a_i8_u8_i32`.  It bails on anything it
+// does not fully understand: four products, one shared pair of words, distinct
+// byte indices 0..3, and one accumulator term.
 //===----------------------------------------------------------------------===//
 
 #include "LGGPU.h"
@@ -36,8 +40,8 @@ using namespace llvm;
 
 namespace {
 
-// A byte of `Word`: either the signed form ashr(shl(w, 24-8i), 24) or the unsigned form
-// and(lshr(w, 8i), 255).
+// A byte of `Word`: either the signed form ashr(shl(w, 24-8i), 24) or the
+// unsigned form and(lshr(w, 8i), 255).
 bool matchByte(Value *V, Value *&Word, unsigned &Index, bool &Signed) {
   if (auto *SRA = dyn_cast<BinaryOperator>(V)) {
     if (SRA->getOpcode() == Instruction::AShr)
@@ -80,14 +84,18 @@ bool matchByte(Value *V, Value *&Word, unsigned &Index, bool &Signed) {
   return false;
 }
 
-// A four-bit field of `Word`: `and (lshr Word, 4*Index), 15`, with Index 0 written as `and Word, 15`.
+// A four-bit field of `Word`: `and (lshr Word, 4*Index), 15`, with Index 0
+// written as `and Word, 15`.
 //
-// This is how a nibble reaches this pass: the source writes the byte spread `w & 0x0F0F0F0F` and then takes byte
-// b of it, and instcombine folds that to `(w >> 4b) & 15` -- so the spread the selector's matcher wants is gone by
-// the time anything downstream looks.  Recognising the folded form is what lets this pass put it back.
+// This is how a nibble reaches this pass: the source writes the byte spread `w
+// & 0x0F0F0F0F` and then takes byte b of it, and instcombine folds that to `(w
+// >> 4b) & 15` -- so the spread the selector's matcher wants is gone by the
+// time anything downstream looks.  Recognising the folded form is what lets
+// this pass put it back.
 bool matchNibble(Value *V, Value *&Word, unsigned &Index) {
-  // A bare `lshr Word, 28` is nibble 7: the `& 15` is redundant because only four bits are left, and instcombine
-  // deletes it.  This is the shape the top nibble actually reaches the pass in.
+  // A bare `lshr Word, 28` is nibble 7: the `& 15` is redundant because only
+  // four bits are left, and instcombine deletes it.  This is the shape the top
+  // nibble actually reaches the pass in.
   if (auto *SRL = dyn_cast<BinaryOperator>(V))
     if (SRL->getOpcode() == Instruction::LShr)
       if (auto *C = dyn_cast<ConstantInt>(SRL->getOperand(1)))
@@ -129,7 +137,8 @@ void flattenAdds(Value *V, SmallVectorImpl<Value *> &Terms) {
   Terms.push_back(V);
 }
 
-// One half (low or high) of a weight word, collecting the four byte products that belong to it.
+// One half (low or high) of a weight word, collecting the four byte products
+// that belong to it.
 struct Q4Group {
   Value *NibWord = nullptr;
   Value *ActWord = nullptr;
@@ -138,11 +147,14 @@ struct Q4Group {
   unsigned Count = 0;
 };
 
-// Rewrite every complete nibble group inside `Terms` into one dp4a and rebuild the sum from the leftovers.
+// Rewrite every complete nibble group inside `Terms` into one dp4a and rebuild
+// the sum from the leftovers.
 //
-// Returns false without changing anything when a product cannot be classified as a nibble/byte pair or a half is
-// incomplete: the tree then keeps its scalar form, which is always correct.  The caller's tree may be any size --
-// the reassociation pass merges a block's eight halves into one sum, so the grouping is recovered from the terms.
+// Returns false without changing anything when a product cannot be classified
+// as a nibble/byte pair or a half is incomplete: the tree then keeps its scalar
+// form, which is always correct.  The caller's tree may be any size -- the
+// reassociation pass merges a block's eight halves into one sum, so the
+// grouping is recovered from the terms.
 bool rewriteNibbleGroups(Instruction *Root, ArrayRef<Value *> Terms,
                          SmallVectorImpl<Instruction *> &Erase) {
   SmallVector<Q4Group, 4> Groups;
@@ -156,16 +168,21 @@ bool rewriteNibbleGroups(Instruction *Root, ArrayRef<Value *> Terms,
     Value *NW = nullptr, *AW = nullptr;
     unsigned Ni = 0, Ai = 0;
     bool As = false;
-    // The kernel writes the activation as the first operand; the order is not part of the contract.
+    // The kernel writes the activation as the first operand; the order is not
+    // part of the contract.
     const bool NibbleFirst = matchNibble(Mul->getOperand(0), NW, Ni) &&
                              matchByte(Mul->getOperand(1), AW, Ai, As) && As;
-    const bool ByteFirst = !NibbleFirst && matchByte(Mul->getOperand(0), AW, Ai, As) && As &&
+    const bool ByteFirst = !NibbleFirst &&
+                           matchByte(Mul->getOperand(0), AW, Ai, As) && As &&
                            matchNibble(Mul->getOperand(1), NW, Ni);
-    // Nibble 2b pairs with byte b of the activation word: the low half.  2b+1 is the high half.
+    // Nibble 2b pairs with byte b of the activation word: the low half.  2b+1
+    // is the high half.
     if ((!NibbleFirst && !ByteFirst) || Ni / 2u != Ai) {
-      // Not a nibble/byte product -- pointer arithmetic gets folded into the same integer sums.  Keep it as a
-      // leftover instead of abandoning the tree: abandoning was why a kernel whose loop body also multiplies for
-      // addressing compiled to zero dp4a while the same product shape alone matched.
+      // Not a nibble/byte product -- pointer arithmetic gets folded into the
+      // same integer sums.  Keep it as a leftover instead of abandoning the
+      // tree: abandoning was why a kernel whose loop body also multiplies for
+      // addressing compiled to zero dp4a while the same product shape alone
+      // matched.
       Left.push_back(T);
       continue;
     }
@@ -190,14 +207,17 @@ bool rewriteNibbleGroups(Instruction *Root, ArrayRef<Value *> Terms,
   for (const Q4Group &G : Groups)
     if (G.Seen != 15u || G.Count != 4u) {
       if (::getenv("LGGPU_DOT4_TRACE"))
-        errs() << "lggpu-dot4: incomplete group seen=" << G.Seen << " count=" << G.Count << "\n";
+        errs() << "lggpu-dot4: incomplete group seen=" << G.Seen
+               << " count=" << G.Count << "\n";
       return false;
     }
   if (::getenv("LGGPU_DOT4_TRACE"))
-    errs() << "lggpu-dot4: rewrite " << Groups.size() << " groups, " << Left.size() << " leftovers\n";
+    errs() << "lggpu-dot4: rewrite " << Groups.size() << " groups, "
+           << Left.size() << " leftovers\n";
 
   IRBuilder<> B(Root);
-  FunctionCallee Fn = Intrinsic::getOrInsertDeclaration(Root->getModule(), Intrinsic::lggpu_dp4a);
+  FunctionCallee Fn = Intrinsic::getOrInsertDeclaration(Root->getModule(),
+                                                        Intrinsic::lggpu_dp4a);
   Value *Sum = nullptr;
   for (Value *L : Left) {
     auto *C = dyn_cast<ConstantInt>(L);
@@ -206,9 +226,10 @@ bool rewriteNibbleGroups(Instruction *Root, ArrayRef<Value *> Terms,
     Sum = Sum != nullptr ? B.CreateAdd(Sum, L) : L;
   }
   for (const Q4Group &G : Groups) {
-    Value *Spread = G.Half == 0
-                        ? B.CreateAnd(G.NibWord, B.getInt32(0x0F0F0F0F), "q4.lo")
-                        : B.CreateAnd(B.CreateLShr(G.NibWord, B.getInt32(4)), B.getInt32(0x0F0F0F0F), "q4.hi");
+    Value *Spread =
+        G.Half == 0 ? B.CreateAnd(G.NibWord, B.getInt32(0x0F0F0F0F), "q4.lo")
+                    : B.CreateAnd(B.CreateLShr(G.NibWord, B.getInt32(4)),
+                                  B.getInt32(0x0F0F0F0F), "q4.hi");
     // Activation signed, weights unsigned: kind 2 is the (i8, u8) row.
     Value *KindV = ConstantInt::get(Type::getInt32Ty(Root->getContext()), 2);
     Value *Call = B.CreateCall(Fn, {G.ActWord, Spread, KindV});
@@ -221,20 +242,27 @@ bool rewriteNibbleGroups(Instruction *Root, ArrayRef<Value *> Terms,
   return true;
 }
 
-// The four-bit grouping below is off by default, and that is a correctness gate rather than a preference.
+// The four-bit grouping below is off by default, and that is a correctness gate
+// rather than a preference.
 //
-// v_dp4a carries an implicit scalar input: the ISA witness records that bits LO[23:16] -- outside every field the
-// row names -- select a scalar register whose value is added to the four-element dot product, measured on the
-// compute pipe as "expected + 0x000b0000", and that one further implicit term with the byte pattern 0xff survives
-// at every lane count and is not that scalar.  The selector's own comment says LO[23:16] is left selecting s0, and
-// on this carrier s0 holds the result-store descriptor base, so every folded group would come out as
-// dot + s0 instead of the dot.  Measured: the gemv_i4d kernel built through this path returns cos 0.041 against the
-// CPU arm (work/llm15b-ops.md 269, 270).  Nothing else in the tree has the nibble shape, so gating the fold keeps
-// every existing kernel byte-identical; a kernel that wants it must be built with this flag and cannot be shipped
-// until the implicit input is resolved.
-static cl::opt<bool> AllowDp4a("lggpu-allow-dp4a", cl::Hidden,
-                               cl::desc("Fold four-bit dot products into v_dp4a (implicit scalar input unresolved)"),
-                               cl::init(false));
+// v_dp4a carries an implicit scalar input: the ISA witness records that bits
+// LO[23:16] -- outside every field the row names -- select a scalar register
+// whose value is added to the four-element dot product, measured on the compute
+// pipe as "expected + 0x000b0000", and that one further implicit term with the
+// byte pattern 0xff survives at every lane count and is not that scalar.  The
+// selector's own comment says LO[23:16] is left selecting s0, and on this
+// carrier s0 holds the result-store descriptor base, so every folded group
+// would come out as dot + s0 instead of the dot.  Measured: the gemv_i4d kernel
+// built through this path returns cos 0.041 against the CPU arm
+// (work/llm15b-ops.md 269, 270).  Nothing else in the tree has the nibble
+// shape, so gating the fold keeps every existing kernel byte-identical; a
+// kernel that wants it must be built with this flag and cannot be shipped until
+// the implicit input is resolved.
+static cl::opt<bool>
+    AllowDp4a("lggpu-allow-dp4a", cl::Hidden,
+              cl::desc("Fold four-bit dot products into v_dp4a (implicit "
+                       "scalar input unresolved)"),
+              cl::init(false));
 
 struct LGGPUDot4 : public FunctionPass {
   static char ID;
@@ -244,7 +272,8 @@ struct LGGPUDot4 : public FunctionPass {
     SmallVector<Instruction *, 8> Erase;
     bool Changed = false;
     if (::getenv("LGGPU_DOT4_TRACE"))
-      errs() << "lggpu-dot4: enter " << F.getName() << " allow=" << AllowDp4a << "\n";
+      errs() << "lggpu-dot4: enter " << F.getName() << " allow=" << AllowDp4a
+             << "\n";
     for (Instruction &I : instructions(F)) {
       if (!I.getType()->isIntegerTy(32))
         continue;
@@ -253,16 +282,21 @@ struct LGGPUDot4 : public FunctionPass {
 
       SmallVector<Value *, 8> Terms;
       flattenAdds(&I, Terms);
-      // Five terms is "one accumulator plus four products"; four is the same group without an accumulator, which is
-      // how a kernel that splits a block into eight independent halves writes them -- `int h = p0 + p1 + p2 + p3`
-      // has no `+ 0` for instcombine to fold and nothing for the caller's sum to reassociate it with, so the group
-      // survives as its own tree.  The nibble branch below accepts both; the byte branch keeps requiring five.
-      // Four-bit weights first: inside one flattened add tree, any number of products whose weight factor is a
-      // nibble of a word and whose activation factor is a signed byte of another.  They are grouped by (word, half);
-      // a group of four covering bytes 0..3 becomes one llvm.lggpu.dp4a.  The tree shape is deliberately not part of
-      // the contract: instcombine folds the byte spread away (that is why the q4 kernel compiled to zero dp4a) and
-      // the reassociation pass merges the eight halves of a block into one 33-term sum, so the grouping has to be
-      // recovered from the terms rather than from the add structure (work/llm15b-ops.md 268).
+      // Five terms is "one accumulator plus four products"; four is the same
+      // group without an accumulator, which is how a kernel that splits a block
+      // into eight independent halves writes them -- `int h = p0 + p1 + p2 +
+      // p3` has no `+ 0` for instcombine to fold and nothing for the caller's
+      // sum to reassociate it with, so the group survives as its own tree.  The
+      // nibble branch below accepts both; the byte branch keeps requiring five.
+      // Four-bit weights first: inside one flattened add tree, any number of
+      // products whose weight factor is a nibble of a word and whose activation
+      // factor is a signed byte of another.  They are grouped by (word, half);
+      // a group of four covering bytes 0..3 becomes one llvm.lggpu.dp4a.  The
+      // tree shape is deliberately not part of the contract: instcombine folds
+      // the byte spread away (that is why the q4 kernel compiled to zero dp4a)
+      // and the reassociation pass merges the eight halves of a block into one
+      // 33-term sum, so the grouping has to be recovered from the terms rather
+      // than from the add structure (work/llm15b-ops.md 268).
       if (AllowDp4a && rewriteNibbleGroups(&I, Terms, Erase)) {
         Changed = true;
         continue;
@@ -270,7 +304,8 @@ struct LGGPUDot4 : public FunctionPass {
       if (Terms.size() != 5)
         continue;
 
-      // One accumulator, four products that share the same two words and cover bytes 0..3.
+      // One accumulator, four products that share the same two words and cover
+      // bytes 0..3.
       Value *Acc = nullptr;
       Value *WordA = nullptr;
       Value *WordB = nullptr;
@@ -301,7 +336,8 @@ struct LGGPUDot4 : public FunctionPass {
           WordB = Bw;
           SignedA = As;
           SignedB = Bs;
-        } else if (Aw != WordA || Bw != WordB || As != SignedA || Bs != SignedB) {
+        } else if (Aw != WordA || Bw != WordB || As != SignedA ||
+                   Bs != SignedB) {
           Ok = false;
           break;
         }
@@ -313,13 +349,14 @@ struct LGGPUDot4 : public FunctionPass {
       }
       if (!Ok || !Acc || Seen != 15)
         continue;
-      // All four signedness combinations have a selector row, so the kind travels with the call
-      // rather than being forced to one pairing.
+      // All four signedness combinations have a selector row, so the kind
+      // travels with the call rather than being forced to one pairing.
       const unsigned Kind = (SignedA ? 2u : 0u) | (SignedB ? 1u : 0u);
 
       IRBuilder<> B(&I);
       Module *M = F.getParent();
-      FunctionCallee Fn = Intrinsic::getOrInsertDeclaration(M, Intrinsic::lggpu_dp4a);
+      FunctionCallee Fn =
+          Intrinsic::getOrInsertDeclaration(M, Intrinsic::lggpu_dp4a);
       Value *KindV = ConstantInt::get(Type::getInt32Ty(F.getContext()), Kind);
       Value *Call = B.CreateCall(Fn, {WordA, WordB, KindV});
       Value *Sum = B.CreateAdd(Acc, Call);
@@ -335,11 +372,9 @@ struct LGGPUDot4 : public FunctionPass {
 
 char LGGPUDot4::ID = 0;
 
-}  // namespace
+} // namespace
 
 namespace llvm {
 FunctionPass *createLGGPUDot4Pass() { return new LGGPUDot4(); }
-void initializeLGGPUDot4Pass(PassRegistry &Registry) {
-  (void)Registry;
-}
-}  // namespace llvm
+void initializeLGGPUDot4Pass(PassRegistry &Registry) { (void)Registry; }
+} // namespace llvm

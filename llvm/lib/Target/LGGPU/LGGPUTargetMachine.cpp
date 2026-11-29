@@ -25,8 +25,7 @@
 
 using namespace llvm;
 
-extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void
-LLVMInitializeLGGPUTarget() {
+extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeLGGPUTarget() {
   RegisterTargetMachine<LGGPUTargetMachine> X(getTheLGGPUTarget());
   initializeLGGPUFlatLoadFencePass(*PassRegistry::getPassRegistry());
   initializeLGGPULoopLoadHoistPass(*PassRegistry::getPassRegistry());
@@ -49,9 +48,9 @@ static Reloc::Model getEffectiveRelocModel(std::optional<Reloc::Model> RM) {
 }
 
 // clang records `__attribute__((reqd_work_group_size(X, Y, Z)))` as a metadata
-// node of three integer constants.  It is the only compile-time statement of the
-// group width in the IR: the native OpenCL ABIs read the actual size out of the
-// dispatch record, so the value is not otherwise available at compile time.
+// node of three integer constants.  It is the only compile-time statement of
+// the group width in the IR: the native OpenCL ABIs read the actual size out of
+// the dispatch record, so the value is not otherwise available at compile time.
 unsigned llvm::declaredGroupLanes(const Function &F) {
   const MDNode *MD = F.getMetadata("reqd_work_group_size");
   if (!MD)
@@ -67,13 +66,15 @@ unsigned llvm::declaredGroupLanes(const Function &F) {
   return Lanes;
 }
 
-LGGPUTargetMachine::LGGPUTargetMachine(
-    const Target &T, const Triple &TT, StringRef CPU, StringRef FS,
-    const TargetOptions &Options, std::optional<Reloc::Model> RM,
-    std::optional<CodeModel::Model> CM, CodeGenOptLevel OL, bool JIT)
+LGGPUTargetMachine::LGGPUTargetMachine(const Target &T, const Triple &TT,
+                                       StringRef CPU, StringRef FS,
+                                       const TargetOptions &Options,
+                                       std::optional<Reloc::Model> RM,
+                                       std::optional<CodeModel::Model> CM,
+                                       CodeGenOptLevel OL, bool JIT)
     : CodeGenTargetMachineImpl(
-          T, "e-p:64:64-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n32-S64", TT, CPU, FS, Options,
-          getEffectiveRelocModel(RM),
+          T, "e-p:64:64-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n32-S64", TT,
+          CPU, FS, Options, getEffectiveRelocModel(RM),
           getEffectiveCodeModel(CM, CodeModel::Small), OL),
       Subtarget(TT, CPU, FS, *this, Options, getCodeModel(), OL),
       TLOF(std::make_unique<TargetLoweringObjectFileELF>()) {
@@ -89,16 +90,20 @@ MachineFunctionInfo *LGGPUTargetMachine::createMachineFunctionInfo(
     BumpPtrAllocator &Allocator, const Function &F,
     const TargetSubtargetInfo *STI) const {
   return LGGPUMachineFunctionInfo::create<LGGPUMachineFunctionInfo>(Allocator,
-                                                                   F, STI);
+                                                                    F, STI);
 }
 
-// Per-function scheduling choice, in the shape the other GPU backend uses: the decision is read from the machine function
-// rather than from a global flag, so it can differ per subtarget and per function.
+// Per-function scheduling choice, in the shape the other GPU backend uses: the
+// decision is read from the machine function rather than from a global flag, so
+// it can differ per subtarget and per function.
 //
-// 2026-11-13: this used to return nullptr unless the function carried lggpu-sched-strategy="occ", which meant that turning
-// the pass on gave the *generic* strategy and left LGGPUSchedStrategy -- the only one with the revert stage -- unreached.
-// The strategy is now the target's default for every function whose pass runs; the attribute remains as the explicit way
-// to ask for it, and is thereby redundant, but removing a knob that documents itself costs more than keeping it.
+// 2026-11-13: this used to return nullptr unless the function carried
+// lggpu-sched-strategy="occ", which meant that turning the pass on gave the
+// *generic* strategy and left LGGPUSchedStrategy -- the only one with the
+// revert stage -- unreached. The strategy is now the target's default for every
+// function whose pass runs; the attribute remains as the explicit way to ask
+// for it, and is thereby redundant, but removing a knob that documents itself
+// costs more than keeping it.
 ScheduleDAGInstrs *
 LGGPUTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
   return new LGGPUScheduleDAGMILive(C, std::make_unique<LGGPUSchedStrategy>(C));
@@ -170,16 +175,20 @@ void LGGPUPassConfig::addIRPasses() {
   // still comes from the launch record, so single-group submissions are
   // unchanged apart from one taken branch.
   addPass(createLGGPUNativeGroupLoopPass());
-  // Must run after every pass that rebuilds the body -- the group-loop pass above wraps the kernel in a loop and the
-  // merged load did not survive it.  It also has to run after the OpenCL lowering, which is what records the buffer
-  // alignment the 16-byte gate needs, and after the vector scalariser, which would take a wide value apart.
+  // Must run after every pass that rebuilds the body -- the group-loop pass
+  // above wraps the kernel in a loop and the merged load did not survive it. It
+  // also has to run after the OpenCL lowering, which is what records the buffer
+  // alignment the 16-byte gate needs, and after the vector scalariser, which
+  // would take a wide value apart.
   addPass(createLGGPUWideLoadPass());
-  // After the OpenCL lowering, like the merge above: the pattern needs to exist in plain IR form, and the lowering is what
-  // turns kernel arguments into the values it matches.  It fires only on the shape that is provably equivalent to the tensor
-  // row -- see the header for why a looser match would be wrong.
+  // After the OpenCL lowering, like the merge above: the pattern needs to exist
+  // in plain IR form, and the lowering is what turns kernel arguments into the
+  // values it matches.  It fires only on the shape that is provably equivalent
+  // to the tensor row -- see the header for why a looser match would be wrong.
   addPass(createLGGPUMatrixizePass());
-  // The four-byte dot product must be captured before selection: by then the byte extraction has
-  // been folded into a bit-field extract and the selector's matcher cannot see it.
+  // The four-byte dot product must be captured before selection: by then the
+  // byte extraction has been folded into a bit-field extract and the selector's
+  // matcher cannot see it.
   addPass(createLGGPUDot4Pass());
 }
 
@@ -192,14 +201,17 @@ void LGGPUPassConfig::addPreEmitPass() {
   addPass(createLGGPULoopLoadHoistPass());
 }
 
-// The strategy and its registration live in different files on purpose: the strategy needs GenericScheduler's protected
-// interface, and the registration has to sit in a translation unit that is always linked in.  A registry entry in a file
-// nothing references is discarded by the linker, which is how the first attempt at this ended up building cleanly and
-// appearing in no flag list at all.  AMDGPU splits them the same way, with its registrations in AMDGPUTargetMachine.cpp.
+// The strategy and its registration live in different files on purpose: the
+// strategy needs GenericScheduler's protected interface, and the registration
+// has to sit in a translation unit that is always linked in.  A registry entry
+// in a file nothing references is discarded by the linker, which is how the
+// first attempt at this ended up building cleanly and appearing in no flag list
+// at all.  AMDGPU splits them the same way, with its registrations in
+// AMDGPUTargetMachine.cpp.
 //
-// Selected with -misched=lggpu-occ; the default remains the target's own choice, so nothing changes unless asked for.
-static ScheduleDAGInstrs *
-createLGGPUSchedStrategy(MachineSchedContext *C) {
+// Selected with -misched=lggpu-occ; the default remains the target's own
+// choice, so nothing changes unless asked for.
+static ScheduleDAGInstrs *createLGGPUSchedStrategy(MachineSchedContext *C) {
   return new LGGPUScheduleDAGMILive(C, std::make_unique<LGGPUSchedStrategy>(C));
 }
 

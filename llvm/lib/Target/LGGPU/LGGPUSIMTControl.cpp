@@ -101,17 +101,17 @@ class SIMTBuilder {
     if (!II)
       return false;
     // The OpenCL barrier (single-wave ABI, lowers to CHECK) and the raw ISA
-    // rendezvous are both legitimate synchronisation points.  Accepting only the
-    // first is why a work-group wider than one wave could not be expressed at
-    // all: the raw form is what the hardware uses, and the vendor's kernels are
-    // built on it.
+    // rendezvous are both legitimate synchronisation points.  Accepting only
+    // the first is why a work-group wider than one wave could not be expressed
+    // at all: the raw form is what the hardware uses, and the vendor's kernels
+    // are built on it.
     return II->getIntrinsicID() == Intrinsic::lggpu_opencl_barrier ||
            II->getIntrinsicID() == Intrinsic::lggpu_barrier;
   }
   // The MMA rows write only the backend's register windows: no memory, no
   // lane-visible resource.  The dispatcher below re-emits a block once with a
-  // single mask for the whole wave, so a row inside a conditional block runs for
-  // every lane and its window result is used only where the guard was true.
+  // single mask for the whole wave, so a row inside a conditional block runs
+  // for every lane and its window result is used only where the guard was true.
   // Kernels whose guard is uniform per wave -- a group split, where the ticket
   // decides which quarter of the grid this wave takes -- therefore stay well
   // defined, and refusing every side-effecting call here was the one thing that
@@ -146,13 +146,14 @@ class SIMTBuilder {
       return false;
     switch (II->getIntrinsicID()) {
     case Intrinsic::lggpu_thread_id:
-    // The work-item id is the same class of fixed read: a value the dispatch preloaded into v0,
-    // uniform per wave, independent of the execution mask.
+    // The work-item id is the same class of fixed read: a value the dispatch
+    // preloaded into v0, uniform per wave, independent of the execution mask.
     case Intrinsic::lggpu_workitem_id:
     case Intrinsic::lggpu_opencl_geometry:
-    // A user SGPR read is a fixed, uniform value for the whole dispatch: it cannot trap, does
-    // not depend on the execution mask, and is exactly as safe in the interpreter as the
-    // thread id above.  It is marked side-effecting only so the compiler cannot duplicate it.
+    // A user SGPR read is a fixed, uniform value for the whole dispatch: it
+    // cannot trap, does not depend on the execution mask, and is exactly as
+    // safe in the interpreter as the thread id above.  It is marked
+    // side-effecting only so the compiler cannot duplicate it.
     case Intrinsic::lggpu_getsgpr:
       return true;
     // If conversion replaces `if (lid == 0) sum[g] = v` with a broadcast of v
@@ -182,8 +183,8 @@ class SIMTBuilder {
     PHINode *Bits = B.CreatePHI(B.getInt32Ty(), 2);
     Index->addIncoming(B.getInt32(0), Before);
     Bits->addIncoming(B.getInt32(0), Before);
-    Value *Address = B.CreateAdd(
-        Base, B.CreateShl(B.CreateZExt(Index, B.getInt64Ty()), 5));
+    Value *Address =
+        B.CreateAdd(Base, B.CreateShl(B.CreateZExt(Index, B.getInt64Ty()), 5));
     Value *Ptr = B.CreateIntToPtr(Address, PointerType::get(C, 1));
     Value *Combined = B.CreateOr(Bits, B.CreateLoad(B.getInt32Ty(), Ptr));
     Value *Next = B.CreateAdd(Index, B.getInt32(1));
@@ -208,8 +209,8 @@ class SIMTBuilder {
 
 public:
   SIMTBuilder(Function &F, uint64_t BaseOffset, bool DynamicBase)
-      : F(F), C(F.getContext()), DL(F.getDataLayout()),
-        BaseOffset(BaseOffset), DynamicBase(DynamicBase) {}
+      : F(F), C(F.getContext()), DL(F.getDataLayout()), BaseOffset(BaseOffset),
+        DynamicBase(DynamicBase) {}
   void run() {
     // Separate barriers into their own source blocks. A lane waiting there
     // cannot advance until all real work-items have reached that same phase.
@@ -269,16 +270,16 @@ public:
     // here, in this new entry block, so it dominates every frame address and
     // the values the rest of the function derives from them.
     if (DynamicBase)
-      Base = B.CreateAdd(createLGGPUDynamicKernargBase(B),
-                         B.getInt64(BaseOffset));
+      Base =
+          B.CreateAdd(createLGGPUDynamicKernargBase(B), B.getInt64(BaseOffset));
     else
       Base = B.getInt64(BaseOffset);
     PC = B.CreateAlloca(B.getInt32Ty(), nullptr, "simt.pc");
     Frame.push_back(PC);
     B.CreateStore(B.getInt32(IDs[Source.front()]), PC);
     Value *Lane = B.CreateCall(intrinsic(Intrinsic::lggpu_thread_id));
-    Value *Address = B.CreateAdd(
-        Base, B.CreateShl(B.CreateZExt(Lane, B.getInt64Ty()), 5));
+    Value *Address =
+        B.CreateAdd(Base, B.CreateShl(B.CreateZExt(Lane, B.getInt64Ty()), 5));
     FlagPointer = B.CreateIntToPtr(Address, PointerType::get(C, 1));
     FallbackAddress = B.CreateAdd(Address, B.getInt64(Fallback));
 
@@ -491,8 +492,8 @@ public:
     // ABI 5/4 name it as an absolute address. They never mix (the lowering
     // refuses both at once), so the attribute that is present selects the form.
     const bool DynamicBase = F.hasFnAttribute("lggpu-opencl-kernarg-dynamic");
-    const StringRef Kind =
-        DynamicBase ? "lggpu-opencl-workspace-offset" : "lggpu-opencl-workspace-base";
+    const StringRef Kind = DynamicBase ? "lggpu-opencl-workspace-offset"
+                                       : "lggpu-opencl-workspace-base";
     uint64_t Base;
     if (F.getFnAttribute(Kind).getValueAsString().getAsInteger(10, Base) ||
         (Base & (Stride - 1)) || Base > UINT64_MAX - Lanes * Stride)

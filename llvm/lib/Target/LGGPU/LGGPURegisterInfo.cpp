@@ -5,8 +5,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
-#include "LGGPU.h"
 #include "LGGPURegisterInfo.h"
+#include "LGGPU.h"
 #include "LGGPUMachineFunctionInfo.h"
 #include "LGGPUSubtarget.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -47,13 +47,14 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // Scalar tuples alias each half; the descriptor pair must stay reserved.
   markSuperRegs(Reserved, LGGPU::S20);
   markSuperRegs(Reserved, LGGPU::S21);
-  // The dispatch preloads a handful of scalars before the shader starts, and the ones that matter
-  // here are the work-group coordinates.  The vendor's kernel has sixty scalar registers and never
-  // writes s12, s13 or s102 -- those are exactly the preloaded ones, and s13 is used as a group
-  // index times a stride.  Our images declare about twenty-five scalars, i.e. everything from s0
-  // up was fair game for the allocator, so s13 was being used as scratch and read back as zero.
-  // Reserving the low preloaded range keeps those values intact so getsgpr can
-  // see them.
+  // The dispatch preloads a handful of scalars before the shader starts, and
+  // the ones that matter here are the work-group coordinates.  The vendor's
+  // kernel has sixty scalar registers and never writes s12, s13 or s102 --
+  // those are exactly the preloaded ones, and s13 is used as a group index
+  // times a stride.  Our images declare about twenty-five scalars, i.e.
+  // everything from s0 up was fair game for the allocator, so s13 was being
+  // used as scratch and read back as zero. Reserving the low preloaded range
+  // keeps those values intact so getsgpr can see them.
   for (unsigned Reg : {LGGPU::S12, LGGPU::S13, LGGPU::S14, LGGPU::S15}) {
     Reserved.set(Reg);
     markSuperRegs(Reserved, Reg);
@@ -82,18 +83,19 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // The native dispatch preloads v0 with the work-item id.  ISel turns
   // `llvm.lggpu.workitem.id` into a copy from it and declares it live-in on
   // every block, because the machine scheduler may sink that copy into a block
-  // (the scheduler may sink that copy into a later block).  A live-in of an allocatable register on a non-entry block is
-  // illegal, and the native group loop always gives an OpenCL kernel more than
-  // one block, so every `--abi 5` kernel used to abort with "MBB has
-  // allocatable live-in $v0".  Reserve v0 exactly when the function reads it:
-  // it is an ABI input like the geometry words above, not allocator scratch.
-  // A multi-wave spill address reads v0 too (the wave-relative thread id is not
-  // enough across waves: every wave reads 0..31), and it reads it from the
-  // allocator's code rather than from an IR call, so the scan below cannot see
-  // it.  Reserve v0 for exactly those functions: the same predicate the spill
-  // layout uses, so nothing else changes.
-  const bool MultiWaveSpillAddr = LGGPUUseMultiWaveSpill() &&
-                                  declaredGroupLanes(MF.getFunction()) > 32;
+  // (the scheduler may sink that copy into a later block).  A live-in of an
+  // allocatable register on a non-entry block is illegal, and the native group
+  // loop always gives an OpenCL kernel more than one block, so every `--abi 5`
+  // kernel used to abort with "MBB has allocatable live-in $v0".  Reserve v0
+  // exactly when the function reads it: it is an ABI input like the geometry
+  // words above, not allocator scratch. A multi-wave spill address reads v0 too
+  // (the wave-relative thread id is not enough across waves: every wave reads
+  // 0..31), and it reads it from the allocator's code rather than from an IR
+  // call, so the scan below cannot see it.  Reserve v0 for exactly those
+  // functions: the same predicate the spill layout uses, so nothing else
+  // changes.
+  const bool MultiWaveSpillAddr =
+      LGGPUUseMultiWaveSpill() && declaredGroupLanes(MF.getFunction()) > 32;
   bool UsesWorkitemId = MultiWaveSpillAddr;
   for (const BasicBlock &BB : MF.getFunction()) {
     for (const Instruction &I : BB) {
@@ -132,7 +134,8 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
         UsesWin[3] = true;
     }
   }
-  constexpr unsigned WinBases[4] = {LGGPU::V64, LGGPU::V96, LGGPU::V128, LGGPU::V160};
+  constexpr unsigned WinBases[4] = {LGGPU::V64, LGGPU::V96, LGGPU::V128,
+                                    LGGPU::V160};
   for (unsigned W = 0; W < 4; ++W) {
     if (!UsesWin[W])
       continue;
@@ -144,19 +147,19 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   return Reserved;
 }
 
-bool LGGPURegisterInfo::eliminateFrameIndex(
-    MachineBasicBlock::iterator MI, int SPAdj, unsigned FIOperandNum,
-    RegScavenger *RS) const {
+bool LGGPURegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator MI,
+                                            int SPAdj, unsigned FIOperandNum,
+                                            RegScavenger *RS) const {
   // Phase 2: no stack frame. This should never be called for valid kernels.
   llvm_unreachable("frame index elimination not expected in phase 2");
 }
 
-unsigned
-LGGPURegisterInfo::getRegPressureSetLimit(const MachineFunction &MF,
-                                          unsigned Idx) const {
+unsigned LGGPURegisterInfo::getRegPressureSetLimit(const MachineFunction &MF,
+                                                   unsigned Idx) const {
   unsigned Limit = LGGPUGenRegisterInfo::getRegPressureSetLimit(MF, Idx);
 
-  // Only the class whose registers are the wave's own is capped; every other set keeps the generated limit.
+  // Only the class whose registers are the wave's own is capped; every other
+  // set keeps the generated limit.
   const int *VGPRSets = getRegClassPressureSets(&LGGPU::VGPRRegClass);
   if (!VGPRSets)
     return Limit;
@@ -167,7 +170,8 @@ LGGPURegisterInfo::getRegPressureSetLimit(const MachineFunction &MF,
     const auto *MFI = MF.getInfo<LGGPUMachineFunctionInfo>();
     if (!MFI)
       return Limit;
-    // Never raise the generated limit: the budget can only be tighter than the register file.
+    // Never raise the generated limit: the budget can only be tighter than the
+    // register file.
     unsigned Capped = std::min(Limit, MFI->getVGPRBudget());
     LLVM_DEBUG(dbgs() << "lggpu-mfi: pset " << Idx << " limit " << Limit
                       << " -> " << Capped << '\n');

@@ -34,9 +34,7 @@ using namespace llvm;
 
 namespace {
 
-bool isNarrowInt(Type *Ty) {
-  return Ty->isIntegerTy(8) || Ty->isIntegerTy(16);
-}
+bool isNarrowInt(Type *Ty) { return Ty->isIntegerTy(8) || Ty->isIntegerTy(16); }
 
 /// Rewrite one instruction, or return false when it is not a narrow
 /// arithmetic operation we know how to widen.
@@ -69,10 +67,10 @@ bool widenInstruction(Instruction &I) {
     case Instruction::URem:
     case Instruction::SDiv:
     case Instruction::SRem:
-      // Division was the one arithmetic family left narrow, and a 16-bit constant
-      // division lowers into a 16-bit mulhi/shift pair that the selector has no
-      // row for ("Cannot select: t15: i16 = srl").  Widening
-      // is exact here too: zero-extending preserves an unsigned value and
+      // Division was the one arithmetic family left narrow, and a 16-bit
+      // constant division lowers into a 16-bit mulhi/shift pair that the
+      // selector has no row for ("Cannot select: t15: i16 = srl").  Widening is
+      // exact here too: zero-extending preserves an unsigned value and
       // sign-extending preserves a signed one, so the wide division answers the
       // same bits as the narrow one and the truncation is lossless.
       break;
@@ -84,9 +82,8 @@ bool widenInstruction(Instruction &I) {
                          Op == Instruction::AShr;
     const bool Signed = Op == Instruction::AShr || Op == Instruction::SDiv ||
                         Op == Instruction::SRem;
-    Value *Lhs = Signed
-                     ? B.CreateSExt(BO->getOperand(0), I32)
-                     : B.CreateZExt(BO->getOperand(0), I32);
+    Value *Lhs = Signed ? B.CreateSExt(BO->getOperand(0), I32)
+                        : B.CreateZExt(BO->getOperand(0), I32);
     Value *Rhs;
     if (IsShift) {
       Value *Amount = B.CreateZExt(BO->getOperand(1), I32);
@@ -98,7 +95,8 @@ bool widenInstruction(Instruction &I) {
     } else {
       Rhs = B.CreateZExt(BO->getOperand(1), I32);
     }
-    Value *Wide = B.CreateBinOp(static_cast<Instruction::BinaryOps>(Op), Lhs, Rhs);
+    Value *Wide =
+        B.CreateBinOp(static_cast<Instruction::BinaryOps>(Op), Lhs, Rhs);
     Value *Narrow = B.CreateTrunc(Wide, Ty);
     // Every use now reads the truncated wide result; the narrow operation
     // itself must go away, or the unmodelled-operation check (and the selector)
@@ -127,10 +125,10 @@ bool widenInstruction(Instruction &I) {
 ///
 /// The ISA has no half rows for arithmetic, so `fadd half` has to be refused.
 /// Widening is exact for a *single* operation: f32 carries
-/// more than twice the significand plus two bits of f16, so computing in f32 and
-/// rounding once to f16 yields the same result as a correctly rounded f16
-/// operation.  That covers add, subtract, multiply and divide; a fused multiply-add
-/// would round twice and is deliberately left out.
+/// more than twice the significand plus two bits of f16, so computing in f32
+/// and rounding once to f16 yields the same result as a correctly rounded f16
+/// operation.  That covers add, subtract, multiply and divide; a fused
+/// multiply-add would round twice and is deliberately left out.
 bool widenHalfInstruction(Instruction &I) {
   if (!I.getType()->isHalfTy())
     return false;
@@ -153,15 +151,16 @@ bool widenHalfInstruction(Instruction &I) {
   Type *F32 = B.getFloatTy();
   Value *L = B.CreateFPExt(BO->getOperand(0), F32);
   Value *R = B.CreateFPExt(BO->getOperand(1), F32);
-  Value *Wide = B.CreateBinOp(static_cast<Instruction::BinaryOps>(BO->getOpcode()),
-                              L, R);
+  Value *Wide =
+      B.CreateBinOp(static_cast<Instruction::BinaryOps>(BO->getOpcode()), L, R);
   Value *Narrow = B.CreateFPTrunc(Wide, I.getType());
   I.replaceAllUsesWith(Narrow);
   I.eraseFromParent();
   return true;
 }
 
-/// Promotion pass: half-width integer arithmetic to i32 (exact for +, -, *, &, |,
+/// Promotion pass: half-width integer arithmetic to i32 (exact for +, -, *, &,
+/// |,
 /// ^, shifts and division) and half-precision arithmetic to f32 (exact for a
 /// single operation).  Both exist so the selector never sees an operation the
 /// catalogue has no row for.
@@ -171,7 +170,9 @@ public:
 
   LGGPUNarrowIntOps() : FunctionPass(ID) {}
 
-  StringRef getPassName() const override { return "LGGPU narrow integer promotion"; }
+  StringRef getPassName() const override {
+    return "LGGPU narrow integer promotion";
+  }
 
   bool runOnFunction(Function &F) override {
     // Collect first: the rewrites append new instructions to the same blocks.
@@ -206,7 +207,8 @@ public:
 char LGGPUNarrowIntOps::ID = 0;
 
 INITIALIZE_PASS(LGGPUNarrowIntOps, "lggpu-narrow-int-ops",
-                "Promote i8/i16 arithmetic to i32 with truncation", false, false)
+                "Promote i8/i16 arithmetic to i32 with truncation", false,
+                false)
 
 FunctionPass *llvm::createLGGPUNarrowIntOpsPass() {
   return new LGGPUNarrowIntOps();

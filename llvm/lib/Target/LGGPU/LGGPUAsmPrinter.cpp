@@ -8,19 +8,19 @@
 #include "LGGPUAsmPrinter.h"
 #include "TargetInfo/LGGPUTargetInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/MC/MCContext.h"
+#include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/MC/MCInstBuilder.h"
-#include "llvm/MC/MCExpr.h"
-#include "llvm/MC/MCContext.h"
-#include "llvm/IR/Constants.h"
-#include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/MC/MCStreamer.h"
+#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/TargetMachine.h"
-#include "llvm/MC/TargetRegistry.h"
-#include "llvm/Support/Compiler.h"
 
 #define GET_INSTRINFO_ENUM
 #include "LGGPUGenInstrInfo.inc"
@@ -77,11 +77,11 @@ static unsigned highestVGPR(const MachineFunction &MF) {
 void LGGPUAsmPrinter::emitFunctionBodyStart() {
   const unsigned Needed = highestVGPR(*MF);
   if (Needed > MaxVGPRs)
-    report_fatal_error(Twine("LGGPU: ") + MF->getName() + " needs " +
-                           Twine(Needed) + " VGPRs, the image contract allows " +
-                           Twine(MaxVGPRs) +
-                           " (reduce the live values or split the kernel)",
-                       false);
+    report_fatal_error(
+        Twine("LGGPU: ") + MF->getName() + " needs " + Twine(Needed) +
+            " VGPRs, the image contract allows " + Twine(MaxVGPRs) +
+            " (reduce the live values or split the kernel)",
+        false);
   MCInst Guard;
   Guard.setOpcode(LGGPU::CHECK);
   Guard.addOperand(MCOperand::createImm(15));
@@ -93,17 +93,22 @@ void LGGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
   if (MI->getOpcode() == LGGPU::READ_ENV_REG) {
     // The row writes a scalar destination; S0 is the pseudo's declared def.
     EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::GETREG)
-        .addReg(LGGPU::S0).addImm(MI->getOperand(1).getImm()));
+                                     .addReg(LGGPU::S0)
+                                     .addImm(MI->getOperand(1).getImm()));
     EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::V_MOV_B32)
-        .addReg(MI->getOperand(0).getReg()).addReg(LGGPU::P0)
-        .addReg(LGGPU::S0).addImm(0).addImm(0));
+                                     .addReg(MI->getOperand(0).getReg())
+                                     .addReg(LGGPU::P0)
+                                     .addReg(LGGPU::S0)
+                                     .addImm(0)
+                                     .addImm(0));
     return;
   }
   if (MI->getOpcode() == LGGPU::READ_SGPR) {
     // One instruction: the dispatch packet wrote this scalar before the shader
     // started, so reading it is a plain register move, not a memory access.
-    // s0-s63: the field is six bits wide, and the vendor's kernel reads s40-s43 before
-    // writing them, so stopping at s31 put the values it uses out of reach.
+    // s0-s63: the field is six bits wide, and the vendor's kernel reads s40-s43
+    // before writing them, so stopping at s31 put the values it uses out of
+    // reach.
     static const MCRegister kUserSGPR[64] = {
         LGGPU::S0,  LGGPU::S1,  LGGPU::S2,  LGGPU::S3,  LGGPU::S4,  LGGPU::S5,
         LGGPU::S6,  LGGPU::S7,  LGGPU::S8,  LGGPU::S9,  LGGPU::S10, LGGPU::S11,
@@ -119,16 +124,20 @@ void LGGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
     unsigned Idx = MI->getOperand(1).getImm();
     assert(Idx < 64 && "index range checked during selection");
     EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::V_MOV_B32)
-        .addReg(MI->getOperand(0).getReg()).addReg(LGGPU::P0)
-        .addReg(kUserSGPR[Idx]).addImm(0).addImm(0));
+                                     .addReg(MI->getOperand(0).getReg())
+                                     .addReg(LGGPU::P0)
+                                     .addReg(kUserSGPR[Idx])
+                                     .addImm(0)
+                                     .addImm(0));
     return;
   }
   if (MI->getOpcode() == LGGPU::LEGACY_NE_SCC) {
     // RD8=0x80 names SCC. A normal RD8 must not be advertised as a value:
     // KCD counterexamples show that the ordinary scalar word is not written.
     EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::S_CMP)
-        .addReg(LGGPU::SCC).addReg(MI->getOperand(0).getReg())
-        .addReg(MI->getOperand(1).getReg()));
+                                     .addReg(LGGPU::SCC)
+                                     .addReg(MI->getOperand(0).getReg())
+                                     .addReg(MI->getOperand(1).getReg()));
     return;
   }
 
@@ -137,12 +146,14 @@ void LGGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
            MI->getOperand(2).getReg() == LGGPU::S0);
     Register Base = TRI->getSubReg(MI->getOperand(1).getReg(), sub0);
     EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::S_MOVINDEX_B32)
-        .addReg(LGGPU::S0).addReg(Base).addReg(LGGPU::S0)
-        .addReg(MI->getOperand(3).getReg()));
+                                     .addReg(LGGPU::S0)
+                                     .addReg(Base)
+                                     .addReg(LGGPU::S0)
+                                     .addReg(MI->getOperand(3).getReg()));
     // Do not emit this as an independent machine branch: R30 establishes
     // the exact adjacent partner. Zero displacement cannot leave the pair.
-    EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::CZB)
-        .addReg(LGGPU::S0).addImm(0));
+    EmitToStreamer(*OutStreamer,
+                   MCInstBuilder(LGGPU::CZB).addReg(LGGPU::S0).addImm(0));
     EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::CHECK).addImm(15));
     return;
   }
@@ -153,11 +164,13 @@ void LGGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
     const auto *BA = MI->getOperand(1).getBlockAddress();
     if (BA->getFunction() != &MF->getFunction())
       report_fatal_error("LGGPU blockaddress must name the current function");
-    const MCExpr *Target = MCSymbolRefExpr::create(
-        GetBlockAddressSymbol(BA), OutContext);
+    const MCExpr *Target =
+        MCSymbolRefExpr::create(GetBlockAddressSymbol(BA), OutContext);
     if (MI->getOperand(1).getOffset())
-      Target = MCBinaryExpr::createAdd(Target,
-          MCConstantExpr::create(MI->getOperand(1).getOffset(), OutContext), OutContext);
+      Target = MCBinaryExpr::createAdd(
+          Target,
+          MCConstantExpr::create(MI->getOperand(1).getOffset(), OutContext),
+          OutContext);
     MCSymbol *Here = OutContext.createTempSymbol("blockaddr_pc");
     const MCExpr *Delta = MCBinaryExpr::createSub(
         Target, MCSymbolRefExpr::create(Here, OutContext), OutContext);
@@ -166,17 +179,22 @@ void LGGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
     OutStreamer->emitLabel(Here);
     EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::GETPC).addReg(Lo));
     EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::S_ADD_IMM_U32)
-        .addReg(Lo).addReg(Lo).addExpr(Delta));
+                                     .addReg(Lo)
+                                     .addReg(Lo)
+                                     .addExpr(Delta));
     const MCExpr *High = MCBinaryExpr::createAShr(
         Delta, MCConstantExpr::create(32, OutContext), OutContext);
     EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::S_ADDC_IMM_U32)
-        .addReg(Hi).addReg(Hi).addExpr(High));
+                                     .addReg(Hi)
+                                     .addReg(Hi)
+                                     .addExpr(High));
     return;
   }
   if (MI->getOpcode() == LGGPU::JIRL_NOLINK) {
     Register Base = TRI->getSubReg(MI->getOperand(0).getReg(), sub0);
-    EmitToStreamer(*OutStreamer, MCInstBuilder(LGGPU::JIRL)
-        .addReg(LGGPU::ZERO).addReg(Base).addImm(0));
+    EmitToStreamer(
+        *OutStreamer,
+        MCInstBuilder(LGGPU::JIRL).addReg(LGGPU::ZERO).addReg(Base).addImm(0));
     return;
   }
   MCInstLowering.setRegisterInfo(MF->getSubtarget().getRegisterInfo());
@@ -202,12 +220,13 @@ bool LGGPUAsmPrinter::PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
     if (!R)
       return true;
     StringRef Name = TM.getMCRegisterInfo()->getName(R.asMCReg());
-    // The vector-buffer rows spell a 128-bit operand as a *range* (`v0-v3`), and
-    // the same holds for the four-scalar descriptor quads (`s8-s11`).  TableGen
-    // builds those super-registers from RegisterTuples, so their MC name is the
-    // underscore-joined list of the components (`VGPR0_VGPR1_VGPR2_VGPR3`); the
-    // range is therefore the first and last component.  A plain single register
-    // keeps the old path and prints its own name.
+    // The vector-buffer rows spell a 128-bit operand as a *range* (`v0-v3`),
+    // and the same holds for the four-scalar descriptor quads (`s8-s11`).
+    // TableGen builds those super-registers from RegisterTuples, so their MC
+    // name is the underscore-joined list of the components
+    // (`VGPR0_VGPR1_VGPR2_VGPR3`); the range is therefore the first and last
+    // component.  A plain single register keeps the old path and prints its own
+    // name.
     if (Name.contains('_')) {
       StringRef First = Name.take_front(Name.find('_'));
       StringRef Last = Name.take_back(Name.size() - Name.rfind('_') - 1);

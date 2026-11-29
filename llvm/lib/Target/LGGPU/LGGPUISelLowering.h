@@ -64,18 +64,19 @@ public:
   // High 64 bits of an unsigned 64x64 product, built from 32x32 products.
   SDValue LowerMulhuI64(SDValue Op, SelectionDAG &DAG) const;
   /// Signed high half of a 64x64 multiply, built from the unsigned one: the
-  /// signed product differs from the unsigned one by exactly the correction terms
-  /// (a < 0 ? b : 0) + (b < 0 ? a : 0).
+  /// signed product differs from the unsigned one by exactly the correction
+  /// terms (a < 0 ? b : 0) + (b < 0 ? a : 0).
   SDValue LowerMulhsI64(SDValue Op, SelectionDAG &DAG) const;
-  /// Magnitude form of a signed 64-bit to f32 conversion: the selector only knows
-  /// the unsigned wide conversion, so the sign is taken out of the value here and
-  /// put back on the result.
+  /// Magnitude form of a signed 64-bit to f32 conversion: the selector only
+  /// knows the unsigned wide conversion, so the sign is taken out of the value
+  /// here and put back on the result.
   SDValue LowerSintToFpI64(SDValue Op, SelectionDAG &DAG) const;
   SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
 
   // Prefer the single native f32 MAC for llvm.fmuladd, whose IR contract
   // permits contraction. This does not grant contraction to strict mul/add.
-  bool isFMAFasterThanFMulAndFAdd(const MachineFunction &, EVT VT) const override {
+  bool isFMAFasterThanFMulAndFAdd(const MachineFunction &,
+                                  EVT VT) const override {
     return VT == MVT::f32;
   }
 
@@ -90,8 +91,9 @@ public:
                       const SmallVectorImpl<SDValue> &OutVals, const SDLoc &DL,
                       SelectionDAG &DAG) const override;
 
-  MachineBasicBlock *EmitInstrWithCustomInserter(MachineInstr &MI,
-                                                  MachineBasicBlock *BB) const override;
+  MachineBasicBlock *
+  EmitInstrWithCustomInserter(MachineInstr &MI,
+                              MachineBasicBlock *BB) const override;
 
 private:
   const LGGPUSubtarget &Subtarget;

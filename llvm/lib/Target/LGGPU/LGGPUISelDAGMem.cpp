@@ -12,9 +12,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "LGGPUISelDAGToDAG.h"
 #include "LGGPU.h"
 #include "LGGPUISelDAGCommon.h"
+#include "LGGPUISelDAGToDAG.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
@@ -29,31 +29,39 @@ bool LGGPUDAGToDAGISel::selectAtomic(SDNode *N) {
     EVT ValueType = N->getValueType(0);
     bool Wide = ValueType == MVT::i64;
     // Preserve compare then replacement as one allocated data tuple. For
-    // b64 each input is already a pair; the tuple therefore contains four words.
+    // b64 each input is already a pair; the tuple therefore contains four
+    // words.
     SDValue SeqOps[] = {
         CurDAG->getTargetConstant(Wide ? LGGPU::VGPR128RegClassID
-                                      : LGGPU::VGPR64RegClassID, DL, MVT::i32),
-        N->getOperand(2), CurDAG->getTargetConstant(Wide ? sublo64 : sub0, DL, MVT::i32),
-        N->getOperand(3), CurDAG->getTargetConstant(Wide ? subhi64 : sub1, DL, MVT::i32)};
+                                       : LGGPU::VGPR64RegClassID,
+                                  DL, MVT::i32),
+        N->getOperand(2),
+        CurDAG->getTargetConstant(Wide ? sublo64 : sub0, DL, MVT::i32),
+        N->getOperand(3),
+        CurDAG->getTargetConstant(Wide ? subhi64 : sub1, DL, MVT::i32)};
     SDValue Pair(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
-                                      Wide ? MVT::v4i32 : MVT::i64, SeqOps), 0);
-    SDValue Ops[] = {
-        CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
-        CurDAG->getRegister(LGGPU::S20, MVT::i32), Pair,
-        CurDAG->getTargetConstant(1, DL, MVT::i32),
-        CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
+                                        Wide ? MVT::v4i32 : MVT::i64, SeqOps),
+                 0);
+    SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
+                     N->getOperand(1),
+                     CurDAG->getRegister(LGGPU::S20, MVT::i32),
+                     Pair,
+                     CurDAG->getTargetConstant(1, DL, MVT::i32),
+                     CurDAG->getTargetConstant(0, DL, MVT::i32),
+                     N->getOperand(0)};
     auto *Result = CurDAG->getMachineNode(
-        Wide ? LGGPU::ATOMIC_V_FLAT_CMPSWAP_B64 : LGGPU::ATOMIC_V_FLAT_CMPSWAP_B32,
-        DL, CurDAG->getVTList(Wide ? EVT(MVT::v4i32) : EVT(MVT::i64),
-                              MVT::Other),
+        Wide ? LGGPU::ATOMIC_V_FLAT_CMPSWAP_B64
+             : LGGPU::ATOMIC_V_FLAT_CMPSWAP_B32,
+        DL,
+        CurDAG->getVTList(Wide ? EVT(MVT::v4i32) : EVT(MVT::i64), MVT::Other),
         Ops);
     CurDAG->setNodeMemRefs(Result, {Atomic->getMemOperand()});
     // The tied destination carries the whole compare/replacement tuple (the
     // hardware returns the old cell through the data operand), so only its low
     // word (b32) or low pair (b64) is the IR value.  Returning the tuple
     // directly is what needed a 64-bit def tied to a 128-bit operand before.
-    SDValue Old = CurDAG->getTargetExtractSubreg(
-        Wide ? sublo64 : sub0, DL, ValueType, SDValue(Result, 0));
+    SDValue Old = CurDAG->getTargetExtractSubreg(Wide ? sublo64 : sub0, DL,
+                                                 ValueType, SDValue(Result, 0));
     CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 0), Old);
     CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 1), SDValue(Result, 1));
     CurDAG->RemoveDeadNode(N);
@@ -74,18 +82,19 @@ bool LGGPUDAGToDAGISel::selectAtomic(SDNode *N) {
     auto *Atomic = cast<AtomicSDNode>(N);
     EVT ValueType = N->getValueType(0);
     if (ValueType != MVT::i32 &&
-        !(ValueType == MVT::i64 && (N->getOpcode() == ISD::ATOMIC_LOAD_ADD ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_SUB ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_XOR ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_AND ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_OR ||
-                                   N->getOpcode() == ISD::ATOMIC_SWAP ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_MIN ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_MAX ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_UMIN ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_UMAX ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_UINC_WRAP ||
-                                   N->getOpcode() == ISD::ATOMIC_LOAD_UDEC_WRAP)))
+        !(ValueType == MVT::i64 &&
+          (N->getOpcode() == ISD::ATOMIC_LOAD_ADD ||
+           N->getOpcode() == ISD::ATOMIC_LOAD_SUB ||
+           N->getOpcode() == ISD::ATOMIC_LOAD_XOR ||
+           N->getOpcode() == ISD::ATOMIC_LOAD_AND ||
+           N->getOpcode() == ISD::ATOMIC_LOAD_OR ||
+           N->getOpcode() == ISD::ATOMIC_SWAP ||
+           N->getOpcode() == ISD::ATOMIC_LOAD_MIN ||
+           N->getOpcode() == ISD::ATOMIC_LOAD_MAX ||
+           N->getOpcode() == ISD::ATOMIC_LOAD_UMIN ||
+           N->getOpcode() == ISD::ATOMIC_LOAD_UMAX ||
+           N->getOpcode() == ISD::ATOMIC_LOAD_UINC_WRAP ||
+           N->getOpcode() == ISD::ATOMIC_LOAD_UDEC_WRAP)))
       return false;
     // IR admission bounds the legacy path to singlethread monotonic; native
     // OpenCL additionally admits global/local i32 system-monotonic RMW. This
@@ -94,68 +103,70 @@ bool LGGPUDAGToDAGISel::selectAtomic(SDNode *N) {
     // Keep the pointer pair separate from the value/old result. The i64
     // path carries a complete data pair; i32 rows carry one word.
     SDLoc DL(N);
-    SDValue Ops[] = {
-        CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(1),
-        CurDAG->getRegister(LGGPU::S20, MVT::i32), N->getOperand(2),
-        CurDAG->getTargetConstant(1, DL, MVT::i32),
-        CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
+    SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
+                     N->getOperand(1),
+                     CurDAG->getRegister(LGGPU::S20, MVT::i32),
+                     N->getOperand(2),
+                     CurDAG->getTargetConstant(1, DL, MVT::i32),
+                     CurDAG->getTargetConstant(0, DL, MVT::i32),
+                     N->getOperand(0)};
     unsigned Opcode;
     switch (N->getOpcode()) {
     case ISD::ATOMIC_LOAD_ADD:
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_ADD_I64
-                                    : LGGPU::ATOMIC_V_FLAT_ADD_I32;
+                                     : LGGPU::ATOMIC_V_FLAT_ADD_I32;
       break;
     case ISD::ATOMIC_LOAD_SUB:
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_SUB_I64
-                                    : LGGPU::ATOMIC_V_FLAT_SUB_I32;
+                                     : LGGPU::ATOMIC_V_FLAT_SUB_I32;
       break;
     case ISD::ATOMIC_LOAD_UINC_WRAP:
       // The data operand is an unsigned wrap bound, not an amount.
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_INC_U64
-                                    : LGGPU::ATOMIC_V_FLAT_INC_U32;
+                                     : LGGPU::ATOMIC_V_FLAT_INC_U32;
       break;
     case ISD::ATOMIC_LOAD_UDEC_WRAP:
       // The data operand is an unsigned wrap bound, not an amount.
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_DEC_U64
-                                    : LGGPU::ATOMIC_V_FLAT_DEC_U32;
+                                     : LGGPU::ATOMIC_V_FLAT_DEC_U32;
       break;
     case ISD::ATOMIC_LOAD_XOR:
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_XOR_B64
-                                    : LGGPU::ATOMIC_V_FLAT_XOR_B32;
+                                     : LGGPU::ATOMIC_V_FLAT_XOR_B32;
       break;
     case ISD::ATOMIC_LOAD_AND:
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_AND_B64
-                                    : LGGPU::ATOMIC_V_FLAT_AND_B32;
+                                     : LGGPU::ATOMIC_V_FLAT_AND_B32;
       break;
     case ISD::ATOMIC_LOAD_OR:
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_OR_B64
-                                    : LGGPU::ATOMIC_V_FLAT_OR_B32;
+                                     : LGGPU::ATOMIC_V_FLAT_OR_B32;
       break;
     case ISD::ATOMIC_SWAP:
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_SWAP_B64
-                                    : LGGPU::ATOMIC_V_FLAT_SWAP_B32;
+                                     : LGGPU::ATOMIC_V_FLAT_SWAP_B32;
       break;
     case ISD::ATOMIC_LOAD_MIN:
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MIN_I64
-                                    : LGGPU::ATOMIC_V_FLAT_MIN_I32;
+                                     : LGGPU::ATOMIC_V_FLAT_MIN_I32;
       break;
     case ISD::ATOMIC_LOAD_MAX:
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MAX_I64
-                                    : LGGPU::ATOMIC_V_FLAT_MAX_I32;
+                                     : LGGPU::ATOMIC_V_FLAT_MAX_I32;
       break;
     case ISD::ATOMIC_LOAD_UMIN:
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MIN_U64
-                                    : LGGPU::ATOMIC_V_FLAT_MIN_U32;
+                                     : LGGPU::ATOMIC_V_FLAT_MIN_U32;
       break;
     case ISD::ATOMIC_LOAD_UMAX:
       Opcode = ValueType == MVT::i64 ? LGGPU::ATOMIC_V_FLAT_MAX_U64
-                                    : LGGPU::ATOMIC_V_FLAT_MAX_U32;
+                                     : LGGPU::ATOMIC_V_FLAT_MAX_U32;
       break;
-    default: llvm_unreachable("unexpected modelled atomic operation");
+    default:
+      llvm_unreachable("unexpected modelled atomic operation");
     }
     auto *Result = CurDAG->getMachineNode(
-        Opcode, DL,
-        CurDAG->getVTList(ValueType, MVT::Other), Ops);
+        Opcode, DL, CurDAG->getVTList(ValueType, MVT::Other), Ops);
     CurDAG->setNodeMemRefs(Result, {Atomic->getMemOperand()});
     ReplaceNode(N, Result);
     return true;
@@ -172,8 +183,8 @@ bool LGGPUDAGToDAGISel::selectLoadStore(SDNode *N) {
     SDLoc DL(N);
     EVT VT = N->getValueType(0);
     // The *memory* type is what carries the access width -- not the node's
-    // value type.  An i8/i16 load is promoted to i32 by the type legalizer, so a
-    // value-type check would accept `load i8` and then read four bytes (and
+    // value type.  An i8/i16 load is promoted to i32 by the type legalizer, so
+    // a value-type check would accept `load i8` and then read four bytes (and
     // `load i64`/`load double` used to reach the register allocator as an i64
     // value in a b32 load and abort in copyPhysReg).  The extension type picks
     // between the ZeroExt (`_u8`/`_u16`) and SignExt (`_i8`/`_i16`) rows: the
@@ -240,27 +251,37 @@ bool LGGPUDAGToDAGISel::selectLoadStore(SDNode *N) {
     // high half explicitly; labelling a b32 result i64 creates an invalid
     // scalar-to-tuple COPY after register allocation.
     bool ExtendPair = VT == MVT::i64 && Ld->getMemoryVT().getSizeInBits() <= 32;
-    SDVTList VTs = CurDAG->getVTList(ExtendPair ? EVT(MVT::i32) : VT, MVT::Other);
+    SDVTList VTs =
+        CurDAG->getVTList(ExtendPair ? EVT(MVT::i32) : VT, MVT::Other);
     MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL, VTs, Ops);
     CurDAG->setNodeMemRefs(Res, {Ld->getMemOperand()});
     if (ExtendPair) {
       SDValue Low(Res, 0);
       SDValue High;
       if (Ld->getExtensionType() == ISD::SEXTLOAD) {
-        SDValue Count(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
-            {Pred, CurDAG->getTargetConstant(31, DL, MVT::i32)}), 0);
-        High = SDValue(CurDAG->getMachineNode(LGGPU::V_SRA_B32, DL, MVT::i32,
-            {Pred, Low, Count, CurDAG->getTargetConstant(0, DL, MVT::i32),
-             CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
+        SDValue Count(CurDAG->getMachineNode(
+                          LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                          {Pred, CurDAG->getTargetConstant(31, DL, MVT::i32)}),
+                      0);
+        High = SDValue(
+            CurDAG->getMachineNode(
+                LGGPU::V_SRA_B32, DL, MVT::i32,
+                {Pred, Low, Count, CurDAG->getTargetConstant(0, DL, MVT::i32),
+                 CurDAG->getTargetConstant(0, DL, MVT::i32)}),
+            0);
       } else {
-        High = SDValue(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
-            {Pred, CurDAG->getTargetConstant(0, DL, MVT::i32)}), 0);
+        High = SDValue(CurDAG->getMachineNode(
+                           LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                           {Pred, CurDAG->getTargetConstant(0, DL, MVT::i32)}),
+                       0);
       }
       SDValue PairOps[] = {
-          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
-          Low, CurDAG->getTargetConstant(sub0, DL, MVT::i32),
-          High, CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
-      SDValue Pair(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, PairOps), 0);
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32), Low,
+          CurDAG->getTargetConstant(sub0, DL, MVT::i32), High,
+          CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      SDValue Pair(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                          MVT::i64, PairOps),
+                   0);
       CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 0), Pair);
       CurDAG->ReplaceAllUsesOfValueWith(SDValue(N, 1), SDValue(Res, 1));
       CurDAG->RemoveDeadNode(N);
@@ -305,9 +326,11 @@ bool LGGPUDAGToDAGISel::selectLoadStore(SDNode *N) {
       break;
     case MVT::v4i32:
     case MVT::v4f32:
-    // A pair of 64-bit lanes is the same 16-byte row: the wide-store merge in LGGPUWideLoad builds it when a kernel writes two longs per float4, and without this
-    // case the row falls through the switch and the pair is stored as two b64 rows (measured: store-only 3.2 GB/s at b32, 4.5 GB/s at b64, so the full width is
-    // worth chasing).
+    // A pair of 64-bit lanes is the same 16-byte row: the wide-store merge in
+    // LGGPUWideLoad builds it when a kernel writes two longs per float4, and
+    // without this case the row falls through the switch and the pair is stored
+    // as two b64 rows (measured: store-only 3.2 GB/s at b32, 4.5 GB/s at b64,
+    // so the full width is worth chasing).
     case MVT::v2i64:
     case MVT::v2f64:
       Opcode = LGGPU::STORE_V_FLAT_B128;
@@ -338,8 +361,7 @@ bool LGGPUDAGToDAGISel::selectLoadStore(SDNode *N) {
     SDValue Bl2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
     // Chain last, same convention as the load above.
     SDValue Ops[] = {Pred, Value, Addr, Scalar, Bl1, Bl2, Chain};
-    MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL,
-                                                MVT::Other, Ops);
+    MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL, MVT::Other, Ops);
     CurDAG->setNodeMemRefs(Res, {St->getMemOperand()});
     if (St->getAddressSpace() == 3 ||
         CurDAG->getMachineFunction().getFunction().hasFnAttribute(
@@ -352,7 +374,8 @@ bool LGGPUDAGToDAGISel::selectLoadStore(SDNode *N) {
       // completion rule must hold before an aliasing load.
       SDValue CheckOps[] = {CurDAG->getTargetConstant(15, DL, MVT::i32),
                             SDValue(Res, 0)};
-      SDNode *Check = CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps);
+      SDNode *Check =
+          CurDAG->getMachineNode(LGGPU::CHECK, DL, MVT::Other, CheckOps);
       ReplaceNode(N, Check);
     } else {
       ReplaceNode(N, Res);
@@ -382,18 +405,22 @@ bool LGGPUDAGToDAGISel::selectMMA8816Zero(SDNode *N) {
   case Intrinsic::lggpu_mma_8816_u8_u8_zero:
     Opcode = LGGPU::V_MMA_8816_U8_U8_I32;
     break;
-  default: break;
+  default:
+    break;
   }
   if (!Opcode)
     return false;
   SDLoc DL(N);
   SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
-                  N->getOperand(2), N->getOperand(3),
-                  CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
-                  CurDAG->getTargetConstant(0, DL, MVT::i32),
-                  CurDAG->getTargetConstant(0, DL, MVT::i32), N->getOperand(0)};
-  ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL,
-      CurDAG->getVTList(MVT::v4i32, MVT::Other), Ops));
+                   N->getOperand(2),
+                   N->getOperand(3),
+                   CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+                   CurDAG->getTargetConstant(0, DL, MVT::i32),
+                   CurDAG->getTargetConstant(0, DL, MVT::i32),
+                   N->getOperand(0)};
+  ReplaceNode(N,
+              CurDAG->getMachineNode(
+                  Opcode, DL, CurDAG->getVTList(MVT::v4i32, MVT::Other), Ops));
   return true;
 }
 
@@ -405,12 +432,23 @@ bool LGGPUDAGToDAGISel::selectScalarFlatLoad(SDNode *N, ConstantSDNode *ID) {
     return false;
   unsigned Opcode = 0;
   switch (ID->getZExtValue()) {
-  case Intrinsic::lggpu_load_scalar_flat_w1: Opcode = LGGPU::LOAD_S_FLAT_W1; break;
-  case Intrinsic::lggpu_load_scalar_flat_w2: Opcode = LGGPU::LOAD_S_FLAT_W2; break;
-  case Intrinsic::lggpu_load_scalar_flat_w4: Opcode = LGGPU::LOAD_S_FLAT_W4; break;
-  case Intrinsic::lggpu_load_scalar_flat_w8: Opcode = LGGPU::LOAD_S_FLAT_W8; break;
-  case Intrinsic::lggpu_load_scalar_flat_w16: Opcode = LGGPU::LOAD_S_FLAT_W16; break;
-  default: return false;
+  case Intrinsic::lggpu_load_scalar_flat_w1:
+    Opcode = LGGPU::LOAD_S_FLAT_W1;
+    break;
+  case Intrinsic::lggpu_load_scalar_flat_w2:
+    Opcode = LGGPU::LOAD_S_FLAT_W2;
+    break;
+  case Intrinsic::lggpu_load_scalar_flat_w4:
+    Opcode = LGGPU::LOAD_S_FLAT_W4;
+    break;
+  case Intrinsic::lggpu_load_scalar_flat_w8:
+    Opcode = LGGPU::LOAD_S_FLAT_W8;
+    break;
+  case Intrinsic::lggpu_load_scalar_flat_w16:
+    Opcode = LGGPU::LOAD_S_FLAT_W16;
+    break;
+  default:
+    return false;
   }
   SDLoc DL(N);
   SDValue Address = readFirstLaneI64(N->getOperand(2), DL);
@@ -418,7 +456,8 @@ bool LGGPUDAGToDAGISel::selectScalarFlatLoad(SDNode *N, ConstantSDNode *ID) {
                    CurDAG->getTargetConstant(0, DL, MVT::i32),
                    N->getOperand(0)};
   ReplaceNode(N, CurDAG->getMachineNode(
-      Opcode, DL, CurDAG->getVTList(N->getValueType(0), MVT::Other), Ops));
+                     Opcode, DL,
+                     CurDAG->getVTList(N->getValueType(0), MVT::Other), Ops));
   return true;
 }
 
@@ -426,85 +465,94 @@ bool LGGPUDAGToDAGISel::selectScalarFlatLoad(SDNode *N, ConstantSDNode *ID) {
 // tuple.  It belongs with the memory rows because the wide scalar load is what
 // defines the whole consecutive register group it reads.
 bool LGGPUDAGToDAGISel::selectExtractVectorElement(SDNode *N) {
-    // Wide scalar loads define the entire consecutive register group. A
-    // constant extraction chooses one real word, without narrowing the load.
-    if (N->getOperand(0).getValueType() == MVT::v8i32 ||
-        N->getOperand(0).getValueType() == MVT::v16i32)
-      if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
-        unsigned I = unsigned(Index->getZExtValue());
-        unsigned Width = N->getOperand(0).getValueType() == MVT::v8i32 ? 8 : 16;
-        const unsigned Parts[] = {sub0, sub1, sub2, sub3, sub4, sub5, sub6, sub7,
-                                  sub8, sub9, sub10, sub11, sub12, sub13, sub14, sub15};
-        if (I < Width) {
-          SDValue Word = CurDAG->getTargetExtractSubreg(
-              Parts[I], SDLoc(N), MVT::i32, N->getOperand(0));
-          ReplaceNode(N, Word.getNode());
-          return true;
-        }
+  // Wide scalar loads define the entire consecutive register group. A
+  // constant extraction chooses one real word, without narrowing the load.
+  if (N->getOperand(0).getValueType() == MVT::v8i32 ||
+      N->getOperand(0).getValueType() == MVT::v16i32)
+    if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+      unsigned I = unsigned(Index->getZExtValue());
+      unsigned Width = N->getOperand(0).getValueType() == MVT::v8i32 ? 8 : 16;
+      const unsigned Parts[] = {sub0,  sub1,  sub2,  sub3, sub4,  sub5,
+                                sub6,  sub7,  sub8,  sub9, sub10, sub11,
+                                sub12, sub13, sub14, sub15};
+      if (I < Width) {
+        SDValue Word = CurDAG->getTargetExtractSubreg(
+            Parts[I], SDLoc(N), MVT::i32, N->getOperand(0));
+        ReplaceNode(N, Word.getNode());
+        return true;
       }
-    // VGPR96 has three direct word subregisters, unlike the nested pair
-    // representation of VGPR128. Never widen this result to a fourth word.
-    if (N->getOperand(0).getValueType() == MVT::v3i32)
-      if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
-        unsigned I = unsigned(Index->getZExtValue());
-        if (I < 3) {
-          unsigned Parts[] = {sub0, sub1, sub2};
-          SDValue Word = CurDAG->getTargetExtractSubreg(
-              Parts[I], SDLoc(N), MVT::i32, N->getOperand(0));
-          ReplaceNode(N, Word.getNode());
-          return true;
-        }
+    }
+  // VGPR96 has three direct word subregisters, unlike the nested pair
+  // representation of VGPR128. Never widen this result to a fourth word.
+  if (N->getOperand(0).getValueType() == MVT::v3i32)
+    if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+      unsigned I = unsigned(Index->getZExtValue());
+      if (I < 3) {
+        unsigned Parts[] = {sub0, sub1, sub2};
+        SDValue Word = CurDAG->getTargetExtractSubreg(
+            Parts[I], SDLoc(N), MVT::i32, N->getOperand(0));
+        ReplaceNode(N, Word.getNode());
+        return true;
       }
-    if (N->getOperand(0).getValueType() == MVT::v4i32 ||
-        N->getOperand(0).getValueType() == MVT::v4f32)
-      if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
-        unsigned I = unsigned(Index->getZExtValue());
-        if (I < 4) {
-          SDLoc DL(N);
-          SDValue Pair = CurDAG->getTargetExtractSubreg(
-              I < 2 ? sublo64 : subhi64, DL, MVT::i64, N->getOperand(0));
-          SDValue Word = CurDAG->getTargetExtractSubreg(
-              I & 1 ? sub1 : sub0, DL, N->getValueType(0), Pair);
-          ReplaceNode(N, Word.getNode());
-          return true;
-        }
+    }
+  if (N->getOperand(0).getValueType() == MVT::v4i32 ||
+      N->getOperand(0).getValueType() == MVT::v4f32)
+    if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+      unsigned I = unsigned(Index->getZExtValue());
+      if (I < 4) {
+        SDLoc DL(N);
+        SDValue Pair = CurDAG->getTargetExtractSubreg(
+            I < 2 ? sublo64 : subhi64, DL, MVT::i64, N->getOperand(0));
+        SDValue Word = CurDAG->getTargetExtractSubreg(I & 1 ? sub1 : sub0, DL,
+                                                      N->getValueType(0), Pair);
+        ReplaceNode(N, Word.getNode());
+        return true;
       }
-    return false;
+    }
+  return false;
 }
 
 // Moved out of Select(): the four-register window a <4 x i32> or <4 x f32>
 // value is built from.  REG_SEQUENCE, not a splat: MMA reads consecutive words.
 bool LGGPUDAGToDAGISel::selectBuildVector(SDNode *N) {
-    // Construct a real four-register window, including repeated elements.
-    // A splat cannot alias one physical word: MMA reads consecutive words.
-    //
-    // v4f32 takes the same route: the words go in bitcast so the REG_SEQUENCE stays in the integer domain, and the quad is bitcast back on the way out
-    // (BITCAST v4i32 <-> v4f32 is Legal).  Without this case a `store <4 x float>` whose value is four computed scalars falls through, and the store is split
-    // into four word stores during type legalisation -- which is why a kernel that computes its output could never reach STORE_V_FLAT_B128 while a pure copy
-    // could.
-    const bool AsFloat = N->getValueType(0) == MVT::v4f32;
-    if (N->getValueType(0) != MVT::v4i32 && !AsFloat)
-      return false;
-    SDLoc DL(N);
-    // No bitcast on the way in: an f32 and an i32 are both one 32-bit word, and a leftover `bitcast f32 -> i32` is not a node this backend selects (it aborts in
-    // InstrEmitter with "This target-independent node should have been selected!").
-    auto Word = [&](unsigned I) -> SDValue { return N->getOperand(I); };
-    SDValue Pairs[2];
-    for (unsigned I = 0; I != 2; ++I) {
-      SDValue Ops[] = {
-          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
-          Word(2*I), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
-          Word(2*I+1), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
-      Pairs[I] = SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE,
-                                              DL, MVT::i64, Ops), 0);
-    }
+  // Construct a real four-register window, including repeated elements.
+  // A splat cannot alias one physical word: MMA reads consecutive words.
+  //
+  // v4f32 takes the same route: the words go in bitcast so the REG_SEQUENCE
+  // stays in the integer domain, and the quad is bitcast back on the way out
+  // (BITCAST v4i32 <-> v4f32 is Legal).  Without this case a `store <4 x
+  // float>` whose value is four computed scalars falls through, and the store
+  // is split into four word stores during type legalisation -- which is why a
+  // kernel that computes its output could never reach STORE_V_FLAT_B128 while a
+  // pure copy could.
+  const bool AsFloat = N->getValueType(0) == MVT::v4f32;
+  if (N->getValueType(0) != MVT::v4i32 && !AsFloat)
+    return false;
+  SDLoc DL(N);
+  // No bitcast on the way in: an f32 and an i32 are both one 32-bit word, and a
+  // leftover `bitcast f32 -> i32` is not a node this backend selects (it aborts
+  // in InstrEmitter with "This target-independent node should have been
+  // selected!").
+  auto Word = [&](unsigned I) -> SDValue { return N->getOperand(I); };
+  SDValue Pairs[2];
+  for (unsigned I = 0; I != 2; ++I) {
     SDValue Ops[] = {
-        CurDAG->getTargetConstant(LGGPU::VGPR128RegClassID, DL, MVT::i32),
-        Pairs[0], CurDAG->getTargetConstant(sublo64, DL, MVT::i32),
-        Pairs[1], CurDAG->getTargetConstant(subhi64, DL, MVT::i32)};
-    // The quad is built directly in the destination type: a `bitcast <4 x i32> -> <4 x f32>` left in the DAG is not a node this backend selects.
-    EVT QuadTy = AsFloat ? EVT(MVT::v4f32) : EVT(MVT::v4i32);
-    SDValue Quad(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, QuadTy, Ops), 0);
-    ReplaceNode(N, Quad.getNode());
-    return true;
+        CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+        Word(2 * I), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+        Word(2 * I + 1), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+    Pairs[I] = SDValue(
+        CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, Ops),
+        0);
+  }
+  SDValue Ops[] = {
+      CurDAG->getTargetConstant(LGGPU::VGPR128RegClassID, DL, MVT::i32),
+      Pairs[0], CurDAG->getTargetConstant(sublo64, DL, MVT::i32), Pairs[1],
+      CurDAG->getTargetConstant(subhi64, DL, MVT::i32)};
+  // The quad is built directly in the destination type: a `bitcast <4 x i32> ->
+  // <4 x f32>` left in the DAG is not a node this backend selects.
+  EVT QuadTy = AsFloat ? EVT(MVT::v4f32) : EVT(MVT::v4i32);
+  SDValue Quad(
+      CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, QuadTy, Ops), 0);
+  ReplaceNode(N, Quad.getNode());
+  return true;
 }

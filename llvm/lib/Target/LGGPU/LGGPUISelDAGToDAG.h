@@ -21,8 +21,8 @@
 #ifndef LLVM_LIB_TARGET_LGGPU_LGGPUISELDAGTODAG_H
 #define LLVM_LIB_TARGET_LGGPU_LGGPUISELDAGTODAG_H
 
-#include "LGGPUTargetMachine.h"
 #include "LGGPUSelectionDAGInfo.h"
+#include "LGGPUTargetMachine.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
 #include "llvm/CodeGen/SelectionDAGNodes.h"
 
@@ -32,8 +32,7 @@ class LGGPUDAGToDAGISel : public SelectionDAGISel {
 public:
   LGGPUDAGToDAGISel() = delete;
 
-  explicit LGGPUDAGToDAGISel(LGGPUTargetMachine &TM)
-      : SelectionDAGISel(TM) {}
+  explicit LGGPUDAGToDAGISel(LGGPUTargetMachine &TM) : SelectionDAGISel(TM) {}
 
 private:
   // Include the auto-generated selector.
@@ -45,7 +44,8 @@ private:
   // TrueValue names the requested integer representation (1 or 0xffff).
   bool selectScalarCompare(SDNode *N, SDValue LHS, SDValue RHS,
                            ISD::CondCode CC, uint32_t TrueValue);
-  bool selectScalarBitCompare(SDNode *N, SDValue Word, SDValue Index, bool Clear);
+  bool selectScalarBitCompare(SDNode *N, SDValue Word, SDValue Index,
+                              bool Clear);
 
   // A boolean DAG expression denotes one bit per lane, not one numeric bit.
   SDValue booleanMask(SDValue Value, const SDLoc &DL);
@@ -73,8 +73,8 @@ private:
   bool selectLoadStore(SDNode *N);
   bool selectBranch(SDNode *N);
   bool selectSelectCC(SDNode *N);
-  void selectBFE(SDNode *N, unsigned Opcode, SDValue Value,
-                 SDValue Offset, unsigned Width);
+  void selectBFE(SDNode *N, unsigned Opcode, SDValue Value, SDValue Offset,
+                 unsigned Width);
   bool selectScalarFlatLoad(SDNode *N, ConstantSDNode *ID);
   bool selectMMA8816Zero(SDNode *N);
   bool selectIntrinsicWithChain(SDNode *N);

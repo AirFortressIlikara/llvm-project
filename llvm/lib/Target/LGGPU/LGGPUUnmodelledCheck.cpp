@@ -27,11 +27,12 @@
 //
 // The check runs from LGGPUPassConfig::addIRPasses before instruction
 // selection and its type legalizer. Generic IR preparation can still follow
-// this hook; the input here is not necessarily the source IR as written.  It reports one clean line and exits
-// with status 1 -- deliberately `report_fatal_error(..., GenCrashDiag=false)`
-// instead of `emitError` plus an assertion: during codegen a diagnostic handler
-// is installed that records errors without stopping, which is why the existing
-// stack-argument diagnostic still ends in `UNREACHABLE executed at ...`.
+// this hook; the input here is not necessarily the source IR as written.  It
+// reports one clean line and exits with status 1 -- deliberately
+// `report_fatal_error(..., GenCrashDiag=false)` instead of `emitError` plus an
+// assertion: during codegen a diagnostic handler is installed that records
+// errors without stopping, which is why the existing stack-argument diagnostic
+// still ends in `UNREACHABLE executed at ...`.
 //
 // Before checking, expand generic i16/half casts through exact i32/f32
 // intermediates. The legacy native rows remain unselected. Report these IR
@@ -56,7 +57,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "LGGPU.h"
-#include <cstdlib>
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/IR/Constants.h"
@@ -65,14 +65,15 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
-#include "llvm/IR/Operator.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
+#include <cstdlib>
 
 using namespace llvm;
 
@@ -95,9 +96,12 @@ const BlockAddress *llvm::getLGGPUIndirectBlockAddress(const Value *V) {
   if (const auto *BA = dyn_cast<BlockAddress>(V))
     return BA;
   if (const auto *Op = dyn_cast<Operator>(V))
-    if ((Op->getOpcode() == Instruction::PtrToInt && V->getType()->isIntegerTy(64)) ||
-        (Op->getOpcode() == Instruction::IntToPtr && Op->getOperand(0)->getType()->isIntegerTy(64)) ||
-        (Op->getOpcode() == Instruction::BitCast && V->getType()->isPointerTy() &&
+    if ((Op->getOpcode() == Instruction::PtrToInt &&
+         V->getType()->isIntegerTy(64)) ||
+        (Op->getOpcode() == Instruction::IntToPtr &&
+         Op->getOperand(0)->getType()->isIntegerTy(64)) ||
+        (Op->getOpcode() == Instruction::BitCast &&
+         V->getType()->isPointerTy() &&
          Op->getOperand(0)->getType()->isPointerTy()))
       return getLGGPUIndirectBlockAddress(Op->getOperand(0));
   if (const auto *Call = dyn_cast<CallInst>(V))
@@ -194,11 +198,11 @@ bool isModelledF64Use(const Instruction &I) {
       case Intrinsic::sqrt:
         // This row is not correctly rounded. Require the complete fast
         // contract and IEEE input mode: this row preserves subnormal inputs.
-        // A function requesting input FTZ needs explicit flushing; ordinary sqrt
-        // must keep failing by name rather than silently losing precision.
+        // A function requesting input FTZ needs explicit flushing; ordinary
+        // sqrt must keep failing by name rather than silently losing precision.
         return CI->isFast() &&
-               I.getFunction()->getDenormalMode(APFloat::IEEEdouble())
-                   .Input == DenormalMode::IEEE;
+               I.getFunction()->getDenormalMode(APFloat::IEEEdouble()).Input ==
+                   DenormalMode::IEEE;
       case Intrinsic::fabs:
       case Intrinsic::fma:
       case Intrinsic::minnum:
@@ -219,8 +223,9 @@ bool isModelledF64Use(const Instruction &I) {
 
 // Only the integer consumer is accepted here: nonfinite inputs are poison
 // at fptosi. For finite f32 x, double(x)+0.5 is normal or zero; cancellation
-// near -0.5 has a smallest nonzero spacing of 2^-25, far above double denormals.
-// Thus this exact half-up idiom needs no input-FTZ request for its FLOOR.
+// near -0.5 has a smallest nonzero spacing of 2^-25, far above double
+// denormals. Thus this exact half-up idiom needs no input-FTZ request for its
+// FLOOR.
 bool isWidenedHalfUpFloor(const CallInst &CI) {
   if (!CI.hasOneUse())
     return false;
@@ -247,9 +252,12 @@ bool isModelledHalfCast(const CastInst &CI) {
   Type *Src = CI.getSrcTy();
   Type *Dst = CI.getDestTy();
   switch (CI.getOpcode()) {
-  case Instruction::FPTrunc: return Src->isFloatTy() && Dst->isHalfTy();
-  case Instruction::FPExt:   return Src->isHalfTy() && Dst->isFloatTy();
-  default:                   return false;
+  case Instruction::FPTrunc:
+    return Src->isFloatTy() && Dst->isHalfTy();
+  case Instruction::FPExt:
+    return Src->isHalfTy() && Dst->isFloatTy();
+  default:
+    return false;
   }
 }
 
@@ -260,10 +268,13 @@ bool isHalfIntegerCast(const CastInst &CI) {
   Type *Dst = CI.getDestTy();
   switch (CI.getOpcode()) {
   case Instruction::SIToFP:
-  case Instruction::UIToFP:  return Src->isIntegerTy(16) && Dst->isHalfTy();
+  case Instruction::UIToFP:
+    return Src->isIntegerTy(16) && Dst->isHalfTy();
   case Instruction::FPToSI:
-  case Instruction::FPToUI:  return Src->isHalfTy() && Dst->isIntegerTy(16);
-  default:                   return false;
+  case Instruction::FPToUI:
+    return Src->isHalfTy() && Dst->isIntegerTy(16);
+  default:
+    return false;
   }
 }
 
@@ -289,8 +300,9 @@ bool isModelledF16Use(const Instruction &I) {
   if (const auto *CI = dyn_cast<CallInst>(&I)) {
     if (CI->getCalledFunction() &&
         CI->getCalledFunction()->getIntrinsicID() == Intrinsic::fptrunc_round &&
-        CI->getType()->isHalfTy() && CI->getArgOperand(0)->getType()->isFloatTy() &&
-        CI->hasNoNaNs() && CI->hasNoInfs()) {
+        CI->getType()->isHalfTy() &&
+        CI->getArgOperand(0)->getType()->isFloatTy() && CI->hasNoNaNs() &&
+        CI->hasNoInfs()) {
       if (auto *MD = dyn_cast<MetadataAsValue>(CI->getArgOperand(1)))
         if (auto *Mode = dyn_cast<MDString>(MD->getMetadata()))
           return Mode->getString() == "round.towardzero";
@@ -307,8 +319,8 @@ bool isModelledF16Use(const Instruction &I) {
 /// True if the instruction only moves i16 bit patterns or is the narrow-value
 /// idiom the backend already models.
 ///
-/// A 16-bit value lives in the low half of a 32-bit register, so moving one is a
-/// 32-bit register move.  `trunc` into i16 and `sext`/`zext` out of it are
+/// A 16-bit value lives in the low half of a 32-bit register, so moving one is
+/// a 32-bit register move.  `trunc` into i16 and `sext`/`zext` out of it are
 /// modelled too: the existing tests reach them through
 /// `trunc i32 -> i16; sext i16 -> i32` and through `load i16` plus a widening
 /// cast, and refusing those here would break shapes that already compile.
@@ -332,15 +344,15 @@ bool isModelledI16Use(const Instruction &I) {
   if (isa<ICmpInst>(I))
     return true;
   // Half-width arithmetic promotes to the 32-bit ALU: the DAG type legalizer
-  // widens the operands, runs the i32 row and truncates the result, which is what
-  // the ISA can actually do (it has no half-word rows).  Refusing it here left
-  // non-power-of-two constant division unexpressible -- `ncols / 96` in the fp32
-  // kernel became a 16-bit mulhi and was rejected, forcing a
+  // widens the operands, runs the i32 row and truncates the result, which is
+  // what the ISA can actually do (it has no half-word rows).  Refusing it here
+  // left non-power-of-two constant division unexpressible -- `ncols / 96` in
+  // the fp32 kernel became a 16-bit mulhi and was rejected, forcing a
   // subtraction loop in the generator to work around a backend gap.
-  // Division and remainder are admitted only with a constant divisor: the constant
-  // form expands inline to a multiply-high sequence, while a variable divisor has
-  // no hardware row and would expand to an unavailable libcall ("no libcall
-  // available for sdiv"), so it is named here instead.
+  // Division and remainder are admitted only with a constant divisor: the
+  // constant form expands inline to a multiply-high sequence, while a variable
+  // divisor has no hardware row and would expand to an unavailable libcall ("no
+  // libcall available for sdiv"), so it is named here instead.
   if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
     switch (BO->getOpcode()) {
     case Instruction::UDiv:
@@ -394,8 +406,8 @@ bool touchesF64(const Instruction &I) {
 /// widths, the ordered/unordered ones included, and the readings this rests on
 /// are measured on the target (see `fcmpRowsForCC` in the selector and the KCD
 /// rows under `test/Phase2/`).  No fast-math flag is needed to choose a row:
-/// `fcmp olt` and `fcmp nnan olt` select the same `v_cmp_lt_f32`, and `fcmp ult`
-/// selects `v_cmp_nge_f32`, which is what "unordered or less" means.
+/// `fcmp olt` and `fcmp nnan olt` select the same `v_cmp_lt_f32`, and `fcmp
+/// ult` selects `v_cmp_nge_f32`, which is what "unordered or less" means.
 ///
 /// The limit that remains is the *consumer*: the compare's per-lane mask can be
 /// handed to `czb` or, for f32, to `v_select_b32`, but there is no way to turn
@@ -404,8 +416,8 @@ bool touchesF64(const Instruction &I) {
 /// select row at all -- `v_select_b32` is the only select in the catalogue --
 /// so an f64 comparison is modelled as a branch condition only.
 enum class F32Compare {
-  Modelled,        // used directly as a branch (or, for f32, select) condition
-  NotACondition,   // f32: the i1 is used for something else
+  Modelled,      // used directly as a branch (or, for f32, select) condition
+  NotACondition, // f32: the i1 is used for something else
   WideNotACondition, // f64/f16: anything but a branch condition
 };
 
@@ -476,8 +488,8 @@ I16Compare classifyI16Compare(const Instruction &I) {
 /// constant), and the per-lane result is only ever consumed by the branch
 /// idiom -- there is no way to turn it back into an i1 value.
 enum class FpClassTest {
-  Modelled,   // f16/f32/f64 value, used directly as a branch condition
-  NotABranch, // the i1 is used for something else
+  Modelled,         // f16/f32/f64 value, used directly as a branch condition
+  NotABranch,       // the i1 is used for something else
   NotSupportedType, // the tested value is not f16/f32/f64
 };
 
@@ -487,10 +499,9 @@ FpClassTest classifyFpClass(const Instruction &I) {
     return FpClassTest::Modelled;
   if (CI->getCalledFunction()->getIntrinsicID() != Intrinsic::is_fpclass)
     return FpClassTest::Modelled;
-  if (CI->arg_size() != 2 ||
-      (!CI->getArgOperand(0)->getType()->isFloatTy() &&
-       !CI->getArgOperand(0)->getType()->isHalfTy() &&
-       !CI->getArgOperand(0)->getType()->isDoubleTy()))
+  if (CI->arg_size() != 2 || (!CI->getArgOperand(0)->getType()->isFloatTy() &&
+                              !CI->getArgOperand(0)->getType()->isHalfTy() &&
+                              !CI->getArgOperand(0)->getType()->isDoubleTy()))
     return FpClassTest::NotSupportedType;
   if (!CI->hasOneUse())
     return FpClassTest::NotABranch;
@@ -515,19 +526,82 @@ FpClassTest classifyFpClass(const Instruction &I) {
 static const StringSet<> &refusedLibcallNames() {
   static const StringSet<> Names = {
       // Plain C names the front end emits for libm calls.
-      "sqrtf", "sqrt", "sinf", "sin", "cosf", "cos", "tanf", "tan", "expf",
-      "exp", "exp2f", "exp2", "logf", "log", "log2f", "log2", "powf", "pow",
-      "fabsf", "fabs", "floorf", "floor", "ceilf", "ceil", "truncf", "trunc",
-      "roundf", "round", "rintf", "rint", "fmaf", "fma", "fminf", "fmin",
-      "fmaxf", "fmax", "copysignf", "copysign", "ldexpf", "ldexp", "frexpf",
-      "frexp", "modff", "modf", "nanf", "nan",
+      "sqrtf",
+      "sqrt",
+      "sinf",
+      "sin",
+      "cosf",
+      "cos",
+      "tanf",
+      "tan",
+      "expf",
+      "exp",
+      "exp2f",
+      "exp2",
+      "logf",
+      "log",
+      "log2f",
+      "log2",
+      "powf",
+      "pow",
+      "fabsf",
+      "fabs",
+      "floorf",
+      "floor",
+      "ceilf",
+      "ceil",
+      "truncf",
+      "trunc",
+      "roundf",
+      "round",
+      "rintf",
+      "rint",
+      "fmaf",
+      "fma",
+      "fminf",
+      "fmin",
+      "fmaxf",
+      "fmax",
+      "copysignf",
+      "copysign",
+      "ldexpf",
+      "ldexp",
+      "frexpf",
+      "frexp",
+      "modff",
+      "modf",
+      "nanf",
+      "nan",
       // The libcall spellings SelectionDAG substitutes for the same operations
       // when they arrive as intrinsics instead of calls.
-      "fsqrt", "fsin", "fcos", "ftan", "fexp", "fexp2", "flog", "flog2",
-      "flog10", "fpow", "ffloor", "fceil", "ftrunc", "fround", "frint",
-      "froundeven", "frem", "fmod", "fma", "fcopysign", "fminnum", "fmaxnum",
+      "fsqrt",
+      "fsin",
+      "fcos",
+      "ftan",
+      "fexp",
+      "fexp2",
+      "flog",
+      "flog2",
+      "flog10",
+      "fpow",
+      "ffloor",
+      "fceil",
+      "ftrunc",
+      "fround",
+      "frint",
+      "froundeven",
+      "frem",
+      "fmod",
+      "fma",
+      "fcopysign",
+      "fminnum",
+      "fmaxnum",
       // Integer libcalls this target has no sequence for.
-      "memcpy", "memmove", "memset", "bcmp", "stpcpy",
+      "memcpy",
+      "memmove",
+      "memset",
+      "bcmp",
+      "stpcpy",
   };
   return Names;
 }
@@ -550,10 +624,21 @@ static bool isModelledIntrinsicName(StringRef Name) {
     return true;
   static const char *const Modelled[] = {
       // Floating point: lowered by the selector or by LowerOperation.
-      "llvm.fabs.", "llvm.fma.", "llvm.fmuladd.", "llvm.minnum.",
-      "llvm.maxnum.", "llvm.floor.", "llvm.ceil.", "llvm.trunc.",
-      "llvm.roundeven.", "llvm.sqrt.", "llvm.fptrunc.round.",
-      "llvm.is.fpclass.", "llvm.frexp.", "llvm.ldexp.", "llvm.copysign.",
+      "llvm.fabs.",
+      "llvm.fma.",
+      "llvm.fmuladd.",
+      "llvm.minnum.",
+      "llvm.maxnum.",
+      "llvm.floor.",
+      "llvm.ceil.",
+      "llvm.trunc.",
+      "llvm.roundeven.",
+      "llvm.sqrt.",
+      "llvm.fptrunc.round.",
+      "llvm.is.fpclass.",
+      "llvm.frexp.",
+      "llvm.ldexp.",
+      "llvm.copysign.",
       "llvm.canonicalize.",
       // Approximate-only rows.  The selector refuses these without
       // `approximate-funcs` (LGGPUISelDAGToDAG.cpp), so an exact request has to
@@ -561,21 +646,49 @@ static bool isModelledIntrinsicName(StringRef Name) {
       // "Cannot select" -- which is what the unsupported corpus asserts.  Do
       // not move them here to a name that the expected diagnostic does not
       // contain.
-      "llvm.exp2.", "llvm.log2.",
+      "llvm.exp2.",
+      "llvm.log2.",
       // Integer: min/max/abs, bit counting, funnel shifts, byte reversal.
-      "llvm.smin.", "llvm.smax.", "llvm.umin.", "llvm.umax.", "llvm.abs.",
-      "llvm.ctlz.", "llvm.cttz.", "llvm.ctpop.", "llvm.fshl.", "llvm.fshr.",
-      "llvm.bitreverse.", "llvm.bswap.",
-      "llvm.sadd.sat.", "llvm.uadd.sat.", "llvm.ssub.sat.", "llvm.usub.sat.",
+      "llvm.smin.",
+      "llvm.smax.",
+      "llvm.umin.",
+      "llvm.umax.",
+      "llvm.abs.",
+      "llvm.ctlz.",
+      "llvm.cttz.",
+      "llvm.ctpop.",
+      "llvm.fshl.",
+      "llvm.fshr.",
+      "llvm.bitreverse.",
+      "llvm.bswap.",
+      "llvm.sadd.sat.",
+      "llvm.uadd.sat.",
+      "llvm.ssub.sat.",
+      "llvm.usub.sat.",
       // Structural intrinsics: consumed by IR preparation or by the operand
       // rules below, never by the call lowering.
-      "llvm.memcpy", "llvm.memmove", "llvm.memset", "llvm.lifetime",
-      "llvm.assume", "llvm.prefetch", "llvm.experimental.noalias",
-      "llvm.experimental.lifetime", "llvm.invariant", "llvm.donothing",
-      "llvm.stacksave", "llvm.stackrestore", "llvm.var.annotation",
-      "llvm.ptr.annotation", "llvm.annotation", "llvm.objectsize",
-      "llvm.threadlocal.address", "llvm.trap", "llvm.debugtrap",
-      "llvm.expect", "llvm.sideeffect", "llvm.load.relative",
+      "llvm.memcpy",
+      "llvm.memmove",
+      "llvm.memset",
+      "llvm.lifetime",
+      "llvm.assume",
+      "llvm.prefetch",
+      "llvm.experimental.noalias",
+      "llvm.experimental.lifetime",
+      "llvm.invariant",
+      "llvm.donothing",
+      "llvm.stacksave",
+      "llvm.stackrestore",
+      "llvm.var.annotation",
+      "llvm.ptr.annotation",
+      "llvm.annotation",
+      "llvm.objectsize",
+      "llvm.threadlocal.address",
+      "llvm.trap",
+      "llvm.debugtrap",
+      "llvm.expect",
+      "llvm.sideeffect",
+      "llvm.load.relative",
   };
   for (const char *Prefix : Modelled)
     if (Name.starts_with(Prefix))
@@ -596,8 +709,8 @@ public:
     // Name the operation, and for a call name the callee: "call" alone says
     // nothing about which intrinsic was refused.  An indirect call has no
     // callee function to name -- dereferencing getCalledFunction() there was a
-    // null dereference (SIGSEGV) rather than a diagnostic, so say "indirect" and
-    // leave the operand to the caller's message.
+    // null dereference (SIGSEGV) rather than a diagnostic, so say "indirect"
+    // and leave the operand to the caller's message.
     if (const auto *CI = dyn_cast<CallInst>(&I))
       if (const Function *Callee = CI->getCalledFunction())
         OS << "call to " << Callee->getName();
@@ -711,7 +824,8 @@ public:
           if (refusedLibcallNames().count(Callee->getName()))
             fail(I, F, "phase 2 has no libcall for this name: ");
           if (!Callee->isDeclaration())
-            fail(I, F, "phase 2 has no call row, this call needs a callee body: ");
+            fail(I, F,
+                 "phase 2 has no call row, this call needs a callee body: ");
         }
       }
       // An i1 return value has no register: the return convention assigns a
@@ -732,7 +846,9 @@ public:
           for (unsigned Index = 0; Index != IB->getNumDestinations(); ++Index)
             Listed |= IB->getDestination(Index) == BA->getBasicBlock();
         if (!Listed)
-          fail(I, F, "indirectbr requires an explicitly uniform local blockaddress target: ");
+          fail(I, F,
+               "indirectbr requires an explicitly uniform local blockaddress "
+               "target: ");
       }
       // This i64 condition/value-select shape has no validated lowering.
       // Native scalar64 equality also retained a seeded ordinary destination
@@ -746,8 +862,10 @@ public:
                 !(isa<Constant>(Compare->getOperand(0)) &&
                   isa<Constant>(Compare->getOperand(1)))) {
               const auto *True = dyn_cast<ConstantInt>(Select->getTrueValue());
-              const auto *False = dyn_cast<ConstantInt>(Select->getFalseValue());
-              if (True && True->getZExtValue() == 0xffff && False && False->isZero())
+              const auto *False =
+                  dyn_cast<ConstantInt>(Select->getFalseValue());
+              if (True && True->getZExtValue() == 0xffff && False &&
+                  False->isZero())
                 fail(I, F, "i64 comparison mask select is not modelled: ");
             }
       if (const auto *Call = dyn_cast<CallInst>(&I))
@@ -757,8 +875,11 @@ public:
             if (!isa<ConstantInt>(Call->getArgOperand(0)) || !Index ||
                 Index->getParent() != Call->getParent() ||
                 !Index->getCalledFunction() ||
-                Index->getCalledFunction()->getIntrinsicID() != Intrinsic::lggpu_read_first_lane)
-              fail(I, F, "SGPR word extraction requires a literal pair and same-block first-lane index: ");
+                Index->getCalledFunction()->getIntrinsicID() !=
+                    Intrinsic::lggpu_read_first_lane)
+              fail(I, F,
+                   "SGPR word extraction requires a literal pair and "
+                   "same-block first-lane index: ");
           }
       if (const auto *Call = dyn_cast<CallInst>(&I))
         if (const Function *Callee = Call->getCalledFunction())
@@ -766,8 +887,11 @@ public:
             const auto *Data = dyn_cast<CallInst>(Call->getArgOperand(0));
             if (!Data || Data->getParent() != Call->getParent() ||
                 !Data->getCalledFunction() ||
-                Data->getCalledFunction()->getIntrinsicID() != Intrinsic::lggpu_read_first_lane)
-              fail(I, F, "legacy immediate equality requires same-block first-lane data: ");
+                Data->getCalledFunction()->getIntrinsicID() !=
+                    Intrinsic::lggpu_read_first_lane)
+              fail(I, F,
+                   "legacy immediate equality requires same-block first-lane "
+                   "data: ");
           }
       if (const auto *Call = dyn_cast<CallInst>(&I))
         if (const Function *Callee = Call->getCalledFunction())
@@ -776,20 +900,27 @@ public:
               const auto *Data = dyn_cast<CallInst>(Operand.get());
               if (!Data || Data->getParent() != Call->getParent() ||
                   !Data->getCalledFunction() ||
-                  Data->getCalledFunction()->getIntrinsicID() != Intrinsic::lggpu_read_first_lane)
-                fail(I, F, "legacy inequality requires same-block first-lane operands: ");
+                  Data->getCalledFunction()->getIntrinsicID() !=
+                      Intrinsic::lggpu_read_first_lane)
+                fail(I, F,
+                     "legacy inequality requires same-block first-lane "
+                     "operands: ");
             }
       if (const auto *Call = dyn_cast<CallInst>(&I))
         if (const Function *Callee = Call->getCalledFunction())
           if (Callee->getIntrinsicID() == Intrinsic::lggpu_atomic_sm_rsub_i32)
-            fail(I, F, "unmodelled LGGPU intrinsic (SM RSUB expansion requires lggpu-single-active-lane): ");
+            fail(I, F,
+                 "unmodelled LGGPU intrinsic (SM RSUB expansion requires "
+                 "lggpu-single-active-lane): ");
       // Unknown target operations fail by name rather than becoming a
       // library call. Register each supported intrinsic explicitly here.
       if (const auto *CI = dyn_cast<CallInst>(&I))
         if (const Function *Callee = CI->getCalledFunction())
           if (Callee->getName().starts_with("llvm.lggpu.") &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_sm_cmpswap_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_sm_cmpswap_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_sm_cmpswap_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_sm_cmpswap_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_sm_and_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_sm_or_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_sm_xor_i32 &&
@@ -817,8 +948,10 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_sm_i64 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_perm_sm_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_bperm_sm_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_sm_swizzle_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_store_sm_swizzle_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_sm_swizzle_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_store_sm_swizzle_i64 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_sm_i64 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_sm_u8 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_sm_i8 &&
@@ -839,44 +972,82 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_i16 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_b8 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_b16 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_add_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_inc_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_dec_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_sub_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_smin_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_smax_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_umin_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_umax_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_swap_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_and_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_or_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_xor_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_buffer_descriptor64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_buffer_descriptor_row &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_flat_w8 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_flat_w16 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_buffer_w8 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_buffer_w16 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_buffer_w4 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_buffer_w1 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_buffer_w2 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_flat_w4 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_flat_w1 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_scalar_flat_w2 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_cmpswap_i64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_cmpswap_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_add_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_inc_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_dec_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_sub_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_smin_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_smax_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_umin_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_umax_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_swap_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_and_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_or_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_atomic_buffer_xor_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_add_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_inc_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_dec_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_sub_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_smin_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_smax_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_umin_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_umax_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_swap_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_and_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_or_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_xor_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_buffer_descriptor64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_buffer_descriptor_row &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_scalar_flat_w8 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_scalar_flat_w16 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_scalar_buffer_w8 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_scalar_buffer_w16 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_scalar_buffer_w4 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_scalar_buffer_w1 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_scalar_buffer_w2 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_scalar_flat_w4 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_scalar_flat_w1 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_scalar_flat_w2 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_cmpswap_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_cmpswap_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_add_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_inc_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_dec_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_sub_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_smin_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_smax_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_umin_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_umax_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_swap_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_and_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_or_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_atomic_buffer_xor_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_b128 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_b96 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_b64 &&
@@ -885,28 +1056,44 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_getreg &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_getsgpr &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_fmtdesc_c1 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_buffer_descriptor16 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_buffer_fmtdesc_c1 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_buffer_descriptor16 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b96 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b128 &&
-              // Immediate-offset forms: same rows as the offset-zero loads above,
-              // with the byte offset going into the instruction's $uo12 field.
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b128_off &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b128_off_idx &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b64_off &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_b32_off &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_fmtdesc_c1 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_fmtdesc_c2 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_fmtdesc_c3 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_store_buffer_fmtdesc_c4 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_buffer_descriptor_f32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_fmtdesc_c2 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_fmtdesc_c3 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_load_buffer_fmtdesc_c4 &&
+              // Immediate-offset forms: same rows as the offset-zero loads
+              // above, with the byte offset going into the instruction's $uo12
+              // field.
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_buffer_b128_off &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_buffer_b128_off_idx &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_buffer_b64_off &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_buffer_b32_off &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_store_buffer_fmtdesc_c1 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_store_buffer_fmtdesc_c2 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_store_buffer_fmtdesc_c3 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_store_buffer_fmtdesc_c4 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_buffer_descriptor_f32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_buffer_fmtdesc_c2 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_buffer_fmtdesc_c3 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_load_buffer_fmtdesc_c4 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_buffer_descriptor &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_read_lane_zero &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_broadcast_zero &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_read_first_lane_i64 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_read_first_lane_i64 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_read_first_lane &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_legacy_ne_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_legacy_eq_imm_i32 &&
@@ -916,20 +1103,34 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_geometry &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_opencl_kernarg &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_set_exec_mask &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_8816_i8_i8_zero &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_8816_i8_u8_zero &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_8816_u8_i8_zero &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_8816_u8_u8_zero &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_i8_i8_acc &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_i8_u8_acc &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_i8_acc &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_u8_acc &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_acc_zero &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_acc_fill &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_i8_i8_acc_win &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_i8_u8_acc_win &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_i8_acc_win &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_mma_323216_u8_u8_acc_win &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_8816_i8_i8_zero &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_8816_i8_u8_zero &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_8816_u8_i8_zero &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_8816_u8_u8_zero &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_i8_i8_acc &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_i8_u8_acc &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_u8_i8_acc &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_u8_u8_acc &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_zero &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_acc_fill &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_i8_i8_acc_win &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_i8_u8_acc_win &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_u8_i8_acc_win &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_mma_323216_u8_u8_acc_win &&
               Callee->getIntrinsicID() !=
                   Intrinsic::lggpu_mma_323216_acc_win_word &&
               Callee->getIntrinsicID() !=
@@ -980,18 +1181,25 @@ public:
               Callee->getIntrinsicID() != Intrinsic::lggpu_cmp_constant_f16 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_cmp_constant_f32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_cmp_constant_f64 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_cmp_constant_imm_i16 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_cmp_constant_imm_u16 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_cmp_constant_imm_i32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_cmp_constant_imm_u32 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_cmp_constant_imm_f16 &&
-              Callee->getIntrinsicID() != Intrinsic::lggpu_cmp_constant_imm_f32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_cmp_constant_imm_i16 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_cmp_constant_imm_u16 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_cmp_constant_imm_i32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_cmp_constant_imm_u32 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_cmp_constant_imm_f16 &&
+              Callee->getIntrinsicID() !=
+                  Intrinsic::lggpu_cmp_constant_imm_f32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_quadmask_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_wqm_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_sin_turns_f32 &&
-              // Three-input max/min: modelled rows (V_MAX3_F32 / V_MIN3_F32).  The row
-              // flushes denormal candidates to signed zero, which is why only the
-              // explicit intrinsic is admitted -- see the declaration comment.
+              // Three-input max/min: modelled rows (V_MAX3_F32 / V_MIN3_F32).
+              // The row flushes denormal candidates to signed zero, which is
+              // why only the explicit intrinsic is admitted -- see the
+              // declaration comment.
               Callee->getIntrinsicID() != Intrinsic::lggpu_max3_f32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_min3_f32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_med3_f32 &&
@@ -1010,28 +1218,46 @@ public:
           const auto ID = Callee->getIntrinsicID();
           if (ID == Intrinsic::lggpu_buffer_descriptor_f32) {
             const auto *Count = dyn_cast<ConstantInt>(Call->getArgOperand(1));
-            if (!Count || Count->getZExtValue() < 1 || Count->getZExtValue() > 4)
-              fail(I, F, "float buffer descriptor requires constant channels 1..4: ");
+            if (!Count || Count->getZExtValue() < 1 ||
+                Count->getZExtValue() > 4)
+              fail(I, F,
+                   "float buffer descriptor requires constant channels 1..4: ");
           }
           unsigned Components = 0;
           switch (ID) {
-          case Intrinsic::lggpu_store_buffer_fmtdesc_c1: Components = 1; break;
+          case Intrinsic::lggpu_store_buffer_fmtdesc_c1:
+            Components = 1;
+            break;
           case Intrinsic::lggpu_load_buffer_fmtdesc_c2:
-          case Intrinsic::lggpu_store_buffer_fmtdesc_c2: Components = 2; break;
+          case Intrinsic::lggpu_store_buffer_fmtdesc_c2:
+            Components = 2;
+            break;
           case Intrinsic::lggpu_load_buffer_fmtdesc_c3:
-          case Intrinsic::lggpu_store_buffer_fmtdesc_c3: Components = 3; break;
+          case Intrinsic::lggpu_store_buffer_fmtdesc_c3:
+            Components = 3;
+            break;
           case Intrinsic::lggpu_load_buffer_fmtdesc_c4:
-          case Intrinsic::lggpu_store_buffer_fmtdesc_c4: Components = 4; break;
-          default: break;
+          case Intrinsic::lggpu_store_buffer_fmtdesc_c4:
+            Components = 4;
+            break;
+          default:
+            break;
           }
           if (Components) {
             const auto *Descriptor = dyn_cast<CallInst>(Call->getArgOperand(0));
-            const Function *Producer = Descriptor ? Descriptor->getCalledFunction() : nullptr;
-            const auto *Count = Descriptor && Descriptor->arg_size() == 2
-                ? dyn_cast<ConstantInt>(Descriptor->getArgOperand(1)) : nullptr;
-            if (!Producer || Producer->getIntrinsicID() != Intrinsic::lggpu_buffer_descriptor_f32 ||
+            const Function *Producer =
+                Descriptor ? Descriptor->getCalledFunction() : nullptr;
+            const auto *Count =
+                Descriptor && Descriptor->arg_size() == 2
+                    ? dyn_cast<ConstantInt>(Descriptor->getArgOperand(1))
+                    : nullptr;
+            if (!Producer ||
+                Producer->getIntrinsicID() !=
+                    Intrinsic::lggpu_buffer_descriptor_f32 ||
                 !Count || Count->getZExtValue() != Components)
-              fail(I, F, "formatted buffer operation requires matching descriptor.f32 channels: ");
+              fail(I, F,
+                   "formatted buffer operation requires matching "
+                   "descriptor.f32 channels: ");
           }
           if (ID == Intrinsic::lggpu_mma_323216_i8_i8_acc ||
               ID == Intrinsic::lggpu_mma_323216_i8_u8_acc ||
@@ -1042,7 +1268,8 @@ public:
             if (!A || !B || !isa_and_nonnull<ConstantInt>(A->getSplatValue()) ||
                 !isa_and_nonnull<ConstantInt>(B->getSplatValue()) ||
                 Call->getArgOperand(2) != A)
-              fail(I, F, "MMA323216 requires constant repeated-word A/B and C=A: ");
+              fail(I, F,
+                   "MMA323216 requires constant repeated-word A/B and C=A: ");
           }
           if (ID == Intrinsic::lggpu_mma_323216_i8_i8_acc_win ||
               ID == Intrinsic::lggpu_mma_323216_i8_u8_acc_win ||
@@ -1056,11 +1283,15 @@ public:
               ID == Intrinsic::lggpu_mma_323216_u8_u8_acc_win3 ||
               ID == Intrinsic::lggpu_mma_323216_i8_i8_acc_win4 ||
               ID == Intrinsic::lggpu_mma_323216_u8_u8_acc_win4) {
-            // Mixed-word A/B is admitted here: the window mapping was measured on 2026-11-13 (A word j, B word k lands in
-            // window words 8j+2k and 8j+2k+1, same value in both, value = quad sum of the byte products; four out-of-sample
-            // predictions exact -- work/bench/model/m323216_mixed_word_layout_measured.txt).  That is the same index rule
-            // established for the 8816 rows.  What is still uncharacterised is the C operand, which this form does not
-            // take, and a run-time (non-constant) window, which stays behind the measurement switch.
+            // Mixed-word A/B is admitted here: the window mapping was measured
+            // on 2026-11-13 (A word j, B word k lands in window words 8j+2k and
+            // 8j+2k+1, same value in both, value = quad sum of the byte
+            // products; four out-of-sample predictions exact --
+            // work/bench/model/m323216_mixed_word_layout_measured.txt).  That
+            // is the same index rule established for the 8816 rows.  What is
+            // still uncharacterised is the C operand, which this form does not
+            // take, and a run-time (non-constant) window, which stays behind
+            // the measurement switch.
             const auto *A = dyn_cast<Constant>(Call->getArgOperand(0));
             const auto *B = dyn_cast<Constant>(Call->getArgOperand(1));
             if (!A || !B) {
@@ -1101,53 +1332,60 @@ public:
         // path and turned CTS atomic_cmpxchg into a build failure.
         unsigned CASAS = CAS->getPointerAddressSpace();
         const bool NativeCAS = CASAS == 1 || CASAS == 3;
-        const bool CASScopeOK = CAS->getSyncScopeID() == SyncScope::System
-                                    ? NativeCAS
-                                    : CAS->getSyncScopeID() == SyncScope::SingleThread;
+        const bool CASScopeOK =
+            CAS->getSyncScopeID() == SyncScope::System
+                ? NativeCAS
+                : CAS->getSyncScopeID() == SyncScope::SingleThread;
         if ((!CAS->getCompareOperand()->getType()->isIntegerTy(32) &&
              !CAS->getCompareOperand()->getType()->isIntegerTy(64)) ||
             CAS->isWeak() || !CASScopeOK ||
             CAS->getSuccessOrdering() != AtomicOrdering::Monotonic ||
             CAS->getFailureOrdering() != AtomicOrdering::Monotonic)
-          fail(I, F, "phase 2 models only strong i32/i64 cmpxchg singlethread monotonic: ");
+          fail(I, F,
+               "phase 2 models only strong i32/i64 cmpxchg singlethread "
+               "monotonic: ");
         for (const User *U : CAS->users()) {
           const auto *Extract = dyn_cast<ExtractValueInst>(U);
           if (!Extract || Extract->getIndices().size() != 1 ||
               Extract->getIndices()[0] != 0)
-            fail(I, F, "phase 2 models cmpxchg only with old-value extraction: ");
+            fail(I, F,
+                 "phase 2 models cmpxchg only with old-value extraction: ");
         }
       }
       if (const auto *Atomic = dyn_cast<AtomicRMWInst>(&I))
         if (!isLGGPUNativeAtomicRMW(*Atomic) &&
             ((Atomic->getOperation() != AtomicRMWInst::Add &&
-             Atomic->getOperation() != AtomicRMWInst::Sub &&
-             Atomic->getOperation() != AtomicRMWInst::Xor &&
-             Atomic->getOperation() != AtomicRMWInst::And &&
-             Atomic->getOperation() != AtomicRMWInst::Or &&
-             Atomic->getOperation() != AtomicRMWInst::Xchg &&
-             Atomic->getOperation() != AtomicRMWInst::Min &&
-             Atomic->getOperation() != AtomicRMWInst::Max &&
-             Atomic->getOperation() != AtomicRMWInst::UMin &&
-             Atomic->getOperation() != AtomicRMWInst::UMax &&
-             Atomic->getOperation() != AtomicRMWInst::UIncWrap &&
-             Atomic->getOperation() != AtomicRMWInst::UDecWrap) ||
-            (!Atomic->getType()->isIntegerTy(32) &&
-             !(Atomic->getType()->isIntegerTy(64) &&
-               (Atomic->getOperation() == AtomicRMWInst::Add ||
-                Atomic->getOperation() == AtomicRMWInst::Sub ||
-                Atomic->getOperation() == AtomicRMWInst::Xor ||
-                Atomic->getOperation() == AtomicRMWInst::And ||
-                Atomic->getOperation() == AtomicRMWInst::Or ||
-                Atomic->getOperation() == AtomicRMWInst::Xchg ||
-                Atomic->getOperation() == AtomicRMWInst::Min ||
-                Atomic->getOperation() == AtomicRMWInst::Max ||
-                Atomic->getOperation() == AtomicRMWInst::UMin ||
-                Atomic->getOperation() == AtomicRMWInst::UMax ||
-                Atomic->getOperation() == AtomicRMWInst::UIncWrap ||
-                Atomic->getOperation() == AtomicRMWInst::UDecWrap))) ||
-            Atomic->getOrdering() != AtomicOrdering::Monotonic ||
-            Atomic->getSyncScopeID() != SyncScope::SingleThread))
-          fail(I, F, "phase 2 models only modelled integer atomicrmw with singlethread monotonic ordering, or native global/local i32 system-monotonic RMW: ");
+              Atomic->getOperation() != AtomicRMWInst::Sub &&
+              Atomic->getOperation() != AtomicRMWInst::Xor &&
+              Atomic->getOperation() != AtomicRMWInst::And &&
+              Atomic->getOperation() != AtomicRMWInst::Or &&
+              Atomic->getOperation() != AtomicRMWInst::Xchg &&
+              Atomic->getOperation() != AtomicRMWInst::Min &&
+              Atomic->getOperation() != AtomicRMWInst::Max &&
+              Atomic->getOperation() != AtomicRMWInst::UMin &&
+              Atomic->getOperation() != AtomicRMWInst::UMax &&
+              Atomic->getOperation() != AtomicRMWInst::UIncWrap &&
+              Atomic->getOperation() != AtomicRMWInst::UDecWrap) ||
+             (!Atomic->getType()->isIntegerTy(32) &&
+              !(Atomic->getType()->isIntegerTy(64) &&
+                (Atomic->getOperation() == AtomicRMWInst::Add ||
+                 Atomic->getOperation() == AtomicRMWInst::Sub ||
+                 Atomic->getOperation() == AtomicRMWInst::Xor ||
+                 Atomic->getOperation() == AtomicRMWInst::And ||
+                 Atomic->getOperation() == AtomicRMWInst::Or ||
+                 Atomic->getOperation() == AtomicRMWInst::Xchg ||
+                 Atomic->getOperation() == AtomicRMWInst::Min ||
+                 Atomic->getOperation() == AtomicRMWInst::Max ||
+                 Atomic->getOperation() == AtomicRMWInst::UMin ||
+                 Atomic->getOperation() == AtomicRMWInst::UMax ||
+                 Atomic->getOperation() == AtomicRMWInst::UIncWrap ||
+                 Atomic->getOperation() == AtomicRMWInst::UDecWrap))) ||
+             Atomic->getOrdering() != AtomicOrdering::Monotonic ||
+             Atomic->getSyncScopeID() != SyncScope::SingleThread))
+          fail(I, F,
+               "phase 2 models only modelled integer atomicrmw with "
+               "singlethread monotonic ordering, or native global/local i32 "
+               "system-monotonic RMW: ");
       if (touchesF64(I) && !isModelledF64Use(I))
         fail(I, F, "phase 2 does not model this f64 operation: ");
       // f16 is legal now, so an operation the catalogue has no half row for
@@ -1161,8 +1399,9 @@ public:
       // a legalizer that has no row for it.
       if (touchesI16(I) && !isModelledI16Use(I))
         fail(I, F, "phase 2 does not model this i16 operation: ");
-      // A variable divisor on any integer width has no hardware row and expands to
-      // a libcall this target does not implement, which aborts inside the legalizer
+      // A variable divisor on any integer width has no hardware row and expands
+      // to a libcall this target does not implement, which aborts inside the
+      // legalizer
       // ("no libcall available for sdiv").  Name it here instead; a constant
       // divisor is fine and expands inline to a multiply-high sequence.
       if (auto *BO = dyn_cast<BinaryOperator>(&I))
@@ -1172,22 +1411,23 @@ public:
         case Instruction::SDiv:
         case Instruction::SRem:
           if (!isa<ConstantInt>(BO->getOperand(1)))
-            fail(I, F, "phase 2 models only constant-divisor integer division: ");
+            fail(I, F,
+                 "phase 2 models only constant-divisor integer division: ");
           break;
         default:
           break;
         }
-      // `llvm.fmin`/`llvm.fmax` (minnum/maxnum) suppress a NaN, while the rows this
-      // target has propagate it -- they are IEEE minimum/maximum.  minnum also
-      // softens to a libcall (`fminf`) that this target cannot lower, so it aborted
-      // as "Not Implemented" inside LowerCall.  Name it and point at the form that
-      // does select, rather than letting it reach that abort.
+      // `llvm.fmin`/`llvm.fmax` (minnum/maxnum) suppress a NaN, while the rows
+      // this target has propagate it -- they are IEEE minimum/maximum.  minnum
+      // also softens to a libcall (`fminf`) that this target cannot lower, so
+      // it aborted as "Not Implemented" inside LowerCall.  Name it and point at
+      // the form that does select, rather than letting it reach that abort.
       if (const auto *Call = dyn_cast<CallInst>(&I))
         if (const Function *Callee = Call->getCalledFunction()) {
           const Intrinsic::ID IID = Callee->getIntrinsicID();
-          // minnum/maxnum themselves are lowered by hand on top of the min/max row
-          // (see LowerOperation), so they are NOT refused here.
-          // A *registered* intrinsic whose operation has no row is the harder
+          // minnum/maxnum themselves are lowered by hand on top of the min/max
+          // row (see LowerOperation), so they are NOT refused here. A
+          // *registered* intrinsic whose operation has no row is the harder
           // case: it is a real intrinsic (so the not_intrinsic test below does
           // not fire), the IR is well formed, and the legalizer still has to
           // expand it through a libcall the target does not implement.  That
@@ -1202,28 +1442,32 @@ public:
               !Callee->getName().starts_with("llvm.lggpu.") &&
               !isModelledIntrinsicName(Callee->getName()))
             fail(I, F, "phase 2 has no libcall for this intrinsic: ");
-          // An unknown `llvm.*` name (a renamed intrinsic, say) arrives as a plain
-          // external function and can only be satisfied by a libcall the target does
-          // not implement, which aborts inside LowerCall as "Not Implemented".
-          // Restrict this to the llvm.* namespace: other external declarations are
-          // lowered by the OpenCL layer and its tests rely on that.
+          // An unknown `llvm.*` name (a renamed intrinsic, say) arrives as a
+          // plain external function and can only be satisfied by a libcall the
+          // target does not implement, which aborts inside LowerCall as "Not
+          // Implemented". Restrict this to the llvm.* namespace: other external
+          // declarations are lowered by the OpenCL layer and its tests rely on
+          // that.
           if (IID == Intrinsic::not_intrinsic && Callee->isDeclaration() &&
               Callee->getName().starts_with("llvm.") &&
               !Callee->getName().starts_with("llvm.lggpu."))
-            fail(I, F, "phase 2 has no linker: call to unknown llvm intrinsic: ");
+            fail(I, F,
+                 "phase 2 has no linker: call to unknown llvm intrinsic: ");
         }
       if (classifyI16Compare(I) == I16Compare::NotACondition)
         fail(I, F,
-             "phase 2 models i16 comparisons as branch/select conditions or eq/ne zext to i32: ");
+             "phase 2 models i16 comparisons as branch/select conditions or "
+             "eq/ne zext to i32: ");
       // `v_ceil_f64` and `v_floor_f64` flush a denormal *input* to a signed
-      // zero before rounding, so `ceil(1e-320)` answers 0 instead of 1.  That is
-      // only legal when the function already permits flushing, i.e. when its
-      // f64 denormal mode is FTZ; under the default IEEE mode the denormal would
-      // have to be honoured and the row would answer silently wrongly (measured
-      // 2026-10-09: f64 ceil(+denormal) -> 0.0, f64 floor(-denormal) -> -0.0).
-      // The f32 rows do NOT flush (measured on the same inputs), and for
-      // `trunc`/`roundeven` a flushed denormal rounds to the same signed zero
-      // either way, so there the flush is unobservable and no rule is needed.
+      // zero before rounding, so `ceil(1e-320)` answers 0 instead of 1.  That
+      // is only legal when the function already permits flushing, i.e. when its
+      // f64 denormal mode is FTZ; under the default IEEE mode the denormal
+      // would have to be honoured and the row would answer silently wrongly
+      // (measured 2026-10-09: f64 ceil(+denormal) -> 0.0, f64 floor(-denormal)
+      // -> -0.0). The f32 rows do NOT flush (measured on the same inputs), and
+      // for `trunc`/`roundeven` a flushed denormal rounds to the same signed
+      // zero either way, so there the flush is unobservable and no rule is
+      // needed.
       if (const auto *CI = dyn_cast<CallInst>(&I))
         if (const Function *Callee = CI->getCalledFunction())
           if (Callee->getIntrinsicID() == Intrinsic::ceil ||
@@ -1249,11 +1493,12 @@ public:
         // f64 and f16 have no value select row (`v_select_b32` is the only
         // select in the catalogue, and it takes a 32-bit value), so the branch
         // condition is the whole of their use.
-        fail(I, F, cast<FCmpInst>(I).getOperand(0)->getType()->isHalfTy()
-                      ? "phase 2 models an f16 comparison only as a branch "
-                        "condition: "
-                      : "phase 2 models an f64 comparison only as a branch "
-                        "condition: ");
+        fail(I, F,
+             cast<FCmpInst>(I).getOperand(0)->getType()->isHalfTy()
+                 ? "phase 2 models an f16 comparison only as a branch "
+                   "condition: "
+                 : "phase 2 models an f64 comparison only as a branch "
+                   "condition: ");
         break;
       }
       switch (classifyFpClass(I)) {
@@ -1265,10 +1510,13 @@ public:
       case FpClassTest::NotABranch:
         fail(I, F,
              cast<CallInst>(I).getArgOperand(0)->getType()->isHalfTy()
-                 ? "phase 2 models llvm.is.fpclass.f16 only as a branch condition: "
-                 : cast<CallInst>(I).getArgOperand(0)->getType()->isDoubleTy()
-                       ? "phase 2 models llvm.is.fpclass.f64 only as a branch condition: "
-                       : "phase 2 models llvm.is.fpclass.f32 only as a branch condition: ");
+                 ? "phase 2 models llvm.is.fpclass.f16 only as a branch "
+                   "condition: "
+             : cast<CallInst>(I).getArgOperand(0)->getType()->isDoubleTy()
+                 ? "phase 2 models llvm.is.fpclass.f64 only as a branch "
+                   "condition: "
+                 : "phase 2 models llvm.is.fpclass.f32 only as a branch "
+                   "condition: ");
         break;
       }
     }

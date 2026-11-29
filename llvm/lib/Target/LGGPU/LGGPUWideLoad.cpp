@@ -1,4 +1,5 @@
-//===-- LGGPUWideLoad.cpp - Merge adjacent scalar loads into one wide row --===//
+//===-- LGGPUWideLoad.cpp - Merge adjacent scalar loads into one wide row
+//--===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,18 +7,25 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The ISA has b96 and b128 load rows, the backend selects them from wide IR types, and nothing ever produced that IR: the
-// OpenCL front end optimises for a spir64 triple, so the vectorizer's cost model never sees this machine and declines to form
-// vectors (verified: the module says `target triple = "spir64"` and contains no vector types at all).
+// The ISA has b96 and b128 load rows, the backend selects them from wide IR
+// types, and nothing ever produced that IR: the OpenCL front end optimises for
+// a spir64 triple, so the vectorizer's cost model never sees this machine and
+// declines to form vectors (verified: the module says `target triple =
+// "spir64"` and contains no vector types at all).
 //
-// This pass closes that gap where the target is actually known -- after instruction selection has been prepared, inside llc.
-// It looks for four loads of i32 from one base at offsets 0, 4, 8 and 12 in the same block with no memory operation between
-// them, and replaces them with one <4 x i32> load plus four extracts.  The extracts are free at selection time (they become
-// sub-register uses of the quad), so the cost of four accesses becomes the cost of one.
+// This pass closes that gap where the target is actually known -- after
+// instruction selection has been prepared, inside llc. It looks for four loads
+// of i32 from one base at offsets 0, 4, 8 and 12 in the same block with no
+// memory operation between them, and replaces them with one <4 x i32> load plus
+// four extracts.  The extracts are free at selection time (they become
+// sub-register uses of the quad), so the cost of four accesses becomes the cost
+// of one.
 //
-// Alignment is a hard gate, not a hint: the backend rejects a wide memory access that is not 16-byte aligned, so this pass
-// only fires when the base's alignment is provably at least 16.  A kernel whose pointer is only known 4-aligned keeps its
-// scalar accesses, which is the correct outcome rather than a missed optimisation.
+// Alignment is a hard gate, not a hint: the backend rejects a wide memory
+// access that is not 16-byte aligned, so this pass only fires when the base's
+// alignment is provably at least 16.  A kernel whose pointer is only known
+// 4-aligned keeps its scalar accesses, which is the correct outcome rather than
+// a missed optimisation.
 //
 //===----------------------------------------------------------------------===//
 
@@ -25,32 +33,39 @@
 #include "LGGPUTargetMachine.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/ValueTracking.h"
-#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
-#include "llvm/IR/Instructions.h"
-#include <cstdlib>
-#include "llvm/Support/raw_ostream.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
+#include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/Utils/Local.h"
+#include <cstdlib>
 
 using namespace llvm;
 
 #define DEBUG_TYPE "lggpu-wide-load"
 
-/// Escape hatch for A/B measurement: `-lggpu-disable-wide-load` turns the merge off so the same kernel can be compiled with
-/// and without it.  It exists because a compiler change that alters the emitted instruction mix needs a control image, and
-/// the only honest control is the same source through the same pipeline with this one transformation removed.
-/// Off by default: merging two adjacent 64-bit stores into one 128-bit store was implemented and verified correct (the softmax kernel produces five
-/// store_v_flat_b128 and still matches numpy to 1.788e-07), but it measured *slower* -- 1232-1267 us against 1042-1081 us for the same kernel with ten b64 stores --
-/// because assembling the value as <4 x i32> costs an ashr, two truncs and two inserts per pair, and the b128 row is not faster than two b64 rows on this machine.
-/// Kept behind a flag so the finding is reproducible without making every kernel that writes two longs pay for it.
-static cl::opt<bool> EnableWideStore("lggpu-wide-store", cl::Hidden,
-                                     cl::desc("Merge two adjacent 64-bit stores into one 128-bit store"));
+/// Escape hatch for A/B measurement: `-lggpu-disable-wide-load` turns the merge
+/// off so the same kernel can be compiled with and without it.  It exists
+/// because a compiler change that alters the emitted instruction mix needs a
+/// control image, and the only honest control is the same source through the
+/// same pipeline with this one transformation removed. Off by default: merging
+/// two adjacent 64-bit stores into one 128-bit store was implemented and
+/// verified correct (the softmax kernel produces five store_v_flat_b128 and
+/// still matches numpy to 1.788e-07), but it measured *slower* -- 1232-1267 us
+/// against 1042-1081 us for the same kernel with ten b64 stores -- because
+/// assembling the value as <4 x i32> costs an ashr, two truncs and two inserts
+/// per pair, and the b128 row is not faster than two b64 rows on this machine.
+/// Kept behind a flag so the finding is reproducible without making every
+/// kernel that writes two longs pay for it.
+static cl::opt<bool> EnableWideStore(
+    "lggpu-wide-store", cl::Hidden,
+    cl::desc("Merge two adjacent 64-bit stores into one 128-bit store"));
 
 static cl::opt<bool> DisableWideLoad("lggpu-disable-wide-load", cl::Hidden,
                                      cl::desc("Do not merge adjacent loads"),
@@ -58,7 +73,8 @@ static cl::opt<bool> DisableWideLoad("lggpu-disable-wide-load", cl::Hidden,
 
 namespace {
 
-/// If V is a pointer derived from a base by a constant non-negative byte offset, report the base and the offset.
+/// If V is a pointer derived from a base by a constant non-negative byte
+/// offset, report the base and the offset.
 static bool decomposeConstantOffset(Value *V, Value *&Base, uint64_t &Off) {
   auto *GEP = dyn_cast<GetElementPtrInst>(V);
   if (!GEP || !GEP->hasAllConstantIndices() || GEP->getNumIndices() != 1)
@@ -74,47 +90,59 @@ static bool decomposeConstantOffset(Value *V, Value *&Base, uint64_t &Off) {
   return true;
 }
 
-/// True when V is provably a multiple of four -- the stride that keeps a 16-byte alignment across a runtime index.
+/// True when V is provably a multiple of four -- the stride that keeps a
+/// 16-byte alignment across a runtime index.
 ///
-/// The shape that matters is the one OpenCL produces for a loop over groups of four words:
+/// The shape that matters is the one OpenCL produces for a loop over groups of
+/// four words:
 ///
 ///   %4 = shl i32 %3, 2                      ; i * 4
-///   %6 = getelementptr i32, ptr %0, i64 %5  ; element index is a multiple of four
+///   %6 = getelementptr i32, ptr %0, i64 %5  ; element index is a multiple of
+///   four
 ///
-/// LLVM's own alignment inference stops at the element size for a runtime index, so it reports 4 for %6 even though the byte
-/// offset is 16 * i and the base is 16-aligned.  Recognising the shift is enough to recover the fact in exactly the case the
-/// merge needs, and nothing wider: an index that is not provably a multiple of four keeps the conservative answer.
+/// LLVM's own alignment inference stops at the element size for a runtime
+/// index, so it reports 4 for %6 even though the byte offset is 16 * i and the
+/// base is 16-aligned.  Recognising the shift is enough to recover the fact in
+/// exactly the case the merge needs, and nothing wider: an index that is not
+/// provably a multiple of four keeps the conservative answer.
 static bool isMultipleOfFourConstant(Value *V) {
   auto *CI = dyn_cast<ConstantInt>(V);
   return CI && CI->getZExtValue() % 4 == 0;
 }
 
 static bool isMultipleOfFour(Value *V, unsigned Depth = 0) {
-  // A phi's entry value can itself be a sum of multiples of four (the q4 GEMM's is an `or disjoint`
-  // of two such terms), so the entry test has to recurse.  The depth cap is what keeps that safe: a
-  // step `add(phi, 128)` leads back to the phi, and without a bound the recursion is an infinite
-  // descent -- measured as a compiler segfault on an earlier form of this code.
+  // A phi's entry value can itself be a sum of multiples of four (the q4 GEMM's
+  // is an `or disjoint` of two such terms), so the entry test has to recurse.
+  // The depth cap is what keeps that safe: a step `add(phi, 128)` leads back to
+  // the phi, and without a bound the recursion is an infinite descent --
+  // measured as a compiler segfault on an earlier form of this code.
   if (Depth > 8)
     return false;
-  // Loop strength reduction turns `i * 4` into a phi that starts at zero and is bumped by four each trip:
+  // Loop strength reduction turns `i * 4` into a phi that starts at zero and is
+  // bumped by four each trip:
   //
   //   %lsr.iv1      = phi i32 [ %lsr.iv.next2, %loop ], [ 0, %entry ]
   //   %lsr.iv.next2 = add nuw nsw i32 %lsr.iv1, 4
   //
-  // Every value it takes is a multiple of four, which is what keeps the address 16-byte aligned.  Recognising that shape is
-  // the difference between merging this loop and not: a plain pattern on the GEP's operand cannot see through the phi.
+  // Every value it takes is a multiple of four, which is what keeps the address
+  // 16-byte aligned.  Recognising that shape is the difference between merging
+  // this loop and not: a plain pattern on the GEP's operand cannot see through
+  // the phi.
   if (auto *Phi = dyn_cast<PHINode>(V)) {
     bool SawStep = false;
     for (Value *In : Phi->incoming_values()) {
-      // The entry value need not be a literal: a column-block GEMV starts its index at
-      // `column * blocks`, which is a multiple of four whenever `blocks` is (56 = 4 * 14), and
-      // rejecting that kept the merge off the exact kernel this pass exists for.  Bounded on
-      // purpose -- recursing back into the phi is an infinite descent, measured as a compiler
+      // The entry value need not be a literal: a column-block GEMV starts its
+      // index at `column * blocks`, which is a multiple of four whenever
+      // `blocks` is (56 = 4 * 14), and rejecting that kept the merge off the
+      // exact kernel this pass exists for.  Bounded on purpose -- recursing
+      // back into the phi is an infinite descent, measured as a compiler
       // segfault before this was split out.
-      bool EntryOk = isMultipleOfFourConstant(In) || isMultipleOfFour(In, Depth + 1);
+      bool EntryOk =
+          isMultipleOfFourConstant(In) || isMultipleOfFour(In, Depth + 1);
       if (!EntryOk)
         if (auto *Mul = dyn_cast<BinaryOperator>(In))
-          if (Mul->getOpcode() == Instruction::Mul && (Value *)Mul != (Value *)Phi)
+          if (Mul->getOpcode() == Instruction::Mul &&
+              (Value *)Mul != (Value *)Phi)
             for (unsigned k = 0; k != 2 && !EntryOk; ++k)
               if (auto *CI = dyn_cast<ConstantInt>(Mul->getOperand(k)))
                 if (CI->getZExtValue() % 4 == 0)
@@ -134,8 +162,9 @@ static bool isMultipleOfFour(Value *V, unsigned Depth = 0) {
     }
     return SawStep;
   }
-  // The index reaches the GEP through an integer extension in practice (`zext (shl i, 2)`), so look through casts rather
-  // than only at the immediate operand.
+  // The index reaches the GEP through an integer extension in practice (`zext
+  // (shl i, 2)`), so look through casts rather than only at the immediate
+  // operand.
   if (auto *Cast = dyn_cast<CastInst>(V))
     return isMultipleOfFour(Cast->getOperand(0), Depth + 1);
   if (auto *BO = dyn_cast<BinaryOperator>(V)) {
@@ -144,8 +173,10 @@ static bool isMultipleOfFour(Value *V, unsigned Depth = 0) {
         return CI->getZExtValue() >= 2;
     }
     if (BO->getOpcode() == Instruction::And) {
-      // OpenCL's own index shape for a group of four words masks after the shift: `(gid << 2) & 124`.  A mask whose
-      // lowest set bit is 4 or above clears bits 0 and 1, so the result is a multiple of four whatever the operand is.
+      // OpenCL's own index shape for a group of four words masks after the
+      // shift: `(gid << 2) & 124`.  A mask whose lowest set bit is 4 or above
+      // clears bits 0 and 1, so the result is a multiple of four whatever the
+      // operand is.
       for (unsigned k = 0; k != 2; ++k)
         if (auto *CI = dyn_cast<ConstantInt>(BO->getOperand(k))) {
           const uint64_t M = CI->getZExtValue();
@@ -159,16 +190,21 @@ static bool isMultipleOfFour(Value *V, unsigned Depth = 0) {
           if (CI->getZExtValue() % 4 == 0)
             return true;
     }
-    if (BO->getOpcode() == Instruction::Add || BO->getOpcode() == Instruction::Or) {
-      // Two multiples of four add to a multiple of four.  Without this the common GEMV index
-      // `(column * blocks + block) * 4` -- which instcombine distributes into `column*224 + block*4`
-      // -- is not recognised, and the merge keeps four separate word loads.  That was the whole gap
-      // between 7.5 and 2 instructions per weight.
+    if (BO->getOpcode() == Instruction::Add ||
+        BO->getOpcode() == Instruction::Or) {
+      // Two multiples of four add to a multiple of four.  Without this the
+      // common GEMV index
+      // `(column * blocks + block) * 4` -- which instcombine distributes into
+      // `column*224 + block*4`
+      // -- is not recognised, and the merge keeps four separate word loads.
+      // That was the whole gap between 7.5 and 2 instructions per weight.
       //
-      // `or` is the same test: instcombine rewrites a disjoint sum into `or disjoint`, and when both
-      // operands are multiples of four the union of their set bits is too.  Measured: without this
-      // the q4 GEMM's index came out `or disjoint (rp*stride), (lane*4)`, the base's alignment fell
-      // back to 4, and the four packed word loads never merged into one 128-bit load.
+      // `or` is the same test: instcombine rewrites a disjoint sum into `or
+      // disjoint`, and when both operands are multiples of four the union of
+      // their set bits is too.  Measured: without this the q4 GEMM's index came
+      // out `or disjoint (rp*stride), (lane*4)`, the base's alignment fell back
+      // to 4, and the four packed word loads never merged into one 128-bit
+      // load.
       if (isMultipleOfFour(BO->getOperand(0), Depth + 1) &&
           isMultipleOfFour(BO->getOperand(1), Depth + 1))
         return true;
@@ -181,21 +217,22 @@ static bool isMultipleOfFour(Value *V, unsigned Depth = 0) {
 
 /// Alignment of a pointer expression, for the purposes of the 16-byte gate.
 ///
-/// getKnownAlignment is used rather than Value::getPointerAlignment because it consults the assumption cache, and that is
-/// where the buffer alignment lives once the OpenCL lowering has replaced the kernel argument: opencl lowering emits
-/// `llvm.assume((ptrtoint p & 15) == 0)` on every buffer pointer it creates, for the reason recorded in the resource
-/// allocator (4096-byte BOs).
-static Align alignmentOf(Value *V, const DataLayout &DL,
-                         AssumptionCache *AC,
+/// getKnownAlignment is used rather than Value::getPointerAlignment because it
+/// consults the assumption cache, and that is where the buffer alignment lives
+/// once the OpenCL lowering has replaced the kernel argument: opencl lowering
+/// emits `llvm.assume((ptrtoint p & 15) == 0)` on every buffer pointer it
+/// creates, for the reason recorded in the resource allocator (4096-byte BOs).
+static Align alignmentOf(Value *V, const DataLayout &DL, AssumptionCache *AC,
                          const DenseSet<const Value *> *AssumedAligned) {
   if (AssumedAligned && AssumedAligned->contains(V))
     return Align(16);
   if (auto *GEP = dyn_cast<GetElementPtrInst>(V)) {
     Align Base = alignmentOf(GEP->getPointerOperand(), DL, AC, AssumedAligned);
-    // A constant element index keeps whatever the base promised when it is a multiple of the element count that fills 16
-    // bytes; a runtime index only keeps it when it is provably a multiple of four i32 elements.
-    // A byte GEP keeps the base's alignment only when its constant offset is a
-    // multiple of 16: that is the only step that cannot leave the 16-byte block.
+    // A constant element index keeps whatever the base promised when it is a
+    // multiple of the element count that fills 16 bytes; a runtime index only
+    // keeps it when it is provably a multiple of four i32 elements. A byte GEP
+    // keeps the base's alignment only when its constant offset is a multiple of
+    // 16: that is the only step that cannot leave the 16-byte block.
     //
     // This used to accept any multiple of 4, on the theory that the four
     // consecutive word loads are p, p+4, p+8, p+12 and the +4 step should not
@@ -231,13 +268,17 @@ static Align alignmentOf(Value *V, const DataLayout &DL,
   return getKnownAlignment(V, DL, nullptr, AC);
 }
 
-/// Collect pointers that an `llvm.assume` in this function declares 16-byte aligned.
+/// Collect pointers that an `llvm.assume` in this function declares 16-byte
+/// aligned.
 ///
-/// The assumptions added by the OpenCL lowering have the shape (`ptrtoint p & 15) == 0`, and getKnownAlignment does not see
-/// through them when the pointer is an inttoptr of a loaded value -- which is exactly how a buffer argument arrives.  Rather
-/// than rely on that inference, read the assumptions directly: the claim and its use then sit in the same pass, and the
-/// evidence for the claim is the driver's 4096-byte allocation (lggpu_resource.c:61).
-static void collectAssumedAligned(Function &F, DenseSet<const Value *> &Aligned) {
+/// The assumptions added by the OpenCL lowering have the shape (`ptrtoint p &
+/// 15) == 0`, and getKnownAlignment does not see through them when the pointer
+/// is an inttoptr of a loaded value -- which is exactly how a buffer argument
+/// arrives.  Rather than rely on that inference, read the assumptions directly:
+/// the claim and its use then sit in the same pass, and the evidence for the
+/// claim is the driver's 4096-byte allocation (lggpu_resource.c:61).
+static void collectAssumedAligned(Function &F,
+                                  DenseSet<const Value *> &Aligned) {
   for (Instruction &I : instructions(F)) {
     auto *Assume = dyn_cast<IntrinsicInst>(&I);
     if (!Assume || Assume->getIntrinsicID() != Intrinsic::assume ||
@@ -304,18 +345,22 @@ public:
 
     bool Changed = false;
     for (BasicBlock &BB : F) {
-      // Walk the block looking for runs of four i32 loads from one base at 0/4/8/12 bytes.  Only a *memory* operation
-      // breaks a run: the getelementptr that computes each address necessarily sits between two loads, and clearing on
-      // every non-load instruction (the first version of this) meant four loads were never accumulated at all.
+      // Walk the block looking for runs of four i32 loads from one base at
+      // 0/4/8/12 bytes.  Only a *memory* operation breaks a run: the
+      // getelementptr that computes each address necessarily sits between two
+      // loads, and clearing on every non-load instruction (the first version of
+      // this) meant four loads were never accumulated at all.
       SmallVector<LoadInst *, 8> Loads;
       for (Instruction &I : BB) {
         bool MemoryOp = I.mayReadOrWriteMemory();
         auto *LI = dyn_cast<LoadInst>(&I);
         if (!LI || !LI->isSimple() || !LI->getType()->isIntegerTy(32) ||
             LI->getType()->isVectorTy()) {
-          // Any memory operation breaks the run.  An AA-based version of this was written and measured on 2026-11-13:
-          // it changes nothing on the two shapes it was meant for (`w4a`, a store to another buffer between the loads,
-          // and `w4r`, a read between them), because a kernel-argument buffer carries no noalias fact for AA to use.  It
+          // Any memory operation breaks the run.  An AA-based version of this
+          // was written and measured on 2026-11-13: it changes nothing on the
+          // two shapes it was meant for (`w4a`, a store to another buffer
+          // between the loads, and `w4r`, a read between them), because a
+          // kernel-argument buffer carries no noalias fact for AA to use.  It
           // was reverted rather than kept as an untested improvement.
           if (MemoryOp)
             Loads.clear();
@@ -340,7 +385,8 @@ public:
               B = Loads[k]->getPointerOperand();
               O = 0;
             }
-          } else if (!decomposeConstantOffset(Loads[k]->getPointerOperand(), B, O)) {
+          } else if (!decomposeConstantOffset(Loads[k]->getPointerOperand(), B,
+                                              O)) {
             Ok = false;
           }
           if (!Ok)
@@ -356,13 +402,15 @@ public:
         if (!Ok || !Base)
           continue;
 
-        // Alignment gate: the wide row needs 16 bytes.  Their own loads carry align 4, so what counts is the base: either
-        // its alignment is derivable, or it descends from a value the function has assumed 16-byte aligned.
+        // Alignment gate: the wide row needs 16 bytes.  Their own loads carry
+        // align 4, so what counts is the base: either its alignment is
+        // derivable, or it descends from a value the function has assumed
+        // 16-byte aligned.
         Align BaseAlign = alignmentOf(Base, DL, &AC, &AssumedAligned);
         if (::getenv("LGGPU_WIDELOAD_TRACE"))
           errs() << "lggpu-wideload: candidate base " << *Base << " align "
-                 << BaseAlign.value() << " assumed="
-                 << AssumedAligned.count(Base) << "\n";
+                 << BaseAlign.value()
+                 << " assumed=" << AssumedAligned.count(Base) << "\n";
         if (BaseAlign.value() < 16)
           continue;
 
@@ -379,21 +427,27 @@ public:
       }
     }
 
-    // Stores mirror the loads.  A kernel that reads four contiguous words and writes four back currently gets one wide read
-    // and four narrow writes, which is half the transformation: the same four-word run at the same base becomes one
-    // store_v_flat_b128, selected by the same rule as the load (LGGPUISelDAGToDAG.cpp STORE_V_FLAT_B128).
+    // Stores mirror the loads.  A kernel that reads four contiguous words and
+    // writes four back currently gets one wide read and four narrow writes,
+    // which is half the transformation: the same four-word run at the same base
+    // becomes one store_v_flat_b128, selected by the same rule as the load
+    // (LGGPUISelDAGToDAG.cpp STORE_V_FLAT_B128).
     for (BasicBlock &BB : F) {
-      // Two 64-bit stores at +0 and +8 are one 16-byte row as well, and the selector has the row for the pair (see the v2i64 case there).  This is the shape a
-      // kernel produces when it packs two floats per long to halve the store count: measured on the softmax kernel, b32 stores run at 3.2 GB/s and b64 at 4.5,
-      // so the last doubling is worth taking.
+      // Two 64-bit stores at +0 and +8 are one 16-byte row as well, and the
+      // selector has the row for the pair (see the v2i64 case there).  This is
+      // the shape a kernel produces when it packs two floats per long to halve
+      // the store count: measured on the softmax kernel, b32 stores run at 3.2
+      // GB/s and b64 at 4.5, so the last doubling is worth taking.
       SmallVector<StoreInst *, 8> Stores;
       for (Instruction &I : BB) {
         auto *SI = dyn_cast<StoreInst>(&I);
         if (SI && ::getenv("LGGPU_WIDESTORE_TRACE"))
-          errs() << "lggpu-widestore: store of type " << *SI->getValueOperand()->getType()
-                 << " align " << SI->getAlign().value() << "\n";
-        const bool IsWidePair = EnableWideStore && SI && SI->isSimple() &&
-                                SI->getValueOperand()->getType()->isIntegerTy(64);
+          errs() << "lggpu-widestore: store of type "
+                 << *SI->getValueOperand()->getType() << " align "
+                 << SI->getAlign().value() << "\n";
+        const bool IsWidePair =
+            EnableWideStore && SI && SI->isSimple() &&
+            SI->getValueOperand()->getType()->isIntegerTy(64);
         if (IsWidePair) {
           if (::getenv("LGGPU_WIDESTORE_TRACE"))
             errs() << "lggpu-widestore: i64 store " << *SI << "\n";
@@ -408,11 +462,13 @@ public:
             Value *B = nullptr;
             uint64_t O = 0;
             if (k == 0) {
-              if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B, O)) {
+              if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B,
+                                           O)) {
                 B = Stores[k]->getPointerOperand();
                 O = 0;
               }
-            } else if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B, O)) {
+            } else if (!decomposeConstantOffset(Stores[k]->getPointerOperand(),
+                                                B, O)) {
               Ok = false;
             }
             if (!Ok)
@@ -426,28 +482,42 @@ public:
           }
           if (!Ok || !Common)
             continue;
-          // Alignment: the base is usually `argument + runtime index`, whose alignment is not derivable, so fall back to the promise the store itself carries --
-          // a `long` written through a cast of a float4 pointer keeps align 16 from the vector type, and pairing it into one 128-bit row is exactly as aligned as
-          // the store already claims to be.  Without this the pair stayed two b64 stores in every softmax build.
-          const uint64_t Provable = alignmentOf(Common, DL, &AC, &AssumedAligned).value();
+          // Alignment: the base is usually `argument + runtime index`, whose
+          // alignment is not derivable, so fall back to the promise the store
+          // itself carries -- a `long` written through a cast of a float4
+          // pointer keeps align 16 from the vector type, and pairing it into
+          // one 128-bit row is exactly as aligned as the store already claims
+          // to be.  Without this the pair stayed two b64 stores in every
+          // softmax build.
+          const uint64_t Provable =
+              alignmentOf(Common, DL, &AC, &AssumedAligned).value();
           const uint64_t Claimed = Stores[0]->getAlign().value();
           if (::getenv("LGGPU_WIDESTORE_TRACE"))
-            errs() << "lggpu-widestore: pair ok, provable " << Provable << " claimed " << Claimed << "\n";
+            errs() << "lggpu-widestore: pair ok, provable " << Provable
+                   << " claimed " << Claimed << "\n";
           if (Provable < 16 && Claimed < 16)
             continue;
           IRBuilder<> B(Stores[1]);
-          // Assemble the 16 bytes as <4 x i32>, not <2 x i64>: v4i32 is the legal 128-bit type in this target and has the STORE_V_FLAT_B128 row, while v2i64 is
-          // not legal and gets split back into two b64 stores before selection (which is exactly what happened with the first version of this merge).
-          // Halves come from a bitcast to <2 x i32>, not from an ashr + trunc: the two halves of an i64 are sub-registers, so the bitcast form costs nothing
-          // to assemble, while the shift form added an ashr, two truncs and two inserts per pair -- measurable, and the reason the first merged build was slower.
+          // Assemble the 16 bytes as <4 x i32>, not <2 x i64>: v4i32 is the
+          // legal 128-bit type in this target and has the STORE_V_FLAT_B128
+          // row, while v2i64 is not legal and gets split back into two b64
+          // stores before selection (which is exactly what happened with the
+          // first version of this merge). Halves come from a bitcast to <2 x
+          // i32>, not from an ashr + trunc: the two halves of an i64 are
+          // sub-registers, so the bitcast form costs nothing to assemble, while
+          // the shift form added an ashr, two truncs and two inserts per pair
+          // -- measurable, and the reason the first merged build was slower.
           auto *I32 = Type::getInt32Ty(F.getContext());
           auto *PairTy = FixedVectorType::get(I32, 2);
           auto *VecTy = FixedVectorType::get(I32, 4);
           Value *Vec = PoisonValue::get(VecTy);
           for (unsigned k = 0; k != 2; ++k) {
-            Value *Pair = B.CreateBitCast(Stores[k]->getValueOperand(), PairTy, "lggpu.ws.pair");
+            Value *Pair = B.CreateBitCast(Stores[k]->getValueOperand(), PairTy,
+                                          "lggpu.ws.pair");
             for (unsigned h = 0; h != 2; ++h)
-              Vec = B.CreateInsertElement(Vec, B.CreateExtractElement(Pair, B.getInt32(h)), B.getInt32(2 * k + h));
+              Vec = B.CreateInsertElement(
+                  Vec, B.CreateExtractElement(Pair, B.getInt32(h)),
+                  B.getInt32(2 * k + h));
           }
           B.CreateAlignedStore(Vec, Common, Align(16));
           for (unsigned k = 0; k != 2; ++k)
@@ -456,16 +526,22 @@ public:
           Changed = true;
           continue;
         }
-        // An i64 store that did not form a pair must not fall through to the 32-bit path: that path clears the run on any non-i32 store, which is what stopped
-        // the pair from ever accumulating two entries.
+        // An i64 store that did not form a pair must not fall through to the
+        // 32-bit path: that path clears the run on any non-i32 store, which is
+        // what stopped the pair from ever accumulating two entries.
         if (IsWidePair)
           continue;
-        // f32 words count as well: a kernel that writes the four components of a float4 as four separate stores is exactly the shape worth merging, and keeping
-        // the merge to integers made it skip every floating-point kernel in favour of the long-packing workaround (which paid an ashr, two truncs and two inserts
-        // per pair -- that overhead, not the 128-bit row, is why the merged build came out slower).
-        const bool WordLike = SI && SI->isSimple() && !SI->getValueOperand()->getType()->isVectorTy() &&
-                              (SI->getValueOperand()->getType()->isIntegerTy(32) ||
-                               SI->getValueOperand()->getType()->isFloatTy());
+        // f32 words count as well: a kernel that writes the four components of
+        // a float4 as four separate stores is exactly the shape worth merging,
+        // and keeping the merge to integers made it skip every floating-point
+        // kernel in favour of the long-packing workaround (which paid an ashr,
+        // two truncs and two inserts per pair -- that overhead, not the 128-bit
+        // row, is why the merged build came out slower).
+        const bool WordLike =
+            SI && SI->isSimple() &&
+            !SI->getValueOperand()->getType()->isVectorTy() &&
+            (SI->getValueOperand()->getType()->isIntegerTy(32) ||
+             SI->getValueOperand()->getType()->isFloatTy());
         if (!WordLike) {
           if (I.mayReadOrWriteMemory())
             Stores.clear();
@@ -483,11 +559,13 @@ public:
           Value *B = nullptr;
           uint64_t O = 0;
           if (k == 0) {
-            if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B, O)) {
+            if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B,
+                                         O)) {
               B = Stores[k]->getPointerOperand();
               O = 0;
             }
-          } else if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B, O)) {
+          } else if (!decomposeConstantOffset(Stores[k]->getPointerOperand(), B,
+                                              O)) {
             Ok = false;
           }
           if (!Ok)
@@ -515,8 +593,9 @@ public:
         if (alignmentOf(Common, DL, &AC, &AssumedAligned).value() < 16)
           continue;
 
-        // Build at the LAST store: the four values are computed between the first and the last one, so inserting the vector
-        // assembly before the first would use values that do not dominate it.
+        // Build at the LAST store: the four values are computed between the
+        // first and the last one, so inserting the vector assembly before the
+        // first would use values that do not dominate it.
         //
         // The vector element type must be the type of the values being merged.
         // This builder used to hard-code <4 x i32>, which is right for the i32
@@ -530,7 +609,8 @@ public:
         auto *VecTy = FixedVectorType::get(ElemTy, 4);
         Value *Vec = PoisonValue::get(VecTy);
         for (unsigned k = 0; k != 4; ++k)
-          Vec = B.CreateInsertElement(Vec, Stores[k]->getValueOperand(), B.getInt32(k));
+          Vec = B.CreateInsertElement(Vec, Stores[k]->getValueOperand(),
+                                      B.getInt32(k));
         B.CreateAlignedStore(Vec, Common, Align(16));
         for (unsigned k = 0; k != 4; ++k)
           DoomedStores.push_back(Stores[k]);

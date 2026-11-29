@@ -1,4 +1,5 @@
-//===-- LGGPULoopLoadHoist.cpp - move invariant loads out of a group loop --===//
+//===-- LGGPULoopLoadHoist.cpp - move invariant loads out of a group loop
+//--===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -48,9 +49,9 @@
 #include "LGGPUSubtarget.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/CodeGen/MachineDominators.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
-#include "llvm/CodeGen/MachineDominators.h"
 #include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Support/CommandLine.h"
@@ -69,8 +70,9 @@ namespace {
 
 static cl::opt<bool> LoopLoadHoist(
     "enable-lggpu-loop-load-hoist",
-    cl::desc("Hoist loop-invariant flat loads (and their completion fence) into "
-             "the work-group loop preheader"),
+    cl::desc(
+        "Hoist loop-invariant flat loads (and their completion fence) into "
+        "the work-group loop preheader"),
     cl::Hidden, cl::init(false));
 
 class LGGPULoopLoadHoist final : public MachineFunctionPass {

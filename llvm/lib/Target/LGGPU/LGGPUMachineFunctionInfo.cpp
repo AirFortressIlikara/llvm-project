@@ -16,8 +16,8 @@ using namespace llvm;
 
 #define DEBUG_TYPE "lggpu-mfi"
 
-LGGPUMachineFunctionInfo::LGGPUMachineFunctionInfo(const Function &F,
-                                                   const TargetSubtargetInfo *STI)
+LGGPUMachineFunctionInfo::LGGPUMachineFunctionInfo(
+    const Function &F, const TargetSubtargetInfo *STI)
     : Subtarget(static_cast<const LGGPUSubtarget *>(STI)),
       Occupancy(Subtarget->getDefaultOccupancy()),
       VGPRBudget(Subtarget->getVGPRsPerSIMD() /

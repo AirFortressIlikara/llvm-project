@@ -10,7 +10,8 @@
 // target selector can handle, and maps arguments/returns to registers. Legal
 // means "leave this operation for our selector", not "all uses of this type
 // are implemented". LGGPUUnmodelledCheck diagnoses unsupported IR contracts
-// before legalization; LGGPUISelDAGToDAG performs the actual instruction choice.
+// before legalization; LGGPUISelDAGToDAG performs the actual instruction
+// choice.
 //
 // Read the register classes first, the operation actions second, and argument
 // and return lowering last. Adding a type requires all three to agree; changing
@@ -19,7 +20,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "LGGPUISelLowering.h"
-#include "LGGPUSelectionDAGInfo.h"  // for LGGPUISD::RET_GLUE
+#include "LGGPUSelectionDAGInfo.h" // for LGGPUISD::RET_GLUE
 #include "LGGPUSubtarget.h"
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/DAGCombine.h"
@@ -42,31 +43,36 @@ namespace llvm {
 using namespace llvm;
 
 LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
-                                          const LGGPUSubtarget &STI)
+                                         const LGGPUSubtarget &STI)
     : TargetLowering(TM, STI), Subtarget(STI) {
 
   // ---- register classes ---------------------------------------------------
   addRegisterClass(MVT::i32, &LGGPU::VGPRRegClass);
   addRegisterClass(MVT::f32, &LGGPU::VGPRRegClass);
 
-  // The target owns its scheduling preference, the way AMDGPU's SIISelLowering does (SIISelLowering.cpp:1058, where the
-  // choice is Sched::RegPressure).  This target's choice is **source order**, and it is a measured one:
+  // The target owns its scheduling preference, the way AMDGPU's SIISelLowering
+  // does (SIISelLowering.cpp:1058, where the choice is Sched::RegPressure).
+  // This target's choice is **source order**, and it is a measured one:
   //
-  //   source order      gemm32 2584 instructions / 215 VGPR / 4 shared-memory   q4u 72 / 127 / 3
-  //   Sched::RegPressure gemm32 2600 / 213 / 36 (spills)                        q4u 78 / 127 / 7 (spills)
+  //   source order      gemm32 2584 instructions / 215 VGPR / 4 shared-memory
+  //   q4u 72 / 127 / 3 Sched::RegPressure gemm32 2600 / 213 / 36 (spills) q4u
+  //   78 / 127 / 7 (spills)
   //
-  // The reason is that a load here is used by the very next MMA, so any reordering trades a longer live range for a
-  // shorter critical path on a kernel that is already at the register ceiling -- the same conclusion the machine
-  // scheduler's check reaches from the other side (LGGPUSchedStrategy.cpp).  The preference lives here rather than in
-  // the driver script, which had been passing -pre-RA-sched=source for every kernel since 2026-11-02.
+  // The reason is that a load here is used by the very next MMA, so any
+  // reordering trades a longer live range for a shorter critical path on a
+  // kernel that is already at the register ceiling -- the same conclusion the
+  // machine scheduler's check reaches from the other side
+  // (LGGPUSchedStrategy.cpp).  The preference lives here rather than in the
+  // driver script, which had been passing -pre-RA-sched=source for every kernel
+  // since 2026-11-02.
   setSchedulingPreference(Sched::Source);
 
   // Scalar operations use SGPR (but we legalize through VGPR for simplicity
   // in phase 2; scalar promotion can come later).
   // A lane mask lives in a predicate register, so i1 must be PRED-class: an i1
   // that crosses a block boundary is carried in a register, and while this was
-  // VGPR-class the boundary copy had to move a vector register into a predicate,
-  // which no instruction in this ISA does.
+  // VGPR-class the boundary copy had to move a vector register into a
+  // predicate, which no instruction in this ISA does.
   addRegisterClass(MVT::i1, &LGGPU::PREDRegClass);
   // 64-bit values live in a VGPR pair (see VReg64 in the generated
   // register file).  Pointers use this pair too; the numeric meaning of the
@@ -116,8 +122,8 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // legalizer widens it to i32 and truncates back; narrowing is a storage
   // operation here (clpeak's char kernel, 2026-11-01). Compares keep their
   // dedicated rows and are deliberately not in this list.
-  for (unsigned Op : {ISD::ADD, ISD::SUB, ISD::MUL, ISD::AND, ISD::OR,
-                      ISD::XOR, ISD::SHL, ISD::SRL, ISD::SRA, ISD::SELECT})
+  for (unsigned Op : {ISD::ADD, ISD::SUB, ISD::MUL, ISD::AND, ISD::OR, ISD::XOR,
+                      ISD::SHL, ISD::SRL, ISD::SRA, ISD::SELECT})
     setOperationAction(Op, MVT::i16, Promote);
   // Registering the class is not enough: without these the legalizer expands
   // f64 arithmetic into a libcall (`no libcall available for fadd`).  Only the
@@ -136,22 +142,22 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::FDIV, MVT::f64, Legal);
   setOperationAction(ISD::FP_EXTEND, MVT::f64, Legal);
   setOperationAction(ISD::FP_ROUND, MVT::f32, Legal);
-  // A signed 64-bit to f32 conversion is rebuilt after operation legalization, so
-  // the Custom action never sees it; fold it in a DAG combine instead.
+  // A signed 64-bit to f32 conversion is rebuilt after operation legalization,
+  // so the Custom action never sees it; fold it in a DAG combine instead.
   setTargetDAGCombine(ISD::SINT_TO_FP);
   // A dynamic element index into a four-lane vector becomes a comparison chain.
   setTargetDAGCombine(ISD::EXTRACT_VECTOR_ELT);
   setTargetDAGCombine(ISD::INSERT_VECTOR_ELT);
   // bfloat16 is storage plus two conversions: the ISA has no bf16 ALU row, and
-  // LLVM already promotes bf16 arithmetic to f32, so only the two conversion nodes
-  // needed a lowering.
-  // The action table is keyed by the node's RESULT type: BF16_TO_FP produces f32
-  // and FP_TO_BF16 produces i16 (getting these backwards leaves the node with no
-  // action at all and selection aborts with "Cannot select: bf16_to_fp").
+  // LLVM already promotes bf16 arithmetic to f32, so only the two conversion
+  // nodes needed a lowering. The action table is keyed by the node's RESULT
+  // type: BF16_TO_FP produces f32 and FP_TO_BF16 produces i16 (getting these
+  // backwards leaves the node with no action at all and selection aborts with
+  // "Cannot select: bf16_to_fp").
   setOperationAction(ISD::BF16_TO_FP, MVT::f32, Custom);
   setOperationAction(ISD::FP_TO_BF16, MVT::i16, Custom);
-  // Type legalization promotes the narrow result, so the action has to be present
-  // for the promoted type too or the node survives to selection.
+  // Type legalization promotes the narrow result, so the action has to be
+  // present for the promoted type too or the node survives to selection.
   setOperationAction(ISD::FP_TO_BF16, MVT::f32, Custom);
   setOperationAction(ISD::FP_TO_BF16, MVT::i32, Custom);
   setOperationAction(ISD::SINT_TO_FP, MVT::f64, Legal);
@@ -240,11 +246,12 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // lowered by hand on top of the row.
   setOperationAction(ISD::FMINNUM, MVT::f32, Custom);
   setOperationAction(ISD::FMAXNUM, MVT::f32, Custom);
-  // `v_min_f32`/`v_max_f32` PROPAGATE a NaN candidate and resolve equal-magnitude
-  // zeros towards the negative zero, which is IEEE `minimum`/`maximum` -- not
-  // `minnum`/`maxnum`, which suppress the NaN.  So the exact rows belong to
-  // FMINIMUM/FMAXIMUM.  `llvm.minimum` used to expand into an
-  // is_fpclass/select_cc sequence that this backend cannot select at all.
+  // `v_min_f32`/`v_max_f32` PROPAGATE a NaN candidate and resolve
+  // equal-magnitude zeros towards the negative zero, which is IEEE
+  // `minimum`/`maximum` -- not `minnum`/`maxnum`, which suppress the NaN.  So
+  // the exact rows belong to FMINIMUM/FMAXIMUM.  `llvm.minimum` used to expand
+  // into an is_fpclass/select_cc sequence that this backend cannot select at
+  // all.
   setOperationAction(ISD::FMINIMUM, MVT::f32, Legal);
   setOperationAction(ISD::FMAXIMUM, MVT::f32, Legal);
   setOperationAction(ISD::FMINIMUM, MVT::f64, Legal);
@@ -275,9 +282,8 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // DAGCombine fuses a neighbouring div and rem of the same operands into one
   // SDIVREM/UDIVREM node.  Without an expansion action that fused node reached
   // selection unchanged and aborted ("Cannot select: t12: i32,i32 = sdivrem"),
-  // which is what a 16-bit divide-plus-remainder widened into.  Expand splits it
-  // back into the division and remainder this target does
-  // model.
+  // which is what a 16-bit divide-plus-remainder widened into.  Expand splits
+  // it back into the division and remainder this target does model.
   setOperationAction(ISD::SDIVREM, MVT::i32, Expand);
   setOperationAction(ISD::UDIVREM, MVT::i32, Expand);
   // Only explicitly permitted reciprocal forms are selected below.  All
@@ -290,10 +296,11 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::SETCC, MVT::f32, Expand);
   // Static local variables are addressed by a launcher-owned constant address.
   setOperationAction(ISD::GlobalAddress, MVT::i64, Custom);
-  // Booleans are 0/1 values in 32-bit registers, which is what the mask construction in LGGPUISelDAGToDAG.cpp
-  // (`booleanMask`) already assumes.  Saying so here is not enough on its own -- that needs the missing
-  // `trunc i64 -> i1` case -- but a target that leaves this Undefined is asserting something its own selector
-  // contradicts.
+  // Booleans are 0/1 values in 32-bit registers, which is what the mask
+  // construction in LGGPUISelDAGToDAG.cpp
+  // (`booleanMask`) already assumes.  Saying so here is not enough on its own
+  // -- that needs the missing `trunc i64 -> i1` case -- but a target that
+  // leaves this Undefined is asserting something its own selector contradicts.
   setBooleanContents(ZeroOrOneBooleanContent);
   setBooleanVectorContents(ZeroOrOneBooleanContent);
   setOperationAction(ISD::SELECT, MVT::i32, Expand);
@@ -356,8 +363,8 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // These i32/f32 conversions have direct vector rows.  Source width is
   // checked in the selector; wider forms must not use a 32-bit instruction.
   setOperationAction(ISD::SINT_TO_FP, MVT::f32, Legal);
-  // A 64-bit signed source needs its sign handled before the selector, which only
-  // knows the unsigned wide conversion (see LowerOperation).
+  // A 64-bit signed source needs its sign handled before the selector, which
+  // only knows the unsigned wide conversion (see LowerOperation).
   setOperationAction(ISD::SINT_TO_FP, MVT::f32, Custom);
   setOperationAction(ISD::UINT_TO_FP, MVT::f32, Legal);
   setOperationAction(ISD::FP_TO_SINT, MVT::i32, Legal);
@@ -381,34 +388,45 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::STORE, MVT::v4f32, Legal);
   setOperationAction(ISD::BITCAST, MVT::v4f32, Legal);
   setOperationAction(ISD::BITCAST, MVT::v4i32, Legal);
-  // A four-word assembly stays a BUILD_VECTOR so the selector can put it in a VGPR128 and the store can be one 128-bit row.  Left at the default the legaliser
-  // expands the construction, and expanding it is what turns `store <4 x float>` into four word stores for any kernel that computes its output.
+  // A four-word assembly stays a BUILD_VECTOR so the selector can put it in a
+  // VGPR128 and the store can be one 128-bit row.  Left at the default the
+  // legaliser expands the construction, and expanding it is what turns `store
+  // <4 x float>` into four word stores for any kernel that computes its output.
   setOperationAction(ISD::BUILD_VECTOR, MVT::v4i32, Legal);
   setOperationAction(ISD::BUILD_VECTOR, MVT::v4f32, Legal);
-  // A legal v2i64 was tried and reverted.  It does let the merge's two-long store survive to instruction selection as one STORE_V_FLAT_B128 with no packing
-  // arithmetic (five b128 rows, zero shifts), but the kernel then measures 4928-5017 us against 1042-1081 us for the b64 form -- 4.7x slower -- so on this backend
-  // and this machine the 128-bit store row is not a win, and making a type legal for it changes codegen everywhere for no return.
+  // A legal v2i64 was tried and reverted.  It does let the merge's two-long
+  // store survive to instruction selection as one STORE_V_FLAT_B128 with no
+  // packing arithmetic (five b128 rows, zero shifts), but the kernel then
+  // measures 4928-5017 us against 1042-1081 us for the b64 form -- 4.7x slower
+  // -- so on this backend and this machine the 128-bit store row is not a win,
+  // and making a type legal for it changes codegen everywhere for no return.
 
-  // The comment above says the legalizer splits vector arithmetic into scalar operations -- but saying so does not make
-  // it happen: every operation on a type with a register class defaults to Legal, so `mul v4i32` reached instruction
-  // selection unchanged and aborted with "Cannot select: t86: v4i32 = mul nsw" as soon as anything upstream formed a
-  // vector.  Marking the arithmetic Expand is what actually does the splitting, and it leaves the wide loads and stores,
-  // which are declared Legal above, untouched.  Without this, wide memory is unusable: any pass that vectorises the
-  // surrounding arithmetic kills the compilation.
+  // The comment above says the legalizer splits vector arithmetic into scalar
+  // operations -- but saying so does not make it happen: every operation on a
+  // type with a register class defaults to Legal, so `mul v4i32` reached
+  // instruction selection unchanged and aborted with "Cannot select: t86: v4i32
+  // = mul nsw" as soon as anything upstream formed a vector.  Marking the
+  // arithmetic Expand is what actually does the splitting, and it leaves the
+  // wide loads and stores, which are declared Legal above, untouched.  Without
+  // this, wide memory is unusable: any pass that vectorises the surrounding
+  // arithmetic kills the compilation.
   for (MVT VT : {MVT::v3i32, MVT::v4i32, MVT::v4f32}) {
-    for (unsigned Op : {ISD::ADD, ISD::SUB, ISD::MUL, ISD::SDIV, ISD::UDIV,
-                        ISD::SREM, ISD::UREM, ISD::AND, ISD::OR, ISD::XOR,
-                        ISD::SHL, ISD::SRL, ISD::SRA, ISD::FADD, ISD::FSUB,
-                        ISD::FMUL, ISD::FDIV, ISD::FREM}) {
-      // Loads, stores and bitcasts are deliberately excluded: those are the rows that exist wide.
+    for (unsigned Op :
+         {ISD::ADD, ISD::SUB, ISD::MUL, ISD::SDIV, ISD::UDIV, ISD::SREM,
+          ISD::UREM, ISD::AND, ISD::OR, ISD::XOR, ISD::SHL, ISD::SRL, ISD::SRA,
+          ISD::FADD, ISD::FSUB, ISD::FMUL, ISD::FDIV, ISD::FREM}) {
+      // Loads, stores and bitcasts are deliberately excluded: those are the
+      // rows that exist wide.
       setOperationAction(Op, VT, Expand);
     }
   }
 
-  // A three-element vector is a legal load width here (the b96 row) but there is no BUILD_VECTOR row for it, and the
-  // legalizer will not invent one: once anything upstream forms v3i32 the compilation stops at
-  // "Cannot select: v3i32 = BUILD_VECTOR".  Expanding the construction keeps the b96 load reachable from IR that asks
-  // for it explicitly while letting the legalizer take apart a v3 that some pass formed on its own.
+  // A three-element vector is a legal load width here (the b96 row) but there
+  // is no BUILD_VECTOR row for it, and the legalizer will not invent one: once
+  // anything upstream forms v3i32 the compilation stops at "Cannot select:
+  // v3i32 = BUILD_VECTOR".  Expanding the construction keeps the b96 load
+  // reachable from IR that asks for it explicitly while letting the legalizer
+  // take apart a v3 that some pass formed on its own.
   setOperationAction(ISD::BUILD_VECTOR, MVT::v3i32, Expand);
   setOperationAction(ISD::CONCAT_VECTORS, MVT::v3i32, Expand);
   setOperationAction(ISD::LOAD, MVT::i32, Legal);
@@ -484,9 +502,11 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
   if (F.hasFnAttribute("lggpu-opencl-kernarg-base")) {
     const bool Dynamic = F.hasFnAttribute("lggpu-opencl-kernarg-dynamic");
     uint64_t Base = 0;
-    if (!Dynamic &&
-        F.getFnAttribute("lggpu-opencl-kernarg-base").getValueAsString().getAsInteger(10, Base))
-      report_fatal_error("invalid native OpenCL argument-buffer address", false);
+    if (!Dynamic && F.getFnAttribute("lggpu-opencl-kernarg-base")
+                        .getValueAsString()
+                        .getAsInteger(10, Base))
+      report_fatal_error("invalid native OpenCL argument-buffer address",
+                         false);
     // Match Rusticl's naturally aligned public argument record. Offsets refer
     // to original IR arguments; PartOffset keeps legalization pieces tied to
     // their original value rather than treating each piece as a new argument.
@@ -509,13 +529,14 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
         InVals.push_back(DAG.getUNDEF(Arg.VT));
         continue;
       }
-      // ABI 6 turns every used argument into a load through the dynamic base, so
-      // a used argument arriving here means that rewrite did not happen and a
-      // fixed address would be wrong on every slot but one. Refuse by name.
+      // ABI 6 turns every used argument into a load through the dynamic base,
+      // so a used argument arriving here means that rewrite did not happen and
+      // a fixed address would be wrong on every slot but one. Refuse by name.
       if (Dynamic)
         report_fatal_error("LGGPU ABI 6 leaves a used argument for "
                            "LowerFormalArguments; the OpenCL lowering must "
-                           "replace all of them", false);
+                           "replace all of them",
+                           false);
       if (Arg.OrigArgIndex >= Offsets.size())
         report_fatal_error("invalid native buffer argument index", false);
       // Private arguments of narrow integer or vector type are laid out by the
@@ -531,12 +552,13 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
       // zero/sign-extension attribute so the uses see the right value.
       if (OrigTy->isIntegerTy(8) || OrigTy->isIntegerTy(16) ||
           OrigTy->isHalfTy() ||
-          (OrigTy->isVectorTy() &&
-           (Arg.VT == MVT::i8 || Arg.VT == MVT::i16))) {
-        SDValue Word = DAG.getLoad(MVT::i32, DL, Chain, Address,
-            MachinePointerInfo(1), commonAlignment(Align(4), Byte));
+          (OrigTy->isVectorTy() && (Arg.VT == MVT::i8 || Arg.VT == MVT::i16))) {
+        SDValue Word =
+            DAG.getLoad(MVT::i32, DL, Chain, Address, MachinePointerInfo(1),
+                        commonAlignment(Align(4), Byte));
         Chain = Word.getValue(1);
-        unsigned Bits = OrigTy->isIntegerTy() ? OrigTy->getIntegerBitWidth() : 16;
+        unsigned Bits =
+            OrigTy->isIntegerTy() ? OrigTy->getIntegerBitWidth() : 16;
         EVT NarrowVT = OrigTy->isHalfTy()
                            ? (EVT)MVT::i16
                            : EVT::getIntegerVT(*DAG.getContext(), Bits);
@@ -557,10 +579,13 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
       if (!(OrigTy->isPointerTy() || OrigTy->isVectorTy() ||
             OrigTy->isIntegerTy(32) || OrigTy->isIntegerTy(64) ||
             OrigTy->isFloatTy() || OrigTy->isDoubleTy()))
-        report_fatal_error(Twine("native OpenCL cannot load this argument type yet: ") +
-                               Twine(Arg.OrigArgIndex), false);
-      SDValue Value = DAG.getLoad(Arg.VT, DL, Chain, Address,
-          MachinePointerInfo(1), commonAlignment(Align(8), Byte));
+        report_fatal_error(
+            Twine("native OpenCL cannot load this argument type yet: ") +
+                Twine(Arg.OrigArgIndex),
+            false);
+      SDValue Value =
+          DAG.getLoad(Arg.VT, DL, Chain, Address, MachinePointerInfo(1),
+                      commonAlignment(Align(8), Byte));
       InVals.push_back(Value);
       Chain = Value.getValue(1);
     }
@@ -604,7 +629,8 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
       // not tell whether the compiler had refused the program or broken.  It is
       // also what the unmodelled-check header calls out as the failure mode it
       // exists to remove -- a diagnostic handler that records but does not stop
-      // -- so report_fatal_error(..., GenCrashDiag=false) is the consistent form.
+      // -- so report_fatal_error(..., GenCrashDiag=false) is the consistent
+      // form.
       std::string Msg;
       raw_string_ostream OS(Msg);
       OS << "phase 2 has no stack argument: value type "
@@ -617,11 +643,12 @@ SDValue LGGPUTargetLowering::LowerFormalArguments(
   return Chain;
 }
 
-SDValue LGGPUTargetLowering::LowerReturn(
-    SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
-    const SmallVectorImpl<ISD::OutputArg> &Outs,
-    const SmallVectorImpl<SDValue> &OutVals, const SDLoc &DL,
-    SelectionDAG &DAG) const {
+SDValue
+LGGPUTargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
+                                 bool IsVarArg,
+                                 const SmallVectorImpl<ISD::OutputArg> &Outs,
+                                 const SmallVectorImpl<SDValue> &OutVals,
+                                 const SDLoc &DL, SelectionDAG &DAG) const {
   // Analyze return values.
   SmallVector<CCValAssign, 16> RVLocs;
   CCState CCInfo(CallConv, IsVarArg, DAG.getMachineFunction(), RVLocs,
@@ -655,7 +682,8 @@ SDValue LGGPUTargetLowering::LowerReturn(
 // Every intermediate fits in 64 bits, so the sums may wrap and still agree with
 // the true 128-bit product's high word. The multiplies stay below 2^32 per
 // operand, which keeps them exact in the existing 64-bit multiply selection.
-SDValue LGGPUTargetLowering::LowerMulhuI64(SDValue Op, SelectionDAG &DAG) const {
+SDValue LGGPUTargetLowering::LowerMulhuI64(SDValue Op,
+                                           SelectionDAG &DAG) const {
   SDLoc DL(Op);
   EVT VT = MVT::i64;
   SDValue U = Op.getOperand(0);
@@ -663,7 +691,9 @@ SDValue LGGPUTargetLowering::LowerMulhuI64(SDValue Op, SelectionDAG &DAG) const 
   SDValue Mask = DAG.getConstant(0xffffffffULL, DL, VT);
   SDValue Shift = DAG.getConstant(32, DL, VT);
   auto Low = [&](SDValue X) { return DAG.getNode(ISD::AND, DL, VT, X, Mask); };
-  auto High = [&](SDValue X) { return DAG.getNode(ISD::SRL, DL, VT, X, Shift); };
+  auto High = [&](SDValue X) {
+    return DAG.getNode(ISD::SRL, DL, VT, X, Shift);
+  };
   auto Mul = [&](SDValue A, SDValue B) {
     return DAG.getNode(ISD::MUL, DL, VT, A, B);
   };
@@ -681,13 +711,14 @@ SDValue LGGPUTargetLowering::LowerMulhuI64(SDValue Op, SelectionDAG &DAG) const 
   return Add(Add(Mul(U1, V1), W2), K2);
 }
 
-/// Signed high half of a 64x64 multiply.  The unsigned sequence is already here,
-/// and the signed product differs from it by exactly two correction terms: for
-/// each operand that is negative, subtract the other operand.  A 64-bit signed
-/// constant division lowers to exactly this node (a `mulhs` by the magic
-/// multiplier), so without it any `sdiv i64` by a constant aborted with
-/// "Cannot select: i64 = mulhs".
-SDValue LGGPUTargetLowering::LowerMulhsI64(SDValue Op, SelectionDAG &DAG) const {
+/// Signed high half of a 64x64 multiply.  The unsigned sequence is already
+/// here, and the signed product differs from it by exactly two correction
+/// terms: for each operand that is negative, subtract the other operand.  A
+/// 64-bit signed constant division lowers to exactly this node (a `mulhs` by
+/// the magic multiplier), so without it any `sdiv i64` by a constant aborted
+/// with "Cannot select: i64 = mulhs".
+SDValue LGGPUTargetLowering::LowerMulhsI64(SDValue Op,
+                                           SelectionDAG &DAG) const {
   SDLoc DL(Op);
   EVT VT = MVT::i64;
   SDValue A = Op.getOperand(0);
@@ -707,8 +738,9 @@ SDValue LGGPUTargetLowering::LowerMulhsI64(SDValue Op, SelectionDAG &DAG) const 
 
 /// Signed 64-bit to f32 through the unsigned wide conversion: the hardware
 /// converts 32-bit integers only and the selector builds the wide case from the
-/// unsigned form, so take the sign out of the value (0 - A in unsigned arithmetic
-/// is the magnitude, including INT64_MIN) and put it back on the result.
+/// unsigned form, so take the sign out of the value (0 - A in unsigned
+/// arithmetic is the magnitude, including INT64_MIN) and put it back on the
+/// result.
 SDValue LGGPUTargetLowering::LowerSintToFpI64(SDValue Op,
                                               SelectionDAG &DAG) const {
   SDLoc DL(Op);
@@ -723,27 +755,31 @@ SDValue LGGPUTargetLowering::LowerSintToFpI64(SDValue Op,
 }
 
 /// The legalizer rebuilds a signed 64-bit to f32 conversion after operation
-/// legalization, which is why the Custom action never sees it; a DAG combine runs
-/// at the right moment instead.
+/// legalization, which is why the Custom action never sees it; a DAG combine
+/// runs at the right moment instead.
 SDValue LGGPUTargetLowering::PerformDAGCombine(SDNode *N,
                                                DAGCombinerInfo &DCI) const {
   SelectionDAG &DAG = DCI.DAG;
-  // The shifted-bit test (`(and (srl w, i), 1) == 0` -> s_bitcmp0_b32/s_bitcmp1_b32)
-  // is NOT handled here.  A 2026-11-08 attempt rewrote that shape into the
-  // `(and w, shl 1, i)` form this file's sibling selector matches, with and without
-  // the isAfterLegalizeDAG guard and with ISD::SETCC registered through
-  // setTargetDAGCombine; llc's output for test/Phase2/i32_scalar_bitcmp0.ll never
-  // changed, so the shape is not present when this hook runs -- `-debug-only=isel`
-  // shows the S_SRL_B32/V_AND_IMM_B32 pair only as *machine* nodes, i.e. it is built
-  // during selection.  Reaching the bit-test rows therefore needs work inside the
-  // selection of that chain, not a pre-selection combine.
+  // The shifted-bit test (`(and (srl w, i), 1) == 0` ->
+  // s_bitcmp0_b32/s_bitcmp1_b32) is NOT handled here.  A 2026-11-08 attempt
+  // rewrote that shape into the
+  // `(and w, shl 1, i)` form this file's sibling selector matches, with and
+  // without the isAfterLegalizeDAG guard and with ISD::SETCC registered through
+  // setTargetDAGCombine; llc's output for test/Phase2/i32_scalar_bitcmp0.ll
+  // never changed, so the shape is not present when this hook runs --
+  // `-debug-only=isel` shows the S_SRL_B32/V_AND_IMM_B32 pair only as *machine*
+  // nodes, i.e. it is built during selection.  Reaching the bit-test rows
+  // therefore needs work inside the selection of that chain, not a
+  // pre-selection combine.
   if (N->getOpcode() == ISD::SINT_TO_FP && N->getValueType(0) == MVT::f32 &&
       N->getOperand(0).getValueType() == MVT::i64)
     return LowerSintToFpI64(SDValue(N, 0), DAG);
-  // A four-lane vector is four separate registers, so a dynamic element index has
-  // no addressing mode: it becomes a comparison chain over the four constant
-  // extracts.  Constant indices are selected directly and are left alone.
-  if (N->getOpcode() == ISD::EXTRACT_VECTOR_ELT && N->getValueType(0) == MVT::i32 &&
+  // A four-lane vector is four separate registers, so a dynamic element index
+  // has no addressing mode: it becomes a comparison chain over the four
+  // constant extracts.  Constant indices are selected directly and are left
+  // alone.
+  if (N->getOpcode() == ISD::EXTRACT_VECTOR_ELT &&
+      N->getValueType(0) == MVT::i32 &&
       N->getOperand(0).getValueType() == MVT::v4i32 &&
       !isa<ConstantSDNode>(N->getOperand(1))) {
     SDLoc DL(N);
@@ -754,21 +790,23 @@ SDValue LGGPUTargetLowering::PerformDAGCombine(SDNode *N,
     for (int Lane = 2; Lane >= 0; --Lane) {
       SDValue Element = DAG.getNode(ISD::EXTRACT_VECTOR_ELT, DL, MVT::i32, Vec,
                                     DAG.getConstant(Lane, DL, MVT::i32));
-      // The comparison constant has to carry the index's own type: the index can
-      // arrive widened, and a SETCC with mismatched operand types asserts.
+      // The comparison constant has to carry the index's own type: the index
+      // can arrive widened, and a SETCC with mismatched operand types asserts.
       SDValue IsLane = DAG.getSetCC(
-          DL, MVT::i1, Index,
-          DAG.getConstant(Lane, DL, Index.getValueType()), ISD::SETEQ);
+          DL, MVT::i1, Index, DAG.getConstant(Lane, DL, Index.getValueType()),
+          ISD::SETEQ);
       Result = DAG.getSelect(DL, MVT::i32, IsLane, Element, Result);
     }
     return Result;
   }
-  // Dynamic insert, the mirror of the extract above: a vector is four registers, so
-  // choosing which one to overwrite is a comparison chain over four constant
-  // inserts.  Constant indices keep their direct selection.
-  // v4f32 and constant indices join for the same reason the variable-index case exists: the alternative is generic expansion, which turns one vector value into
-  // four word stores and makes STORE_V_FLAT_B128 unreachable for any kernel that computes its output.  The float lanes go through i32 so the vector stays in the
-  // integer domain, and the result is bitcast back.
+  // Dynamic insert, the mirror of the extract above: a vector is four
+  // registers, so choosing which one to overwrite is a comparison chain over
+  // four constant inserts.  Constant indices keep their direct selection. v4f32
+  // and constant indices join for the same reason the variable-index case
+  // exists: the alternative is generic expansion, which turns one vector value
+  // into four word stores and makes STORE_V_FLAT_B128 unreachable for any
+  // kernel that computes its output.  The float lanes go through i32 so the
+  // vector stays in the integer domain, and the result is bitcast back.
   const bool IsF32 = N->getOpcode() == ISD::INSERT_VECTOR_ELT &&
                      N->getOperand(0).getValueType() == MVT::v4f32;
   if (N->getOpcode() == ISD::INSERT_VECTOR_ELT &&
@@ -794,15 +832,16 @@ SDValue LGGPUTargetLowering::PerformDAGCombine(SDNode *N,
       }
     }
     // Word by word: each lane keeps its old value unless the index names it.  A
-    // vector select would be the obvious form, but this backend has no vselect row
-    // and a BUILD_VECTOR of four scalars is exactly how a vector already arrives.
+    // vector select would be the obvious form, but this backend has no vselect
+    // row and a BUILD_VECTOR of four scalars is exactly how a vector already
+    // arrives.
     SmallVector<SDValue, 4> Lanes;
     for (int Lane = 0; Lane < 4; ++Lane) {
       SDValue Old = DAG.getNode(ISD::EXTRACT_VECTOR_ELT, DL, MVT::i32, Vec,
                                 DAG.getConstant(Lane, DL, MVT::i32));
       SDValue IsLane = DAG.getSetCC(
-          DL, MVT::i1, Index,
-          DAG.getConstant(Lane, DL, Index.getValueType()), ISD::SETEQ);
+          DL, MVT::i1, Index, DAG.getConstant(Lane, DL, Index.getValueType()),
+          ISD::SETEQ);
       Lanes.push_back(DAG.getSelect(DL, MVT::i32, IsLane, Element, Old));
     }
     return DAG.getNode(ISD::BUILD_VECTOR, DL, MVT::v4i32, Lanes);
@@ -823,7 +862,8 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
         !MF.getFunction().hasFnAttribute("lggpu-opencl-local-base"))
       return SDValue();
     uint64_t Base = 0;
-    if (MF.getFunction().getFnAttribute("lggpu-opencl-local-base")
+    if (MF.getFunction()
+            .getFnAttribute("lggpu-opencl-local-base")
             .getValueAsString()
             .getAsInteger(10, Base))
       report_fatal_error("invalid native OpenCL local-pool address", false);
@@ -846,10 +886,10 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
                        false);
   }
   // Signed 64-bit to f32: the hardware converts 32-bit integers only and the
-  // selector builds the wide case from the unsigned form, so move the sign out of
-  // the value and back into the result here.  This used to live only in the OpenCL
-  // lowering pass, which meant a plain `sitofp i64` aborted the compiler on an
-  // assertion in selectI64ToF32.
+  // selector builds the wide case from the unsigned form, so move the sign out
+  // of the value and back into the result here.  This used to live only in the
+  // OpenCL lowering pass, which meant a plain `sitofp i64` aborted the compiler
+  // on an assertion in selectI64ToF32.
   if (Op.getOpcode() == ISD::SINT_TO_FP && Op.getValueType() == MVT::f32 &&
       Op.getOperand(0).getValueType() == MVT::i64)
     return LowerSintToFpI64(Op, DAG);
@@ -859,25 +899,26 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
     return LowerMulhsI64(Op, DAG);
   // minnum/maxnum return the NON-NaN operand, while the rows return the NaN, so
   // the row alone is wrong whenever either side is a NaN.  Select it away: with
-  // a NaN on either side the other operand answers, and only when neither is NaN
-  // does the hardware row decide.  The fused form has no row of its own, so this
-  // costs two compares and two selects on top of the min/max.
+  // a NaN on either side the other operand answers, and only when neither is
+  // NaN does the hardware row decide.  The fused form has no row of its own, so
+  // this costs two compares and two selects on top of the min/max.
   if ((Op.getOpcode() == ISD::FMINNUM || Op.getOpcode() == ISD::FMAXNUM) &&
       Op.getValueType() == MVT::f32) {
     SDLoc DL(Op);
     SDValue A = Op.getOperand(0);
     SDValue B = Op.getOperand(1);
-    // nnan+nsz makes the row itself correct: there is no NaN to suppress and the
-    // sign of a zero result is unobservable, which is exactly what the row
+    // nnan+nsz makes the row itself correct: there is no NaN to suppress and
+    // the sign of a zero result is unobservable, which is exactly what the row
     // (FMINIMUM/FMAXIMUM semantics) provides.  Without this fast path every
     // `llvm.maxnum(a, b)` written with those two flags -- the common shape, see
     // test/Phase2/f32_alu.ll's f32_max -- still paid the two compares and two
-    // selects below, so the same function cost five instructions instead of one and
-    // the coverage report's per-case slot bound could no longer find the row.
+    // selects below, so the same function cost five instructions instead of one
+    // and the coverage report's per-case slot bound could no longer find the
+    // row.
     if (Op.getNode()->getFlags().hasNoNaNs() &&
         Op.getNode()->getFlags().hasNoSignedZeros())
       return DAG.getNode(Op.getOpcode() == ISD::FMINNUM ? ISD::FMINIMUM
-                                                       : ISD::FMAXIMUM,
+                                                        : ISD::FMAXIMUM,
                          DL, MVT::f32, A, B, Op.getNode()->getFlags());
     SDValue Row = DAG.getNode(Op.getOpcode() == ISD::FMINNUM ? ISD::FMINIMUM
                                                              : ISD::FMAXIMUM,
@@ -892,8 +933,8 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
   //
   // Rounding is round-to-nearest, ties-to-even, which is what `fptrunc float to
   // bfloat` asks for: add 0x7fff plus the surviving least significant bit, then
-  // drop the low half.  A NaN keeps its quiet bit because adding the tie constant
-  // cannot clear a set payload bit, and infinities stay infinities.
+  // drop the low half.  A NaN keeps its quiet bit because adding the tie
+  // constant cannot clear a set payload bit, and infinities stay infinities.
   if (Op.getOpcode() == ISD::BF16_TO_FP) {
     SDLoc DL(Op);
     SDValue Z = DAG.getNode(ISD::ZERO_EXTEND, DL, MVT::i32, Op.getOperand(0));
@@ -905,14 +946,14 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
     SDLoc DL(Op);
     SDValue Bits = DAG.getNode(ISD::BITCAST, DL, MVT::i32, Op.getOperand(0));
     // Every step runs in 32 bits: a 16-bit shift has no row in this ISA, so the
-    // sequence must not truncate before shifting (selection aborted on `srl i16`).
-    SDValue Lsb = DAG.getNode(
-        ISD::AND, DL, MVT::i32,
-        DAG.getNode(ISD::SRL, DL, MVT::i32, Bits,
-                    DAG.getConstant(16, DL, MVT::i32)),
-        DAG.getConstant(1, DL, MVT::i32));
-    SDValue Tie = DAG.getNode(
-        ISD::ADD, DL, MVT::i32, DAG.getConstant(0x7fff, DL, MVT::i32), Lsb);
+    // sequence must not truncate before shifting (selection aborted on `srl
+    // i16`).
+    SDValue Lsb = DAG.getNode(ISD::AND, DL, MVT::i32,
+                              DAG.getNode(ISD::SRL, DL, MVT::i32, Bits,
+                                          DAG.getConstant(16, DL, MVT::i32)),
+                              DAG.getConstant(1, DL, MVT::i32));
+    SDValue Tie = DAG.getNode(ISD::ADD, DL, MVT::i32,
+                              DAG.getConstant(0x7fff, DL, MVT::i32), Lsb);
     SDValue Rounded = DAG.getNode(ISD::ADD, DL, MVT::i32, Bits, Tie);
     SDValue Hi = DAG.getNode(ISD::SRL, DL, MVT::i32, Rounded,
                              DAG.getConstant(16, DL, MVT::i32));
@@ -921,8 +962,9 @@ SDValue LGGPUTargetLowering::LowerOperation(SDValue Op,
   return SDValue();
 }
 
-MachineBasicBlock *LGGPUTargetLowering::EmitInstrWithCustomInserter(
-    MachineInstr &MI, MachineBasicBlock *BB) const {
+MachineBasicBlock *
+LGGPUTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
+                                                 MachineBasicBlock *BB) const {
   llvm_unreachable("no custom inserter needed in phase 2");
 }
 

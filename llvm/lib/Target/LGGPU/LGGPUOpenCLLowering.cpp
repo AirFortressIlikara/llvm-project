@@ -1,4 +1,5 @@
-//===-- LGGPUOpenCLLowering.cpp - bounded OpenCL execution ABI -------------===//
+//===-- LGGPUOpenCLLowering.cpp - bounded OpenCL execution ABI
+//-------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -26,14 +27,14 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
-#include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IR/Dominators.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
@@ -50,7 +51,8 @@ using namespace llvm;
 /// specific message (the measured pair is "error: ... not implemented" followed
 /// by "LLVM ERROR: phase 2 does not model ...", see the note in
 /// LGGPUUnmodelledCheck.cpp).  Keep one line, and keep it fatal.
-[[noreturn]] static void reportUnsupported(const Function &F, const Twine &Msg) {
+[[noreturn]] static void reportUnsupported(const Function &F,
+                                           const Twine &Msg) {
   std::string Text;
   raw_string_ostream OS(Text);
   OS << Msg << " (in @" << F.getName() << ")";
@@ -119,8 +121,9 @@ bool llvm::isLGGPUNativeAtomicRMW(const AtomicRMWInst &I) {
     return false;
   // `volatile` asks that the access not be folded away; an atomic already has
   // that property, so a volatile atomic pointer is not a reason to refuse. CTS
-  // writes every one of its atomic kernels that way ("volatile __global int *"),
-  // and refusing them is what turned the whole atomics suite into build errors.
+  // writes every one of its atomic kernels that way ("volatile __global int
+  // *"), and refusing them is what turned the whole atomics suite into build
+  // errors.
   switch (I.getOperation()) {
   case AtomicRMWInst::Add:
   case AtomicRMWInst::Sub:
@@ -140,21 +143,25 @@ bool llvm::isLGGPUNativeAtomicRMW(const AtomicRMWInst &I) {
   }
 }
 
-static cl::opt<bool> OneGroup("lggpu-opencl-one-group", cl::Hidden,
-    cl::desc("OpenCL ABI: one 1D work-group with global offset zero"));
+static cl::opt<bool>
+    OneGroup("lggpu-opencl-one-group", cl::Hidden,
+             cl::desc("OpenCL ABI: one 1D work-group with global offset zero"));
 
-static cl::opt<bool> NativeGeometry("lggpu-opencl-native", cl::Hidden,
+static cl::opt<bool> NativeGeometry(
+    "lggpu-opencl-native", cl::Hidden,
     cl::desc("OpenCL native ABI: groups with runtime-supplied geometry"));
 
-// Which instruction supplies get_local_id.  The default is the work-item id the dispatch preloads
-// into v0, read as a live-in copy; this switch takes v_threadid instead, which is what the shipped
-// int8 image does and is the one remaining semantic difference between it and ours (2026-11-13,
-// work/tmp/d28/report_align.md).  It exists to answer one question on hardware: does the preloaded
-// v0 hold the lane in the dispatch path we use, or does the kernel have to read it from the
-// hardware register itself?
+// Which instruction supplies get_local_id.  The default is the work-item id the
+// dispatch preloads into v0, read as a live-in copy; this switch takes
+// v_threadid instead, which is what the shipped int8 image does and is the one
+// remaining semantic difference between it and ours (2026-11-13,
+// work/tmp/d28/report_align.md).  It exists to answer one question on hardware:
+// does the preloaded v0 hold the lane in the dispatch path we use, or does the
+// kernel have to read it from the hardware register itself?
 static cl::opt<bool> LocalIdFromThreadId(
     "lggpu-local-id-from-threadid", cl::Hidden, cl::init(false),
-    cl::desc("Lower get_local_id through v_threadid instead of the preloaded v0"));
+    cl::desc(
+        "Lower get_local_id through v_threadid instead of the preloaded v0"));
 
 // The launcher owns this GPU buffer. An explicit address keeps the compiler
 // independent of Mesa's allocation policy and leaves ordinary llc ABI intact.
@@ -164,8 +171,10 @@ static cl::opt<bool> KernargIntrinsic(
              "work-group loop hoists them"),
     cl::init(false));
 
-static cl::opt<uint64_t> KernelArgumentBase("lggpu-opencl-kernarg-base", cl::Hidden,
-    cl::desc("Native OpenCL argument-buffer GPU address"), cl::init(0));
+static cl::opt<uint64_t>
+    KernelArgumentBase("lggpu-opencl-kernarg-base", cl::Hidden,
+                       cl::desc("Native OpenCL argument-buffer GPU address"),
+                       cl::init(0));
 
 // ABI 6: do not bake the argument record's address into the code. The firmware
 // preloads the kernarg VA from the dispatch packet's STSCFG(0x58,2) word into
@@ -195,7 +204,8 @@ static cl::opt<uint64_t> KernargOffset(
 // KernargOffset to get the offset from s6:s7.
 static cl::opt<uint64_t> GeometryOffset(
     "lggpu-opencl-geometry-offset", cl::Hidden,
-    cl::desc("ABI 6: byte offset of the geometry record from the argument record"),
+    cl::desc(
+        "ABI 6: byte offset of the geometry record from the argument record"),
     cl::init(0));
 
 // ABI 6 has no absolute per-lane workspace address: the workspace is a fixed
@@ -214,11 +224,11 @@ static cl::opt<uint64_t> WorkspaceOffset(
 /// numbers arrive in every lane, so the loads through it stay uniform and the
 /// wide-load merge keeps working.
 ///
-/// The calls are side-effecting by contract, so this is created once, at the top
-/// of the entry block, and every argument shares the value. That also keeps the
-/// per-group loop from re-reading s6:s7 at every iteration: the group-loop pass
-/// only hoists loop-invariant *loads*, and it must not move a side-effecting
-/// read.
+/// The calls are side-effecting by contract, so this is created once, at the
+/// top of the entry block, and every argument shares the value. That also keeps
+/// the per-group loop from re-reading s6:s7 at every iteration: the group-loop
+/// pass only hoists loop-invariant *loads*, and it must not move a
+/// side-effecting read.
 ///
 /// The builder is passed in because the SIMT logical-PC pass runs later and
 /// inserts its own entry block; it materialises the base there so the read
@@ -251,24 +261,32 @@ Value *llvm::createLGGPUDynamicKernargBase(IRBuilderBase &B) {
 //  72..83  number of groups, x/y/z (u32 each)
 //  84      work_dim (u32; the launcher writes one byte plus zero padding)
 //  88..99  local sizes, x/y/z (u32 each)
-static cl::opt<uint64_t> GeometryBase("lggpu-opencl-geometry-base", cl::Hidden,
-    cl::desc("Native OpenCL v5 geometry-record GPU address"), cl::init(0));
+static cl::opt<uint64_t>
+    GeometryBase("lggpu-opencl-geometry-base", cl::Hidden,
+                 cl::desc("Native OpenCL v5 geometry-record GPU address"),
+                 cl::init(0));
 
 // v5 only: base GPU address of the driver-owned work-group local pool. Static
 // local variables are placed there by the compiler and the launcher; the
 // pool is cleared/owned by the driver for the duration of one group.
-static cl::opt<uint64_t> LocalBase("lggpu-opencl-local-base", cl::Hidden,
-    cl::desc("Native OpenCL v5 work-group local-pool GPU address"), cl::init(0));
+static cl::opt<uint64_t>
+    LocalBase("lggpu-opencl-local-base", cl::Hidden,
+              cl::desc("Native OpenCL v5 work-group local-pool GPU address"),
+              cl::init(0));
 
 // Per-work-item private frames live in a launcher-owned pool: 32 lanes of
 // PrivateStride bytes. The compiler turns each static alloca into an address
 // in that frame; the launcher maps the whole pool once.
-static cl::opt<uint64_t> PrivateBase("lggpu-opencl-private-base", cl::Hidden,
-    cl::desc("Native OpenCL per-work-item private-pool GPU address"), cl::init(0));
+static cl::opt<uint64_t> PrivateBase(
+    "lggpu-opencl-private-base", cl::Hidden,
+    cl::desc("Native OpenCL per-work-item private-pool GPU address"),
+    cl::init(0));
 static constexpr uint64_t PrivateStride = 4096;
 
-static cl::opt<uint64_t> WorkspaceBase("lggpu-opencl-workspace-base", cl::Hidden,
-    cl::desc("Native OpenCL per-lane control workspace GPU address"), cl::init(0));
+static cl::opt<uint64_t> WorkspaceBase(
+    "lggpu-opencl-workspace-base", cl::Hidden,
+    cl::desc("Native OpenCL per-lane control workspace GPU address"),
+    cl::init(0));
 
 static bool isLaneVector(Type *T) {
   if (!T->isVectorTy())
@@ -331,7 +349,7 @@ static bool isWideMemoryVector(Type *T) {
 
 [[noreturn]] static void rejectNarrow(const Function &F, const char *What) {
   reportUnsupported(F, Twine("native OpenCL narrow vector ") + What +
-                          " is not implemented");
+                           " is not implemented");
 }
 
 // Flatten a module-constant initialiser (integers, floats, arrays, structs,
@@ -350,7 +368,8 @@ static bool flattenConstantBytes(Constant *C, SmallVectorImpl<uint8_t> &Bytes,
       Bytes.push_back(uint8_t(V.lshr(8 * B).getZExtValue()));
     return true;
   }
-  if (isa<ConstantAggregateZero>(C) || isa<UndefValue>(C) || isa<PoisonValue>(C)) {
+  if (isa<ConstantAggregateZero>(C) || isa<UndefValue>(C) ||
+      isa<PoisonValue>(C)) {
     uint64_t Size = DL.getTypeAllocSize(C->getType());
     Bytes.append(Size, 0);
     return true;
@@ -389,17 +408,16 @@ static Value *lggpuF32ToI64(IRBuilder<> &B, Value *Source, bool Signed) {
   Type *I64 = B.getInt64Ty();
   Value *Bits = B.CreateBitCast(Source, I32);
   Value *Exponent = B.CreateAnd(B.CreateLShr(Bits, 23), B.getInt32(0xff));
-  Value *Significand = B.CreateOr(B.CreateAnd(Bits, B.getInt32(0x7fffff)),
-                                  B.getInt32(0x800000));
+  Value *Significand =
+      B.CreateOr(B.CreateAnd(Bits, B.getInt32(0x7fffff)), B.getInt32(0x800000));
   Value *Zero = B.getInt32(0);
   Value *Limit = B.getInt32(63);
   Value *Shift = B.CreateSub(Exponent, B.getInt32(150));
   Value *Negated = B.CreateSub(Zero, Shift);
   auto clamp = [&](Value *Count) {
-    return B.CreateSelect(B.CreateICmpSGT(Count, Zero),
-                          B.CreateSelect(B.CreateICmpSLT(Count, Limit), Count,
-                                         Limit),
-                          Zero);
+    return B.CreateSelect(
+        B.CreateICmpSGT(Count, Zero),
+        B.CreateSelect(B.CreateICmpSLT(Count, Limit), Count, Limit), Zero);
   };
   Value *Left = clamp(Shift);
   Value *Right = clamp(Negated);
@@ -414,935 +432,1016 @@ static Value *lggpuF32ToI64(IRBuilder<> &B, Value *Source, bool Signed) {
 }
 
 static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
-                                      uint64_t ArgBase) {
-    // 32-bit-lane vectors are left alone unless the kernel actually does lane
-    // manipulation; whole-vector arithmetic is selected by the ISA's vector
-    // rows, but shuffles/extracts/inserts have no lowering.
-    // Vector arithmetic, comparisons and selects also scalarise per lane:
-    // the backend has no whole-vector rows for them (only some loads/stores).
-    // A kernel that reaches for the tensor unit keeps its vector form: the MMA
-    // rows consume and produce a register quad, which the selector models
-    // directly. Scalarising the surrounding v4i32 dataflow would take the
-    // quad apart, so such a kernel is left to the ISA rows.
-    for (Instruction &I : instructions(F))
-      if (auto *C = dyn_cast<CallInst>(&I))
-        if (Function *Callee = C->getCalledFunction())
-          if (Callee->getIntrinsicID() != Intrinsic::not_intrinsic &&
-              Callee->getName().starts_with("llvm.lggpu.mma."))
-            return false;
-    // Same escape hatch for a kernel whose vector work is only memory traffic plus constant-index lane views: `__lggpu_keep_vectors()` keeps the vector form and
-    // is erased here, so nothing reaches codegen.  A per-component exponential is an insertelement chain, which is why this pass otherwise takes such a kernel's
-    // stores apart and a computed output could never reach STORE_V_FLAT_B128 the way the GEMM kernels do.
-    for (Instruction &I : instructions(F))
-      if (auto *C = dyn_cast<CallInst>(&I))
-        if (Function *Callee = C->getCalledFunction())
-          if (Callee->getName() == "__lggpu_keep_vectors") {
-            C->eraseFromParent();
-            return false;
-          }
-    bool HasLaneOps = false;
-    for (Instruction &I : instructions(F)) {
-      Type *VecTy = nullptr;
-      if (auto *EE = dyn_cast<ExtractElementInst>(&I))
-        VecTy = EE->getVectorOperandType();
-      else if (isa<ShuffleVectorInst>(I) || isa<InsertElementInst>(I))
-        VecTy = I.getType();
-      else if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
-        if (BO->getType()->isVectorTy())
-          VecTy = BO->getType();
-      } else if (auto *Cmp = dyn_cast<CmpInst>(&I)) {
-        if (Cmp->getOperand(0)->getType()->isVectorTy())
-          VecTy = Cmp->getOperand(0)->getType();
-      } else if (auto *Sel = dyn_cast<SelectInst>(&I)) {
-        if (Sel->getType()->isVectorTy())
-          VecTy = Sel->getType();
-      } else if (auto *Phi = dyn_cast<PHINode>(&I)) {
-        if (Phi->getType()->isVectorTy())
-          VecTy = Phi->getType();
-      } else if (auto *U = dyn_cast<UnaryOperator>(&I)) {
-        if (U->getOpcode() == Instruction::FNeg && U->getType()->isVectorTy())
-          VecTy = U->getType();
-      } else if (auto *CI = dyn_cast<CastInst>(&I)) {
-        if (!isa<BitCastInst>(CI) && CI->getType()->isVectorTy())
-          VecTy = CI->getType();
-      } else if (auto *C = dyn_cast<CallInst>(&I)) {
-        if (C->getType()->isVectorTy())
-          VecTy = C->getType();
-      }
-      if (VecTy && isLaneVector(VecTy))
-        HasLaneOps = true;
+                                       uint64_t ArgBase) {
+  // 32-bit-lane vectors are left alone unless the kernel actually does lane
+  // manipulation; whole-vector arithmetic is selected by the ISA's vector
+  // rows, but shuffles/extracts/inserts have no lowering.
+  // Vector arithmetic, comparisons and selects also scalarise per lane:
+  // the backend has no whole-vector rows for them (only some loads/stores).
+  // A kernel that reaches for the tensor unit keeps its vector form: the MMA
+  // rows consume and produce a register quad, which the selector models
+  // directly. Scalarising the surrounding v4i32 dataflow would take the
+  // quad apart, so such a kernel is left to the ISA rows.
+  for (Instruction &I : instructions(F))
+    if (auto *C = dyn_cast<CallInst>(&I))
+      if (Function *Callee = C->getCalledFunction())
+        if (Callee->getIntrinsicID() != Intrinsic::not_intrinsic &&
+            Callee->getName().starts_with("llvm.lggpu.mma."))
+          return false;
+  // Same escape hatch for a kernel whose vector work is only memory traffic
+  // plus constant-index lane views: `__lggpu_keep_vectors()` keeps the vector
+  // form and is erased here, so nothing reaches codegen.  A per-component
+  // exponential is an insertelement chain, which is why this pass otherwise
+  // takes such a kernel's stores apart and a computed output could never reach
+  // STORE_V_FLAT_B128 the way the GEMM kernels do.
+  for (Instruction &I : instructions(F))
+    if (auto *C = dyn_cast<CallInst>(&I))
+      if (Function *Callee = C->getCalledFunction())
+        if (Callee->getName() == "__lggpu_keep_vectors") {
+          C->eraseFromParent();
+          return false;
+        }
+  bool HasLaneOps = false;
+  for (Instruction &I : instructions(F)) {
+    Type *VecTy = nullptr;
+    if (auto *EE = dyn_cast<ExtractElementInst>(&I))
+      VecTy = EE->getVectorOperandType();
+    else if (isa<ShuffleVectorInst>(I) || isa<InsertElementInst>(I))
+      VecTy = I.getType();
+    else if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
+      if (BO->getType()->isVectorTy())
+        VecTy = BO->getType();
+    } else if (auto *Cmp = dyn_cast<CmpInst>(&I)) {
+      if (Cmp->getOperand(0)->getType()->isVectorTy())
+        VecTy = Cmp->getOperand(0)->getType();
+    } else if (auto *Sel = dyn_cast<SelectInst>(&I)) {
+      if (Sel->getType()->isVectorTy())
+        VecTy = Sel->getType();
+    } else if (auto *Phi = dyn_cast<PHINode>(&I)) {
+      if (Phi->getType()->isVectorTy())
+        VecTy = Phi->getType();
+    } else if (auto *U = dyn_cast<UnaryOperator>(&I)) {
+      if (U->getOpcode() == Instruction::FNeg && U->getType()->isVectorTy())
+        VecTy = U->getType();
+    } else if (auto *CI = dyn_cast<CastInst>(&I)) {
+      if (!isa<BitCastInst>(CI) && CI->getType()->isVectorTy())
+        VecTy = CI->getType();
+    } else if (auto *C = dyn_cast<CallInst>(&I)) {
+      if (C->getType()->isVectorTy())
+        VecTy = C->getType();
     }
-    auto scalarize = [&](Type *T) {
-      return isNarrowVector(T) || isUnselectableVector(T) ||
-             (HasLaneOps && isLaneVector(T));
-    };
-    // A wide vector store with element alignment must be scalarised; when its
-    // value is a load, that load has to be scalarised too even though it could
-    // have used the wide row. Decide before the instruction walk, because the
-    // load is visited first.
-    DenseSet<Value *> ForceScalarLoads;
-    for (Instruction &I : instructions(F)) {
-      auto *SI = dyn_cast<StoreInst>(&I);
-      if (!SI)
-        continue;
-      Type *V = SI->getValueOperand()->getType();
-      if (!V->isVectorTy())
-        continue;
-      if (SI->getAlign().value() < Layout.getTypeAllocSize(V).getFixedValue())
-        if (auto *LI = dyn_cast<LoadInst>(SI->getValueOperand()))
+    if (VecTy && isLaneVector(VecTy))
+      HasLaneOps = true;
+  }
+  auto scalarize = [&](Type *T) {
+    return isNarrowVector(T) || isUnselectableVector(T) ||
+           (HasLaneOps && isLaneVector(T));
+  };
+  // A wide vector store with element alignment must be scalarised; when its
+  // value is a load, that load has to be scalarised too even though it could
+  // have used the wide row. Decide before the instruction walk, because the
+  // load is visited first.
+  DenseSet<Value *> ForceScalarLoads;
+  for (Instruction &I : instructions(F)) {
+    auto *SI = dyn_cast<StoreInst>(&I);
+    if (!SI)
+      continue;
+    Type *V = SI->getValueOperand()->getType();
+    if (!V->isVectorTy())
+      continue;
+    if (SI->getAlign().value() < Layout.getTypeAllocSize(V).getFixedValue())
+      if (auto *LI = dyn_cast<LoadInst>(SI->getValueOperand()))
+        ForceScalarLoads.insert(LI);
+  }
+  // A wide row read by a shufflevector has to be expanded as well.  clang's SLP
+  // turns R row loads into one <R*C x float> load and then shuffles 4-lane
+  // groups out of it; the shuffle below is expanded lane by lane, and lanesOf()
+  // aborts with "narrow vector operand" if the row it reads was left in the
+  // wide-memory set instead.  Deciding here is what makes the order work: the
+  // load is visited before the shuffle that uses it.
+  for (Instruction &I : instructions(F)) {
+    auto *SV = dyn_cast<ShuffleVectorInst>(&I);
+    if (!SV)
+      continue;
+    for (Value *Op : SV->operands())
+      if (auto *LI = dyn_cast<LoadInst>(Op))
+        if (isWideMemoryVector(LI->getType()))
           ForceScalarLoads.insert(LI);
-    }
-    // A wide row read by a shufflevector has to be expanded as well.  clang's SLP turns R
-    // row loads into one <R*C x float> load and then shuffles 4-lane groups out of it; the
-    // shuffle below is expanded lane by lane, and lanesOf() aborts with "narrow vector
-    // operand" if the row it reads was left in the wide-memory set instead.  Deciding here
-    // is what makes the order work: the load is visited before the shuffle that uses it.
-    for (Instruction &I : instructions(F)) {
-      auto *SV = dyn_cast<ShuffleVectorInst>(&I);
-      if (!SV)
+  }
+  // A 96/128-bit memory row is one register, and the lanes read out of it are
+  // subregister renames, so the load and the extracts that view it must both
+  // survive this pass: instruction selection already has the width rows
+  // (`load <4 x i32>` plus four extracts selects one load_v_flat_b128 and
+  // renames v0..v3, with no copies).  Two one-sided exemptions were measured
+  // to be wrong: scalarising the load but not the extract aborts as "narrow
+  // vector operand", and keeping only the load aborts later as "narrow vector
+  // load".  So collect the whole view (load -> bitcast -> extractelement) up
+  // front and keep it out of both the rewrite and the final refusal.
+  DenseSet<Instruction *> WideMem;
+  // A full-width aligned vector *store* is a wide memory row too, and so is the
+  // chain that builds its value.  The pass used to protect only loads, which is
+  // why a kernel that computes its output could never reach STORE_V_FLAT_B128
+  // while a pure copy could: the lane rewrite took the store apart, and four
+  // word stores are what survived.  The extracts this chain reads out of a wide
+  // load are already protected with the load, and constant-index extraction is
+  // a supported row.
+  //
+  // The protection is only valid while the stored value *is* the memory row: a
+  // wide load, or an insert/bitcast chain over one.  A value built by vector
+  // arithmetic (`and`/`mul`/`or` of int4, which q4unpack.cl writes) has no
+  // whole-vector row, so the pass has to scalarise the arithmetic and the store
+  // together; protecting the store there erased a value that was still stored
+  // and aborted with "Use still stuck around after Def is destroyed".
+  for (Instruction &I : instructions(F)) {
+    auto *SI = dyn_cast<StoreInst>(&I);
+    if (!SI || !SI->isSimple() ||
+        !SI->getValueOperand()->getType()->isVectorTy())
+      continue;
+    if (!isWideMemoryVector(SI->getValueOperand()->getType()) ||
+        SI->getAlign().value() < 16)
+      continue;
+    SmallVector<Instruction *, 8> Work;
+    SmallVector<Instruction *, 8> Chain;
+    DenseSet<Instruction *> Seen;
+    if (auto *V = dyn_cast<Instruction>(SI->getValueOperand()))
+      Work.push_back(V);
+    bool Protectable = true;
+    while (!Work.empty()) {
+      Instruction *Cur = Work.pop_back_val();
+      if (!Seen.insert(Cur).second)
         continue;
-      for (Value *Op : SV->operands())
-        if (auto *LI = dyn_cast<LoadInst>(Op))
-          if (isWideMemoryVector(LI->getType()))
-            ForceScalarLoads.insert(LI);
-    }
-    // A 96/128-bit memory row is one register, and the lanes read out of it are
-    // subregister renames, so the load and the extracts that view it must both
-    // survive this pass: instruction selection already has the width rows
-    // (`load <4 x i32>` plus four extracts selects one load_v_flat_b128 and
-    // renames v0..v3, with no copies).  Two one-sided exemptions were measured
-    // to be wrong: scalarising the load but not the extract aborts as "narrow
-    // vector operand", and keeping only the load aborts later as "narrow vector
-    // load".  So collect the whole view (load -> bitcast -> extractelement) up
-    // front and keep it out of both the rewrite and the final refusal.
-    DenseSet<Instruction *> WideMem;
-    // A full-width aligned vector *store* is a wide memory row too, and so is the chain that builds its value.  The pass used to protect only loads, which is why a
-    // kernel that computes its output could never reach STORE_V_FLAT_B128 while a pure copy could: the lane rewrite took the store apart, and four word stores
-    // are what survived.  The extracts this chain reads out of a wide load are already protected with the load, and constant-index extraction is a supported row.
-    //
-    // The protection is only valid while the stored value *is* the memory row: a
-    // wide load, or an insert/bitcast chain over one.  A value built by vector
-    // arithmetic (`and`/`mul`/`or` of int4, which q4unpack.cl writes) has no
-    // whole-vector row, so the pass has to scalarise the arithmetic and the store
-    // together; protecting the store there erased a value that was still stored
-    // and aborted with "Use still stuck around after Def is destroyed".
-    for (Instruction &I : instructions(F)) {
-      auto *SI = dyn_cast<StoreInst>(&I);
-      if (!SI || !SI->isSimple() || !SI->getValueOperand()->getType()->isVectorTy())
-        continue;
-      if (!isWideMemoryVector(SI->getValueOperand()->getType()) ||
-          SI->getAlign().value() < 16)
-        continue;
-      SmallVector<Instruction *, 8> Work;
-      SmallVector<Instruction *, 8> Chain;
-      DenseSet<Instruction *> Seen;
-      if (auto *V = dyn_cast<Instruction>(SI->getValueOperand()))
-        Work.push_back(V);
-      bool Protectable = true;
-      while (!Work.empty()) {
-        Instruction *Cur = Work.pop_back_val();
-        if (!Seen.insert(Cur).second)
-          continue;
-        if (isa<InsertElementInst>(Cur) || isa<BitCastInst>(Cur)) {
-          Chain.push_back(Cur);
-          for (Value *Op : Cur->operands())
-            if (auto *OI = dyn_cast<Instruction>(Op))
-              if (OI->getType()->isVectorTy())
-                Work.push_back(OI);
-          continue;
-        }
-        if (auto *LI = dyn_cast<LoadInst>(Cur))
-          if (isWideMemoryVector(LI->getType()) &&
-              LI->getAlign().value() >= 16 && !ForceScalarLoads.count(LI))
-            continue; // protected with the load below (same 16-byte row)
-        Protectable = false;
-        break;
-      }
-      if (!Protectable)
-        continue;
-      WideMem.insert(SI);
-      WideMem.insert(Chain.begin(), Chain.end());
-    }
-    for (Instruction &I : instructions(F)) {
-      // The offset-carrying buffer rows are wide memory too: one instruction moves
-      // 16 bytes into a single 128-bit register, and the pass must keep it and its
-      // extractelement view out of the lane machinery exactly like a vector load.
-      bool IsBufferRow = false;
-      if (auto *CB = dyn_cast<CallInst>(&I))
-        if (const Function *Callee = CB->getCalledFunction()) {
-          // Match the whole buffer family by name rather than listing rows: the list had grown
-          // one entry per new descriptor form, and a form the pass did not know about fell
-          // through to the lane machinery and aborted with "narrow vector operand" even though
-          // the row itself lowered fine (the shipped extent-64 descriptor and the b128 offset
-          // load were both in the list, and work/tmp/sweep/mini_buff.cl still failed).  Anything
-          // that reads or writes through a buffer descriptor is a wide memory operation the
-          // instruction selects directly, so none of it belongs in the lane rewrite.
-          StringRef N = Callee->getName();
-          // The four-plane matrix read joins the wide memory rows: it returns <4 x i32>, its result
-          // is consumed by constant-index extracts, and instruction selection already knows how to
-          // turn that pair into one load_sm_matrix_x4.  Leaving it out of this set is what made the
-          // lowering abort with "narrow vector ... call is not implemented".
-          //
-          // The scalar flat rows join for the same reason and with the same failure when left out: they deliver a native quad
-          // from SGPRs -- one instruction for the whole wave -- and its consumers read it by constant index, so it is not a
-          // per-lane vector the lane rewrite should split.
-          IsBufferRow = N.contains(".buffer.") || N.contains("buffer.descriptor") ||
-                        N.contains("load.scalar.flat.") ||
-                        N.contains("load.sm.matrix.x4");
-        }
-      auto *LI = dyn_cast<LoadInst>(&I);
-      if (IsBufferRow && isWideMemoryVector(I.getType())) {
-        WideMem.insert(&I);
-        SmallVector<Instruction *, 4> Work{&I};
-        while (!Work.empty()) {
-          Instruction *V = Work.pop_back_val();
-          for (User *U : V->users()) {
-            auto *UI = dyn_cast<Instruction>(U);
-            if (!UI || WideMem.count(UI))
-              continue;
-            if (isa<BitCastInst>(UI) || isa<ExtractElementInst>(UI)) {
-              WideMem.insert(UI);
-              Work.push_back(UI);
-            }
-          }
-        }
+      if (isa<InsertElementInst>(Cur) || isa<BitCastInst>(Cur)) {
+        Chain.push_back(Cur);
+        for (Value *Op : Cur->operands())
+          if (auto *OI = dyn_cast<Instruction>(Op))
+            if (OI->getType()->isVectorTy())
+              Work.push_back(OI);
         continue;
       }
-      if (!LI || !isWideMemoryVector(LI->getType()) || ForceScalarLoads.count(LI))
-        continue;
-      WideMem.insert(LI);
-      SmallVector<Instruction *, 4> Work{LI};
+      if (auto *LI = dyn_cast<LoadInst>(Cur))
+        if (isWideMemoryVector(LI->getType()) && LI->getAlign().value() >= 16 &&
+            !ForceScalarLoads.count(LI))
+          continue; // protected with the load below (same 16-byte row)
+      Protectable = false;
+      break;
+    }
+    if (!Protectable)
+      continue;
+    WideMem.insert(SI);
+    WideMem.insert(Chain.begin(), Chain.end());
+  }
+  for (Instruction &I : instructions(F)) {
+    // The offset-carrying buffer rows are wide memory too: one instruction
+    // moves 16 bytes into a single 128-bit register, and the pass must keep it
+    // and its extractelement view out of the lane machinery exactly like a
+    // vector load.
+    bool IsBufferRow = false;
+    if (auto *CB = dyn_cast<CallInst>(&I))
+      if (const Function *Callee = CB->getCalledFunction()) {
+        // Match the whole buffer family by name rather than listing rows: the
+        // list had grown one entry per new descriptor form, and a form the pass
+        // did not know about fell through to the lane machinery and aborted
+        // with "narrow vector operand" even though the row itself lowered fine
+        // (the shipped extent-64 descriptor and the b128 offset load were both
+        // in the list, and work/tmp/sweep/mini_buff.cl still failed).  Anything
+        // that reads or writes through a buffer descriptor is a wide memory
+        // operation the instruction selects directly, so none of it belongs in
+        // the lane rewrite.
+        StringRef N = Callee->getName();
+        // The four-plane matrix read joins the wide memory rows: it returns <4
+        // x i32>, its result is consumed by constant-index extracts, and
+        // instruction selection already knows how to turn that pair into one
+        // load_sm_matrix_x4.  Leaving it out of this set is what made the
+        // lowering abort with "narrow vector ... call is not implemented".
+        //
+        // The scalar flat rows join for the same reason and with the same
+        // failure when left out: they deliver a native quad from SGPRs -- one
+        // instruction for the whole wave -- and its consumers read it by
+        // constant index, so it is not a per-lane vector the lane rewrite
+        // should split.
+        IsBufferRow =
+            N.contains(".buffer.") || N.contains("buffer.descriptor") ||
+            N.contains("load.scalar.flat.") || N.contains("load.sm.matrix.x4");
+      }
+    auto *LI = dyn_cast<LoadInst>(&I);
+    if (IsBufferRow && isWideMemoryVector(I.getType())) {
+      WideMem.insert(&I);
+      SmallVector<Instruction *, 4> Work{&I};
       while (!Work.empty()) {
         Instruction *V = Work.pop_back_val();
         for (User *U : V->users()) {
           auto *UI = dyn_cast<Instruction>(U);
           if (!UI || WideMem.count(UI))
             continue;
-          // Only lane-preserving views of the row: a bitcast keeps every lane,
-          // an extractelement takes one.  Anything else keeps the lane
-          // machinery it had.
           if (isa<BitCastInst>(UI) || isa<ExtractElementInst>(UI)) {
             WideMem.insert(UI);
             Work.push_back(UI);
           }
         }
       }
+      continue;
     }
-    // Operands of those instructions are the wide rows themselves, never a
-    // scalarised vector, so the operand refusal has to skip them too.
-    auto isWideMemValue = [&](Value *V) {
-      auto *UI = dyn_cast<Instruction>(V);
-      return UI != nullptr && WideMem.count(UI) != 0;
-    };
-    using LaneVec = SmallVector<Value *, 16>;
-    DenseMap<Value *, LaneVec> Lanes;
-    // Vector phis are created with per-lane phis whose incoming values are
-    // patched after the walk, because a loop backedge's producer is visited
-    // later than the phi itself.
-    struct PendingPhi {
-      PHINode *Phi;
-      LaneVec LanePhis;
-    };
-    SmallVector<PendingPhi, 4> PendingPhis;
-    DenseSet<Instruction *> Deferred;
-    SmallVector<Instruction *, 4> DeferredOrder;
-    SmallVector<Instruction *, 16> Erase;
-    bool Changed = false;
-
-    // Record offsets of the function arguments (same layout as the selector).
-    SmallVector<uint64_t, 16> Offsets;
-    uint64_t Offset = 0;
-    for (const Argument &Arg : F.args()) {
-      Offset = alignTo(Offset, Layout.getABITypeAlign(Arg.getType()));
-      Offsets.push_back(Offset);
-      Offset += Layout.getTypeAllocSize(Arg.getType()).getFixedValue();
+    if (!LI || !isWideMemoryVector(LI->getType()) || ForceScalarLoads.count(LI))
+      continue;
+    WideMem.insert(LI);
+    SmallVector<Instruction *, 4> Work{LI};
+    while (!Work.empty()) {
+      Instruction *V = Work.pop_back_val();
+      for (User *U : V->users()) {
+        auto *UI = dyn_cast<Instruction>(U);
+        if (!UI || WideMem.count(UI))
+          continue;
+        // Only lane-preserving views of the row: a bitcast keeps every lane,
+        // an extractelement takes one.  Anything else keeps the lane
+        // machinery it had.
+        if (isa<BitCastInst>(UI) || isa<ExtractElementInst>(UI)) {
+          WideMem.insert(UI);
+          Work.push_back(UI);
+        }
+      }
     }
+  }
+  // Operands of those instructions are the wide rows themselves, never a
+  // scalarised vector, so the operand refusal has to skip them too.
+  auto isWideMemValue = [&](Value *V) {
+    auto *UI = dyn_cast<Instruction>(V);
+    return UI != nullptr && WideMem.count(UI) != 0;
+  };
+  using LaneVec = SmallVector<Value *, 16>;
+  DenseMap<Value *, LaneVec> Lanes;
+  // Vector phis are created with per-lane phis whose incoming values are
+  // patched after the walk, because a loop backedge's producer is visited
+  // later than the phi itself.
+  struct PendingPhi {
+    PHINode *Phi;
+    LaneVec LanePhis;
+  };
+  SmallVector<PendingPhi, 4> PendingPhis;
+  DenseSet<Instruction *> Deferred;
+  SmallVector<Instruction *, 4> DeferredOrder;
+  SmallVector<Instruction *, 16> Erase;
+  bool Changed = false;
 
-    auto argLanes = [&](Argument *Arg) -> LaneVec & {
-      auto It = Lanes.find(Arg);
-      if (It != Lanes.end())
-        return It->second;
-      if (ArgBase == 0)
-        rejectNarrow(F, "argument");
-      unsigned Index = Arg->getArgNo();
-      Type *Vec = Arg->getType();
+  // Record offsets of the function arguments (same layout as the selector).
+  SmallVector<uint64_t, 16> Offsets;
+  uint64_t Offset = 0;
+  for (const Argument &Arg : F.args()) {
+    Offset = alignTo(Offset, Layout.getABITypeAlign(Arg.getType()));
+    Offsets.push_back(Offset);
+    Offset += Layout.getTypeAllocSize(Arg.getType()).getFixedValue();
+  }
+
+  auto argLanes = [&](Argument *Arg) -> LaneVec & {
+    auto It = Lanes.find(Arg);
+    if (It != Lanes.end())
+      return It->second;
+    if (ArgBase == 0)
+      rejectNarrow(F, "argument");
+    unsigned Index = Arg->getArgNo();
+    Type *Vec = Arg->getType();
+    Type *Lane = laneType(Vec);
+    uint64_t Bits = Layout.getTypeSizeInBits(Lane).getFixedValue();
+    IRBuilder<> EntryB(&*F.getEntryBlock().getFirstInsertionPt());
+    LaneVec Loads;
+    for (unsigned
+             L = 0,
+             N = cast<VectorType>(Vec)->getElementCount().getKnownMinValue();
+         L < N; ++L) {
+      Value *Addr = ConstantInt::get(Type::getInt64Ty(F.getContext()),
+                                     ArgBase + Offsets[Index] + (L * Bits) / 8);
+      LoadInst *Load = EntryB.CreateLoad(
+          Lane, EntryB.CreateIntToPtr(Addr, EntryB.getPtrTy()));
+      Load->setAlignment(Align(Bits / 8));
+      Loads.push_back(Load);
+    }
+    return Lanes[Arg] = Loads;
+  };
+
+  DenseMap<Value *, LaneVec> ConstLanes;
+  auto lanesOf = [&](Value *V) -> LaneVec & {
+    if (auto *Arg = dyn_cast<Argument>(V))
+      return argLanes(Arg);
+    if (auto *CV = dyn_cast<Constant>(V)) {
+      if (auto *VT = dyn_cast<VectorType>(CV->getType())) {
+        LaneVec LanesCV;
+        for (unsigned L = 0, N = VT->getElementCount().getKnownMinValue();
+             L < N; ++L) {
+          Constant *Elt = CV->getAggregateElement(L);
+          LanesCV.push_back(isa<UndefValue>(Elt)
+                                ? UndefValue::get(laneType(V->getType()))
+                                : Elt);
+        }
+        return ConstLanes.try_emplace(CV, LanesCV).first->second;
+      }
+    }
+    if (isa<UndefValue>(V) || isa<PoisonValue>(V)) {
+      auto It = ConstLanes.find(V);
+      if (It == ConstLanes.end()) {
+        LaneVec Zeros;
+        for (unsigned L = 0, N = cast<VectorType>(V->getType())
+                                     ->getElementCount()
+                                     .getKnownMinValue();
+             L < N; ++L)
+          Zeros.push_back(UndefValue::get(laneType(V->getType())));
+        It = ConstLanes.try_emplace(V, Zeros).first;
+      }
+      return It->second;
+    }
+    auto It = Lanes.find(V);
+    if (It != Lanes.end())
+      return It->second;
+    // A value the wide-memory set already claimed does not need a lane mapping:
+    // every use of it is an instruction this pass skips on purpose, and
+    // instruction selection turns the row into one load plus register renames.
+    // The bitcast that retypes a loaded row
+    // (`bitcast <4 x i32> %9 to <4 x float>`) is reached here even though the
+    // traversal below adds it to the set, which is why the offset-carrying
+    // buffer kernels stopped compiling with "narrow vector operand" while
+    // everything in the set looked correct. Returning undefined lanes keeps the
+    // pass going; nothing consumes them.
+    if (auto *WI = dyn_cast<Instruction>(V); WI && WideMem.count(WI)) {
+      // A wide-memory value has no lane mapping of its own, but something
+      // outside the set may still consume it: clang's SLP turns `a.x + b.x`
+      // over two loaded rows into a `fadd <4 x float>`, and that instruction
+      // does need lanes.  Producing one extractelement per lane right after the
+      // value gives it exactly what scalarising a narrow vector expects, and
+      // the extracts are the same renames instruction selection already does.
+      // Returning undefined lanes instead made the pass continue and crash
+      // inside lggpuScalarizeVectorValues.
+      LaneVec Produced;
+      IRBuilder<> B(WI->getNextNode());
+      auto *VecTy = cast<VectorType>(V->getType());
+      for (unsigned L = 0, N = VecTy->getElementCount().getKnownMinValue();
+           L < N; ++L)
+        Produced.push_back(B.CreateExtractElement(WI, B.getInt32(L)));
+      auto Ins = Lanes.try_emplace(V, Produced);
+      return Ins.first->second;
+    }
+    if (auto *VI = dyn_cast<Instruction>(V)) {
+      std::string Text;
+      raw_string_ostream OS(Text);
+      VI->print(OS);
+      errs() << "LGGPU narrow vector operand: " << OS.str() << "\n";
+    }
+    rejectNarrow(F, "operand");
+    return It->second;
+  };
+
+  for (Instruction &I : instructions(F)) {
+    if (WideMem.count(&I))
+      continue;
+    if (auto *LI = dyn_cast<LoadInst>(&I)) {
+      bool NeedScalar = scalarize(LI->getType()) || ForceScalarLoads.count(LI);
+      if (!NeedScalar && LI->getType()->isVectorTy() &&
+          LI->getAlign().value() <
+              Layout.getTypeAllocSize(LI->getType()).getFixedValue()) {
+        // vload of an element-aligned address: the wide row wants align 16.
+        // Only the straight copy pattern is rewritten; any other use keeps
+        // the wide-access refusal.
+        for (User *U : LI->users())
+          if (!isa<StoreInst>(U))
+            rejectNarrow(F, "unaligned vector load");
+        NeedScalar = true;
+      }
+      if (!NeedScalar)
+        continue;
+      Type *Vec = LI->getType();
       Type *Lane = laneType(Vec);
       uint64_t Bits = Layout.getTypeSizeInBits(Lane).getFixedValue();
-      IRBuilder<> EntryB(&*F.getEntryBlock().getFirstInsertionPt());
+      IRBuilder<> B(LI);
       LaneVec Loads;
-      for (unsigned L = 0, N = cast<VectorType>(Vec)->getElementCount().getKnownMinValue(); L < N; ++L) {
-        Value *Addr = ConstantInt::get(Type::getInt64Ty(F.getContext()),
-                                       ArgBase + Offsets[Index] + (L * Bits) / 8);
-        LoadInst *Load = EntryB.CreateLoad(
-            Lane, EntryB.CreateIntToPtr(Addr, EntryB.getPtrTy()));
+      for (unsigned
+               L = 0,
+               N = cast<VectorType>(Vec)->getElementCount().getKnownMinValue();
+           L < N; ++L) {
+        // The GEP index is in lane elements; using the byte offset here
+        // addressed every other short lane at four-byte steps.
+        Value *Ptr =
+            B.CreateGEP(Lane, LI->getPointerOperand(),
+                        ConstantInt::get(Type::getInt64Ty(F.getContext()), L));
+        LoadInst *Load = B.CreateLoad(Lane, Ptr);
+        // The lane address is naturally aligned for its own type; align 1
+        // made the DAG split every i32 lane into four byte loads.
         Load->setAlignment(Align(Bits / 8));
         Loads.push_back(Load);
       }
-      return Lanes[Arg] = Loads;
-    };
-
-    DenseMap<Value *, LaneVec> ConstLanes;
-    auto lanesOf = [&](Value *V) -> LaneVec & {
-      if (auto *Arg = dyn_cast<Argument>(V))
-        return argLanes(Arg);
-      if (auto *CV = dyn_cast<Constant>(V)) {
-        if (auto *VT = dyn_cast<VectorType>(CV->getType())) {
-          LaneVec LanesCV;
-          for (unsigned L = 0, N = VT->getElementCount().getKnownMinValue();
-               L < N; ++L) {
-            Constant *Elt = CV->getAggregateElement(L);
-            LanesCV.push_back(isa<UndefValue>(Elt) ? UndefValue::get(laneType(V->getType()))
-                                                   : Elt);
-          }
-          return ConstLanes.try_emplace(CV, LanesCV).first->second;
-        }
-      }
-      if (isa<UndefValue>(V) || isa<PoisonValue>(V)) {
-        auto It = ConstLanes.find(V);
-        if (It == ConstLanes.end()) {
-          LaneVec Zeros;
-          for (unsigned L = 0,
-                        N = cast<VectorType>(V->getType())
-                                ->getElementCount().getKnownMinValue();
-               L < N; ++L)
-            Zeros.push_back(UndefValue::get(laneType(V->getType())));
-          It = ConstLanes.try_emplace(V, Zeros).first;
-        }
-        return It->second;
-      }
-      auto It = Lanes.find(V);
-      if (It != Lanes.end())
-        return It->second;
-      // A value the wide-memory set already claimed does not need a lane mapping: every use of
-      // it is an instruction this pass skips on purpose, and instruction selection turns the row
-      // into one load plus register renames.  The bitcast that retypes a loaded row
-      // (`bitcast <4 x i32> %9 to <4 x float>`) is reached here even though the traversal below
-      // adds it to the set, which is why the offset-carrying buffer kernels stopped compiling
-      // with "narrow vector operand" while everything in the set looked correct.
-      // Returning undefined lanes keeps the pass going; nothing consumes them.
-      if (auto *WI = dyn_cast<Instruction>(V); WI && WideMem.count(WI)) {
-        // A wide-memory value has no lane mapping of its own, but something outside the set may
-        // still consume it: clang's SLP turns `a.x + b.x` over two loaded rows into a
-        // `fadd <4 x float>`, and that instruction does need lanes.  Producing one
-        // extractelement per lane right after the value gives it exactly what scalarising a
-        // narrow vector expects, and the extracts are the same renames instruction selection
-        // already does.  Returning undefined lanes instead made the pass continue and crash
-        // inside lggpuScalarizeVectorValues.
-        LaneVec Produced;
-        IRBuilder<> B(WI->getNextNode());
-        auto *VecTy = cast<VectorType>(V->getType());
-        for (unsigned L = 0, N = VecTy->getElementCount().getKnownMinValue(); L < N; ++L)
-          Produced.push_back(B.CreateExtractElement(WI, B.getInt32(L)));
-        auto Ins = Lanes.try_emplace(V, Produced);
-        return Ins.first->second;
-      }
-      if (auto *VI = dyn_cast<Instruction>(V)) {
-        std::string Text;
-        raw_string_ostream OS(Text);
-        VI->print(OS);
-        errs() << "LGGPU narrow vector operand: " << OS.str() << "\n";
-      }
-      rejectNarrow(F, "operand");
-      return It->second;
-    };
-
-    for (Instruction &I : instructions(F)) {
-      if (WideMem.count(&I))
+      Lanes[LI] = Loads;
+      Erase.push_back(LI);
+      Changed = true;
+      continue;
+    }
+    if (auto *SV = dyn_cast<ShuffleVectorInst>(&I)) {
+      // A 4-lane result is a "wide memory vector" (it could be one 16-byte
+      // load), so scalarize() says no -- but this one is not a load: clang's
+      // SLP merges R row loads into one <R*C x float> load and then shuffles
+      // 4-lane groups out of it.  The source is already expanded into lanes
+      // here, so the shuffle can be expanded the same way; skipping it leaves
+      // the value out of the lane map and the FMA consumer aborts with "narrow
+      // vector operand".
+      if (!scalarize(SV->getType()) && !isWideMemoryVector(SV->getType()))
         continue;
-      if (auto *LI = dyn_cast<LoadInst>(&I)) {
-        bool NeedScalar = scalarize(LI->getType()) ||
-                          ForceScalarLoads.count(LI);
-        if (!NeedScalar && LI->getType()->isVectorTy() &&
-            LI->getAlign().value() <
-                Layout.getTypeAllocSize(LI->getType()).getFixedValue()) {
-          // vload of an element-aligned address: the wide row wants align 16.
-          // Only the straight copy pattern is rewritten; any other use keeps
-          // the wide-access refusal.
-          for (User *U : LI->users())
-            if (!isa<StoreInst>(U))
-              rejectNarrow(F, "unaligned vector load");
-          NeedScalar = true;
-        }
-        if (!NeedScalar)
-          continue;
-        Type *Vec = LI->getType();
-        Type *Lane = laneType(Vec);
-        uint64_t Bits = Layout.getTypeSizeInBits(Lane).getFixedValue();
-        IRBuilder<> B(LI);
-        LaneVec Loads;
-        for (unsigned L = 0,
-                      N = cast<VectorType>(Vec)->getElementCount().getKnownMinValue();
-             L < N; ++L) {
-          // The GEP index is in lane elements; using the byte offset here
-          // addressed every other short lane at four-byte steps.
-          Value *Ptr = B.CreateGEP(Lane, LI->getPointerOperand(),
-                                   ConstantInt::get(Type::getInt64Ty(F.getContext()), L));
-          LoadInst *Load = B.CreateLoad(Lane, Ptr);
-          // The lane address is naturally aligned for its own type; align 1
-          // made the DAG split every i32 lane into four byte loads.
-          Load->setAlignment(Align(Bits / 8));
-          Loads.push_back(Load);
-        }
-        Lanes[LI] = Loads;
-        Erase.push_back(LI);
-        Changed = true;
-        continue;
-      }
-      if (auto *SV = dyn_cast<ShuffleVectorInst>(&I)) {
-        // A 4-lane result is a "wide memory vector" (it could be one 16-byte load),
-        // so scalarize() says no -- but this one is not a load: clang's SLP merges R
-        // row loads into one <R*C x float> load and then shuffles 4-lane groups out of
-        // it.  The source is already expanded into lanes here, so the shuffle can be
-        // expanded the same way; skipping it leaves the value out of the lane map and
-        // the FMA consumer aborts with "narrow vector operand".
-        if (!scalarize(SV->getType()) && !isWideMemoryVector(SV->getType()))
-          continue;
-        LaneVec &A = lanesOf(SV->getOperand(0));
-        LaneVec &B = lanesOf(SV->getOperand(1));
-        unsigned NA = A.size();
-        LaneVec Result;
-        for (int Mask : SV->getShuffleMask()) {
-          if (Mask < 0) {
-            // The mask lane is undef/poison: an i8/i16 constant would reach
-            // the selector as an i16 Constant node, which it cannot select.
-            Result.push_back(UndefValue::get(laneType(SV->getType())));
-          } else if ((unsigned)Mask < NA) {
-            Result.push_back(A[Mask]);
-          } else {
-            Result.push_back(B[Mask - NA]);
-          }
-        }
-        Lanes[SV] = Result;
-        Erase.push_back(SV);
-        Changed = true;
-        continue;
-      }
-      if (auto *IE = dyn_cast<InsertElementInst>(&I)) {
-        if (!scalarize(IE->getType()))
-          continue;
-        LaneVec Base = lanesOf(IE->getOperand(0));
-        Value *New = IE->getOperand(1);
-        Value *Index = IE->getOperand(2);
-        unsigned N = Base.size();
-        LaneVec Result;
-        IRBuilder<> B(IE);
-        if (auto *CI = dyn_cast<ConstantInt>(Index)) {
-          unsigned At = CI->getZExtValue();
-          for (unsigned L = 0; L < N; ++L)
-            Result.push_back(L == At ? New : Base[L]);
+      LaneVec &A = lanesOf(SV->getOperand(0));
+      LaneVec &B = lanesOf(SV->getOperand(1));
+      unsigned NA = A.size();
+      LaneVec Result;
+      for (int Mask : SV->getShuffleMask()) {
+        if (Mask < 0) {
+          // The mask lane is undef/poison: an i8/i16 constant would reach
+          // the selector as an i16 Constant node, which it cannot select.
+          Result.push_back(UndefValue::get(laneType(SV->getType())));
+        } else if ((unsigned)Mask < NA) {
+          Result.push_back(A[Mask]);
         } else {
-          for (unsigned L = 0; L < N; ++L) {
-            Value *IsL = B.CreateICmpEQ(Index,
-                ConstantInt::get(Index->getType(), L));
-            Result.push_back(B.CreateSelect(IsL, New, Base[L]));
-          }
+          Result.push_back(B[Mask - NA]);
         }
-        Lanes[IE] = Result;
-        Erase.push_back(IE);
-        Changed = true;
-        continue;
       }
-      if (auto *EE = dyn_cast<ExtractElementInst>(&I)) {
-        if (!scalarize(EE->getVectorOperandType()))
-          continue;
-        if (EE->getType()->isHalfTy())
-          rejectNarrow(F, "half extract");
-        LaneVec &Base = lanesOf(EE->getVectorOperand());
-        IRBuilder<> B(EE);
-        Value *Index = EE->getIndexOperand();
-        Value *Result = nullptr;
-        if (auto *CI = dyn_cast<ConstantInt>(Index)) {
-          Result = Base[CI->getZExtValue()];
-        } else {
-          for (unsigned L = 0; L < Base.size(); ++L) {
-            Value *IsL = B.CreateICmpEQ(Index,
-                ConstantInt::get(Index->getType(), L));
-            Result = Result ? B.CreateSelect(IsL, Base[L], Result) : Base[L];
-          }
-        }
-        EE->replaceAllUsesWith(Result);
-        Erase.push_back(EE);
-        Changed = true;
+      Lanes[SV] = Result;
+      Erase.push_back(SV);
+      Changed = true;
+      continue;
+    }
+    if (auto *IE = dyn_cast<InsertElementInst>(&I)) {
+      if (!scalarize(IE->getType()))
         continue;
-      }
-      if (auto *CI = dyn_cast<CastInst>(&I)) {
-        if (isa<BitCastInst>(CI) || !CI->getType()->isVectorTy() ||
-            !scalarize(CI->getType()))
-          continue;
-        Type *SrcTy = CI->getOperand(0)->getType();
-        Type *DstTy = CI->getType();
-        if (!SrcTy->isVectorTy() ||
-            cast<VectorType>(SrcTy)->getElementCount() !=
-                cast<VectorType>(DstTy)->getElementCount())
-          rejectNarrow(F, "vector cast");
-        LaneVec &A = lanesOf(CI->getOperand(0));
-        LaneVec Result;
-        IRBuilder<> B(CI);
-        Type *DstLane = laneType(DstTy);
-        auto narrowTo32 = [&](Value *L, bool Signed) -> Value * {
-          if (!L->getType()->isIntegerTy() ||
-              L->getType()->getIntegerBitWidth() >= 32)
-            return L;
-          return Signed ? B.CreateSExt(L, B.getInt32Ty())
-                        : B.CreateZExt(L, B.getInt32Ty());
-        };
-        for (Value *L : A) {
-          unsigned Op = CI->getOpcode();
-          Value *V = nullptr;
-          if (L->getType()->isIntegerTy(64) && DstLane->isFloatingPointTy() &&
-              !(DstLane->isFloatTy() &&
-                (Op == Instruction::SIToFP || Op == Instruction::UIToFP)))
-            reportUnsupported(F, "native OpenCL 64-bit integer <-> float conversion is not implemented");
-          if (DstLane->isIntegerTy(64) && L->getType()->isFloatTy()) {
-            V = lggpuF32ToI64(B, L, Op == Instruction::FPToSI);
-            Result.push_back(V);
-            continue;
-          }
-          if (DstLane->isIntegerTy(64) && L->getType()->isFloatingPointTy())
-            reportUnsupported(F, "native OpenCL 64-bit integer <-> float conversion is not implemented");
-          switch (Op) {
-          case Instruction::SIToFP:
-            V = B.CreateSIToFP(narrowTo32(L, true), DstLane);
-            break;
-          case Instruction::UIToFP:
-            V = B.CreateUIToFP(narrowTo32(L, false), DstLane);
-            break;
-          case Instruction::FPToSI: {
-            Value *Wide = B.CreateFPToSI(L, B.getInt32Ty());
-            V = DstLane->getIntegerBitWidth() < 32
-                    ? B.CreateTrunc(Wide, DstLane) : Wide;
-            break;
-          }
-          case Instruction::FPToUI: {
-            Value *Wide = B.CreateFPToUI(L, B.getInt32Ty());
-            V = DstLane->getIntegerBitWidth() < 32
-                    ? B.CreateTrunc(Wide, DstLane) : Wide;
-            break;
-          }
-          case Instruction::SExt:
-            V = B.CreateSExt(narrowTo32(L, true), DstLane);
-            break;
-          case Instruction::ZExt:
-            V = B.CreateZExt(narrowTo32(L, false), DstLane);
-            break;
-          case Instruction::Trunc:
-            V = B.CreateTrunc(L, DstLane);
-            break;
-          case Instruction::FPTrunc:
-            V = B.CreateFPTrunc(L, DstLane);
-            break;
-          case Instruction::FPExt:
-            V = B.CreateFPExt(L, DstLane);
-            break;
-          default:
-            break;
-          }
-          if (!V)
-            rejectNarrow(F, "vector cast");
-          Result.push_back(V);
-        }
-        Lanes[CI] = Result;
-        Erase.push_back(CI);
-        Changed = true;
-        continue;
-      }
-      if (auto *BC = dyn_cast<BitCastInst>(&I)) {
-        if (!scalarize(BC->getType()))
-          continue;
-        Type *Src = BC->getSrcTy();
-        if (!scalarize(Src) ||
-            Layout.getTypeSizeInBits(Src) != Layout.getTypeSizeInBits(BC->getType()) ||
-            Layout.getTypeSizeInBits(laneType(Src)) !=
-                Layout.getTypeSizeInBits(laneType(BC->getType())))
-          rejectNarrow(F, "bitcast");
-        LaneVec &Source = lanesOf(BC->getOperand(0));
-        Type *DstLane = laneType(BC->getType());
-        LaneVec Result;
-        IRBuilder<> B(BC);
-        for (Value *L : Source)
-          Result.push_back(L->getType() == DstLane ? L : B.CreateBitCast(L, DstLane));
-        Lanes[BC] = Result;
-        Erase.push_back(BC);
-        Changed = true;
-        continue;
-      }
-      if (auto *SI = dyn_cast<StoreInst>(&I)) {
-        Type *StoredTy = SI->getValueOperand()->getType();
-        bool NeedScalar = scalarize(StoredTy) || Lanes.count(SI->getValueOperand());
-        if (!NeedScalar && StoredTy->isVectorTy() &&
-            SI->getAlign().value() <
-                Layout.getTypeAllocSize(StoredTy).getFixedValue())
-          NeedScalar = true; // vstore of an element-aligned address
-        if (!NeedScalar)
-          continue;
-        Type *Vec = SI->getValueOperand()->getType();
-        Type *Lane = laneType(Vec);
-        uint64_t Bits = Layout.getTypeSizeInBits(Lane).getFixedValue();
-        LaneVec &Stored = lanesOf(SI->getValueOperand());
-        IRBuilder<> B(SI);
-        for (unsigned L = 0; L < Stored.size(); ++L) {
-          Value *Ptr = B.CreateGEP(Lane, SI->getPointerOperand(),
-                                   ConstantInt::get(Type::getInt64Ty(F.getContext()), L));
-          StoreInst *Store = B.CreateStore(Stored[L], Ptr);
-          Store->setAlignment(Align(Bits / 8));
-        }
-        Erase.push_back(SI);
-        Changed = true;
-        continue;
-      }
-      if (auto *Phi = dyn_cast<PHINode>(&I)) {
-        if (!scalarize(Phi->getType()))
-          continue;
-        // A narrow vector phi is fine: its per-lane phis carry i8/i16 scalars
-        // that the store/shuffle side already handles.
-        unsigned N = cast<VectorType>(Phi->getType())
-                         ->getElementCount().getKnownMinValue();
-        Type *LaneTy = laneType(Phi->getType());
-        LaneVec LanePhis;
+      LaneVec Base = lanesOf(IE->getOperand(0));
+      Value *New = IE->getOperand(1);
+      Value *Index = IE->getOperand(2);
+      unsigned N = Base.size();
+      LaneVec Result;
+      IRBuilder<> B(IE);
+      if (auto *CI = dyn_cast<ConstantInt>(Index)) {
+        unsigned At = CI->getZExtValue();
+        for (unsigned L = 0; L < N; ++L)
+          Result.push_back(L == At ? New : Base[L]);
+      } else {
         for (unsigned L = 0; L < N; ++L) {
-          PHINode *LP = PHINode::Create(LaneTy, Phi->getNumIncomingValues(),
-                                        Phi->getName() + ".lane",
-                                        Phi->getIterator());
-          for (unsigned i = 0; i < Phi->getNumIncomingValues(); ++i)
-            LP->addIncoming(UndefValue::get(LaneTy), Phi->getIncomingBlock(i));
-          LanePhis.push_back(LP);
+          Value *IsL =
+              B.CreateICmpEQ(Index, ConstantInt::get(Index->getType(), L));
+          Result.push_back(B.CreateSelect(IsL, New, Base[L]));
         }
-        Lanes[Phi] = LanePhis;
-        PendingPhis.push_back({Phi, LanePhis});
-        Deferred.insert(Phi);
-        DeferredOrder.push_back(Phi);
-        // Do not queue the vector phi for erasure: a user we cannot scalarise
-        // would then be destroyed with it. The pre-erase scan rejects such a
-        // remaining use by name instead.
-        Changed = true;
-        continue;
       }
-      if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
-        if (!BO->getType()->isVectorTy() || !scalarize(BO->getType()))
-          continue;
-        // Narrow lanes scalarise per lane. Floating lanes have their own
-        // half rows; narrow *integer* lanes now have the widened i32 model, so
-        // add/sub/mul and the bitwise rows are fine (every lane becomes the
-        // scalar shape LGGPUNarrowIntOps promotes). Division and shifts keep
-        // their named rejection: a scalar i8/i16 divide has no row, and a
-        // narrow shift needs a source extension the selector does not model.
-        if (isNarrowVector(BO->getType()) &&
-            !BO->getType()->getScalarType()->isFloatingPointTy()) {
-          switch (BO->getOpcode()) {
-          case Instruction::Add:
-          case Instruction::Sub:
-          case Instruction::Mul:
-          case Instruction::And:
-          case Instruction::Or:
-          case Instruction::Xor:
-            break;
-          default:
-            rejectNarrow(F, BO->getOpcodeName());
-          }
+      Lanes[IE] = Result;
+      Erase.push_back(IE);
+      Changed = true;
+      continue;
+    }
+    if (auto *EE = dyn_cast<ExtractElementInst>(&I)) {
+      if (!scalarize(EE->getVectorOperandType()))
+        continue;
+      if (EE->getType()->isHalfTy())
+        rejectNarrow(F, "half extract");
+      LaneVec &Base = lanesOf(EE->getVectorOperand());
+      IRBuilder<> B(EE);
+      Value *Index = EE->getIndexOperand();
+      Value *Result = nullptr;
+      if (auto *CI = dyn_cast<ConstantInt>(Index)) {
+        Result = Base[CI->getZExtValue()];
+      } else {
+        for (unsigned L = 0; L < Base.size(); ++L) {
+          Value *IsL =
+              B.CreateICmpEQ(Index, ConstantInt::get(Index->getType(), L));
+          Result = Result ? B.CreateSelect(IsL, Base[L], Result) : Base[L];
         }
-        LaneVec &A = lanesOf(BO->getOperand(0));
-        LaneVec &C = lanesOf(BO->getOperand(1));
-        LaneVec Result;
-        IRBuilder<> B(BO);
-        for (unsigned L = 0; L < A.size(); ++L) {
-          Value *V = nullptr;
-          switch (BO->getOpcode()) {
-          case Instruction::Add: V = B.CreateAdd(A[L], C[L]); break;
-          case Instruction::Sub: V = B.CreateSub(A[L], C[L]); break;
-          case Instruction::Mul: V = B.CreateMul(A[L], C[L]); break;
-          case Instruction::SDiv: V = B.CreateSDiv(A[L], C[L]); break;
-          case Instruction::UDiv: V = B.CreateUDiv(A[L], C[L]); break;
-          case Instruction::SRem: V = B.CreateSRem(A[L], C[L]); break;
-          case Instruction::URem: V = B.CreateURem(A[L], C[L]); break;
-          case Instruction::And: V = B.CreateAnd(A[L], C[L]); break;
-          case Instruction::Or: V = B.CreateOr(A[L], C[L]); break;
-          case Instruction::Xor: V = B.CreateXor(A[L], C[L]); break;
-          case Instruction::Shl: V = B.CreateShl(A[L], C[L]); break;
-          case Instruction::LShr: V = B.CreateLShr(A[L], C[L]); break;
-          case Instruction::AShr: V = B.CreateAShr(A[L], C[L]); break;
-          case Instruction::FAdd: V = B.CreateFAdd(A[L], C[L]); break;
-          case Instruction::FSub: V = B.CreateFSub(A[L], C[L]); break;
-          case Instruction::FMul: V = B.CreateFMul(A[L], C[L]); break;
-          case Instruction::FDiv: V = B.CreateFDiv(A[L], C[L]); break;
-          case Instruction::FRem: V = B.CreateFRem(A[L], C[L]); break;
-          default: break;
-          }
-          if (!V)
-            rejectNarrow(F, BO->getOpcodeName());
+      }
+      EE->replaceAllUsesWith(Result);
+      Erase.push_back(EE);
+      Changed = true;
+      continue;
+    }
+    if (auto *CI = dyn_cast<CastInst>(&I)) {
+      if (isa<BitCastInst>(CI) || !CI->getType()->isVectorTy() ||
+          !scalarize(CI->getType()))
+        continue;
+      Type *SrcTy = CI->getOperand(0)->getType();
+      Type *DstTy = CI->getType();
+      if (!SrcTy->isVectorTy() ||
+          cast<VectorType>(SrcTy)->getElementCount() !=
+              cast<VectorType>(DstTy)->getElementCount())
+        rejectNarrow(F, "vector cast");
+      LaneVec &A = lanesOf(CI->getOperand(0));
+      LaneVec Result;
+      IRBuilder<> B(CI);
+      Type *DstLane = laneType(DstTy);
+      auto narrowTo32 = [&](Value *L, bool Signed) -> Value * {
+        if (!L->getType()->isIntegerTy() ||
+            L->getType()->getIntegerBitWidth() >= 32)
+          return L;
+        return Signed ? B.CreateSExt(L, B.getInt32Ty())
+                      : B.CreateZExt(L, B.getInt32Ty());
+      };
+      for (Value *L : A) {
+        unsigned Op = CI->getOpcode();
+        Value *V = nullptr;
+        if (L->getType()->isIntegerTy(64) && DstLane->isFloatingPointTy() &&
+            !(DstLane->isFloatTy() &&
+              (Op == Instruction::SIToFP || Op == Instruction::UIToFP)))
+          reportUnsupported(F, "native OpenCL 64-bit integer <-> float "
+                               "conversion is not implemented");
+        if (DstLane->isIntegerTy(64) && L->getType()->isFloatTy()) {
+          V = lggpuF32ToI64(B, L, Op == Instruction::FPToSI);
           Result.push_back(V);
+          continue;
         }
-        Lanes[BO] = Result;
-        Erase.push_back(BO);
-        Changed = true;
-        continue;
+        if (DstLane->isIntegerTy(64) && L->getType()->isFloatingPointTy())
+          reportUnsupported(F, "native OpenCL 64-bit integer <-> float "
+                               "conversion is not implemented");
+        switch (Op) {
+        case Instruction::SIToFP:
+          V = B.CreateSIToFP(narrowTo32(L, true), DstLane);
+          break;
+        case Instruction::UIToFP:
+          V = B.CreateUIToFP(narrowTo32(L, false), DstLane);
+          break;
+        case Instruction::FPToSI: {
+          Value *Wide = B.CreateFPToSI(L, B.getInt32Ty());
+          V = DstLane->getIntegerBitWidth() < 32 ? B.CreateTrunc(Wide, DstLane)
+                                                 : Wide;
+          break;
+        }
+        case Instruction::FPToUI: {
+          Value *Wide = B.CreateFPToUI(L, B.getInt32Ty());
+          V = DstLane->getIntegerBitWidth() < 32 ? B.CreateTrunc(Wide, DstLane)
+                                                 : Wide;
+          break;
+        }
+        case Instruction::SExt:
+          V = B.CreateSExt(narrowTo32(L, true), DstLane);
+          break;
+        case Instruction::ZExt:
+          V = B.CreateZExt(narrowTo32(L, false), DstLane);
+          break;
+        case Instruction::Trunc:
+          V = B.CreateTrunc(L, DstLane);
+          break;
+        case Instruction::FPTrunc:
+          V = B.CreateFPTrunc(L, DstLane);
+          break;
+        case Instruction::FPExt:
+          V = B.CreateFPExt(L, DstLane);
+          break;
+        default:
+          break;
+        }
+        if (!V)
+          rejectNarrow(F, "vector cast");
+        Result.push_back(V);
       }
-      if (auto *Cmp = dyn_cast<ICmpInst>(&I)) {
-        Type *VT = Cmp->getOperand(0)->getType();
-        if (!VT->isVectorTy() || !scalarize(Cmp->getType()))
-          continue;
-        if (isNarrowVector(VT))
-          rejectNarrow(F, "icmp");
-        LaneVec &A = lanesOf(Cmp->getOperand(0));
-        LaneVec &C = lanesOf(Cmp->getOperand(1));
-        LaneVec Result;
-        IRBuilder<> B(Cmp);
-        for (unsigned L = 0; L < A.size(); ++L)
-          Result.push_back(B.CreateICmp(Cmp->getPredicate(), A[L], C[L]));
-        Lanes[Cmp] = Result;
-        Erase.push_back(Cmp);
-        Changed = true;
+      Lanes[CI] = Result;
+      Erase.push_back(CI);
+      Changed = true;
+      continue;
+    }
+    if (auto *BC = dyn_cast<BitCastInst>(&I)) {
+      if (!scalarize(BC->getType()))
         continue;
-      }
-      if (auto *Cmp = dyn_cast<FCmpInst>(&I)) {
-        Type *VT = Cmp->getOperand(0)->getType();
-        if (!VT->isVectorTy() || !scalarize(Cmp->getType()))
-          continue;
-        if (isNarrowVector(VT))
-          rejectNarrow(F, "fcmp");
-        LaneVec &A = lanesOf(Cmp->getOperand(0));
-        LaneVec &C = lanesOf(Cmp->getOperand(1));
-        LaneVec Result;
-        IRBuilder<> B(Cmp);
-        for (unsigned L = 0; L < A.size(); ++L)
-          Result.push_back(B.CreateFCmp(Cmp->getPredicate(), A[L], C[L]));
-        Lanes[Cmp] = Result;
-        Erase.push_back(Cmp);
-        Changed = true;
+      Type *Src = BC->getSrcTy();
+      if (!scalarize(Src) ||
+          Layout.getTypeSizeInBits(Src) !=
+              Layout.getTypeSizeInBits(BC->getType()) ||
+          Layout.getTypeSizeInBits(laneType(Src)) !=
+              Layout.getTypeSizeInBits(laneType(BC->getType())))
+        rejectNarrow(F, "bitcast");
+      LaneVec &Source = lanesOf(BC->getOperand(0));
+      Type *DstLane = laneType(BC->getType());
+      LaneVec Result;
+      IRBuilder<> B(BC);
+      for (Value *L : Source)
+        Result.push_back(L->getType() == DstLane ? L
+                                                 : B.CreateBitCast(L, DstLane));
+      Lanes[BC] = Result;
+      Erase.push_back(BC);
+      Changed = true;
+      continue;
+    }
+    if (auto *SI = dyn_cast<StoreInst>(&I)) {
+      Type *StoredTy = SI->getValueOperand()->getType();
+      bool NeedScalar =
+          scalarize(StoredTy) || Lanes.count(SI->getValueOperand());
+      if (!NeedScalar && StoredTy->isVectorTy() &&
+          SI->getAlign().value() <
+              Layout.getTypeAllocSize(StoredTy).getFixedValue())
+        NeedScalar = true; // vstore of an element-aligned address
+      if (!NeedScalar)
         continue;
+      Type *Vec = SI->getValueOperand()->getType();
+      Type *Lane = laneType(Vec);
+      uint64_t Bits = Layout.getTypeSizeInBits(Lane).getFixedValue();
+      LaneVec &Stored = lanesOf(SI->getValueOperand());
+      IRBuilder<> B(SI);
+      for (unsigned L = 0; L < Stored.size(); ++L) {
+        Value *Ptr =
+            B.CreateGEP(Lane, SI->getPointerOperand(),
+                        ConstantInt::get(Type::getInt64Ty(F.getContext()), L));
+        StoreInst *Store = B.CreateStore(Stored[L], Ptr);
+        Store->setAlignment(Align(Bits / 8));
       }
-      if (auto *Sel = dyn_cast<SelectInst>(&I)) {
-        if (!Sel->getType()->isVectorTy() || !scalarize(Sel->getType()))
-          continue;
-        if (isNarrowVector(Sel->getType()))
-          rejectNarrow(F, "select");
-        LaneVec &T = lanesOf(Sel->getOperand(1));
-        LaneVec &F = lanesOf(Sel->getOperand(2));
-        LaneVec Result;
-        IRBuilder<> B(Sel);
-        if (Sel->getCondition()->getType()->isVectorTy()) {
-          LaneVec &C = lanesOf(Sel->getCondition());
-          for (unsigned L = 0; L < T.size(); ++L)
-            Result.push_back(B.CreateSelect(C[L], T[L], F[L]));
-        } else {
-          for (unsigned L = 0; L < T.size(); ++L)
-            Result.push_back(B.CreateSelect(Sel->getCondition(), T[L], F[L]));
-        }
-        Lanes[Sel] = Result;
-        Erase.push_back(Sel);
-        Changed = true;
+      Erase.push_back(SI);
+      Changed = true;
+      continue;
+    }
+    if (auto *Phi = dyn_cast<PHINode>(&I)) {
+      if (!scalarize(Phi->getType()))
         continue;
+      // A narrow vector phi is fine: its per-lane phis carry i8/i16 scalars
+      // that the store/shuffle side already handles.
+      unsigned N = cast<VectorType>(Phi->getType())
+                       ->getElementCount()
+                       .getKnownMinValue();
+      Type *LaneTy = laneType(Phi->getType());
+      LaneVec LanePhis;
+      for (unsigned L = 0; L < N; ++L) {
+        PHINode *LP =
+            PHINode::Create(LaneTy, Phi->getNumIncomingValues(),
+                            Phi->getName() + ".lane", Phi->getIterator());
+        for (unsigned i = 0; i < Phi->getNumIncomingValues(); ++i)
+          LP->addIncoming(UndefValue::get(LaneTy), Phi->getIncomingBlock(i));
+        LanePhis.push_back(LP);
       }
-      if (auto *C = dyn_cast<CallInst>(&I)) {
-        if (!C->getType()->isVectorTy() || !scalarize(C->getType()))
+      Lanes[Phi] = LanePhis;
+      PendingPhis.push_back({Phi, LanePhis});
+      Deferred.insert(Phi);
+      DeferredOrder.push_back(Phi);
+      // Do not queue the vector phi for erasure: a user we cannot scalarise
+      // would then be destroyed with it. The pre-erase scan rejects such a
+      // remaining use by name instead.
+      Changed = true;
+      continue;
+    }
+    if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
+      if (!BO->getType()->isVectorTy() || !scalarize(BO->getType()))
+        continue;
+      // Narrow lanes scalarise per lane. Floating lanes have their own
+      // half rows; narrow *integer* lanes now have the widened i32 model, so
+      // add/sub/mul and the bitwise rows are fine (every lane becomes the
+      // scalar shape LGGPUNarrowIntOps promotes). Division and shifts keep
+      // their named rejection: a scalar i8/i16 divide has no row, and a
+      // narrow shift needs a source extension the selector does not model.
+      if (isNarrowVector(BO->getType()) &&
+          !BO->getType()->getScalarType()->isFloatingPointTy()) {
+        switch (BO->getOpcode()) {
+        case Instruction::Add:
+        case Instruction::Sub:
+        case Instruction::Mul:
+        case Instruction::And:
+        case Instruction::Or:
+        case Instruction::Xor:
+          break;
+        default:
+          rejectNarrow(F, BO->getOpcodeName());
+        }
+      }
+      LaneVec &A = lanesOf(BO->getOperand(0));
+      LaneVec &C = lanesOf(BO->getOperand(1));
+      LaneVec Result;
+      IRBuilder<> B(BO);
+      for (unsigned L = 0; L < A.size(); ++L) {
+        Value *V = nullptr;
+        switch (BO->getOpcode()) {
+        case Instruction::Add:
+          V = B.CreateAdd(A[L], C[L]);
+          break;
+        case Instruction::Sub:
+          V = B.CreateSub(A[L], C[L]);
+          break;
+        case Instruction::Mul:
+          V = B.CreateMul(A[L], C[L]);
+          break;
+        case Instruction::SDiv:
+          V = B.CreateSDiv(A[L], C[L]);
+          break;
+        case Instruction::UDiv:
+          V = B.CreateUDiv(A[L], C[L]);
+          break;
+        case Instruction::SRem:
+          V = B.CreateSRem(A[L], C[L]);
+          break;
+        case Instruction::URem:
+          V = B.CreateURem(A[L], C[L]);
+          break;
+        case Instruction::And:
+          V = B.CreateAnd(A[L], C[L]);
+          break;
+        case Instruction::Or:
+          V = B.CreateOr(A[L], C[L]);
+          break;
+        case Instruction::Xor:
+          V = B.CreateXor(A[L], C[L]);
+          break;
+        case Instruction::Shl:
+          V = B.CreateShl(A[L], C[L]);
+          break;
+        case Instruction::LShr:
+          V = B.CreateLShr(A[L], C[L]);
+          break;
+        case Instruction::AShr:
+          V = B.CreateAShr(A[L], C[L]);
+          break;
+        case Instruction::FAdd:
+          V = B.CreateFAdd(A[L], C[L]);
+          break;
+        case Instruction::FSub:
+          V = B.CreateFSub(A[L], C[L]);
+          break;
+        case Instruction::FMul:
+          V = B.CreateFMul(A[L], C[L]);
+          break;
+        case Instruction::FDiv:
+          V = B.CreateFDiv(A[L], C[L]);
+          break;
+        case Instruction::FRem:
+          V = B.CreateFRem(A[L], C[L]);
+          break;
+        default:
+          break;
+        }
+        if (!V)
+          rejectNarrow(F, BO->getOpcodeName());
+        Result.push_back(V);
+      }
+      Lanes[BO] = Result;
+      Erase.push_back(BO);
+      Changed = true;
+      continue;
+    }
+    if (auto *Cmp = dyn_cast<ICmpInst>(&I)) {
+      Type *VT = Cmp->getOperand(0)->getType();
+      if (!VT->isVectorTy() || !scalarize(Cmp->getType()))
+        continue;
+      if (isNarrowVector(VT))
+        rejectNarrow(F, "icmp");
+      LaneVec &A = lanesOf(Cmp->getOperand(0));
+      LaneVec &C = lanesOf(Cmp->getOperand(1));
+      LaneVec Result;
+      IRBuilder<> B(Cmp);
+      for (unsigned L = 0; L < A.size(); ++L)
+        Result.push_back(B.CreateICmp(Cmp->getPredicate(), A[L], C[L]));
+      Lanes[Cmp] = Result;
+      Erase.push_back(Cmp);
+      Changed = true;
+      continue;
+    }
+    if (auto *Cmp = dyn_cast<FCmpInst>(&I)) {
+      Type *VT = Cmp->getOperand(0)->getType();
+      if (!VT->isVectorTy() || !scalarize(Cmp->getType()))
+        continue;
+      if (isNarrowVector(VT))
+        rejectNarrow(F, "fcmp");
+      LaneVec &A = lanesOf(Cmp->getOperand(0));
+      LaneVec &C = lanesOf(Cmp->getOperand(1));
+      LaneVec Result;
+      IRBuilder<> B(Cmp);
+      for (unsigned L = 0; L < A.size(); ++L)
+        Result.push_back(B.CreateFCmp(Cmp->getPredicate(), A[L], C[L]));
+      Lanes[Cmp] = Result;
+      Erase.push_back(Cmp);
+      Changed = true;
+      continue;
+    }
+    if (auto *Sel = dyn_cast<SelectInst>(&I)) {
+      if (!Sel->getType()->isVectorTy() || !scalarize(Sel->getType()))
+        continue;
+      if (isNarrowVector(Sel->getType()))
+        rejectNarrow(F, "select");
+      LaneVec &T = lanesOf(Sel->getOperand(1));
+      LaneVec &F = lanesOf(Sel->getOperand(2));
+      LaneVec Result;
+      IRBuilder<> B(Sel);
+      if (Sel->getCondition()->getType()->isVectorTy()) {
+        LaneVec &C = lanesOf(Sel->getCondition());
+        for (unsigned L = 0; L < T.size(); ++L)
+          Result.push_back(B.CreateSelect(C[L], T[L], F[L]));
+      } else {
+        for (unsigned L = 0; L < T.size(); ++L)
+          Result.push_back(B.CreateSelect(Sel->getCondition(), T[L], F[L]));
+      }
+      Lanes[Sel] = Result;
+      Erase.push_back(Sel);
+      Changed = true;
+      continue;
+    }
+    if (auto *C = dyn_cast<CallInst>(&I)) {
+      if (!C->getType()->isVectorTy() || !scalarize(C->getType()))
+        continue;
+      // The offset-carrying buffer rows and their descriptor return the 128-bit
+      // operand itself; they are selected as single instructions and must not
+      // be split into per-lane values here.
+      if (const Function *CF = C->getCalledFunction()) {
+        StringRef N = CF->getName();
+        if (N == "llvm.lggpu.load.buffer.b128.off" ||
+            N == "llvm.lggpu.buffer.descriptor" ||
+            N == "llvm.lggpu.buffer.descriptor64")
           continue;
-        // The offset-carrying buffer rows and their descriptor return the 128-bit
-        // operand itself; they are selected as single instructions and must not be
-        // split into per-lane values here.
-        if (const Function *CF = C->getCalledFunction()) {
-          StringRef N = CF->getName();
-          if (N == "llvm.lggpu.load.buffer.b128.off" ||
-              N == "llvm.lggpu.buffer.descriptor" ||
-              N == "llvm.lggpu.buffer.descriptor64")
-            continue;
-        }
-        if (isNarrowVector(C->getType()))
-          rejectNarrow(F, "vector call");
-        Function *Callee = C->getCalledFunction();
-        Intrinsic::ID ID = Callee ? Callee->getIntrinsicID() : Intrinsic::not_intrinsic;
-        // A fused multiply-add has one scalar row per lane and the same shape
-        // for every element, so it scalarises directly: clpeak's single
-        // precision kernel is a chain of `llvm.fmuladd.vNf32` calls, and the
-        // generic rejection below used to abort the whole program on it
-        // (2026-11-01).
-        if (ID == Intrinsic::fmuladd && C->arg_size() == 3) {
-          LaneVec &A = lanesOf(C->getArgOperand(0));
-          LaneVec &Bv = lanesOf(C->getArgOperand(1));
-          LaneVec &Cv = lanesOf(C->getArgOperand(2));
-          IRBuilder<> B(C);
-          Function *Scalar = Intrinsic::getOrInsertDeclaration(
-              C->getModule(), Intrinsic::fmuladd,
-              {C->getType()->getScalarType()});
-          LaneVec Result;
-          for (unsigned L = 0; L < A.size(); ++L)
-            Result.push_back(B.CreateCall(Scalar, {A[L], Bv[L], Cv[L]}));
-          Lanes[C] = Result;
-          Erase.push_back(C);
-          Changed = true;
-          continue;
-        }
-        if (C->arg_size() != 2 || (ID != Intrinsic::smin && ID != Intrinsic::smax &&
-                                   ID != Intrinsic::umin && ID != Intrinsic::umax)) {
-          rejectNarrow(F, "vector call");
-        }
+      }
+      if (isNarrowVector(C->getType()))
+        rejectNarrow(F, "vector call");
+      Function *Callee = C->getCalledFunction();
+      Intrinsic::ID ID =
+          Callee ? Callee->getIntrinsicID() : Intrinsic::not_intrinsic;
+      // A fused multiply-add has one scalar row per lane and the same shape
+      // for every element, so it scalarises directly: clpeak's single
+      // precision kernel is a chain of `llvm.fmuladd.vNf32` calls, and the
+      // generic rejection below used to abort the whole program on it
+      // (2026-11-01).
+      if (ID == Intrinsic::fmuladd && C->arg_size() == 3) {
         LaneVec &A = lanesOf(C->getArgOperand(0));
         LaneVec &Bv = lanesOf(C->getArgOperand(1));
-        LaneVec Result;
+        LaneVec &Cv = lanesOf(C->getArgOperand(2));
         IRBuilder<> B(C);
-        for (unsigned L = 0; L < A.size(); ++L) {
-          Value *Cond = nullptr;
-          switch (ID) {
-          case Intrinsic::smin: Cond = B.CreateICmpSLT(A[L], Bv[L]); break;
-          case Intrinsic::smax: Cond = B.CreateICmpSGT(A[L], Bv[L]); break;
-          case Intrinsic::umin: Cond = B.CreateICmpULT(A[L], Bv[L]); break;
-          case Intrinsic::umax: Cond = B.CreateICmpUGT(A[L], Bv[L]); break;
-          default: break;
-          }
-          Result.push_back(B.CreateSelect(Cond, A[L], Bv[L]));
-        }
+        Function *Scalar = Intrinsic::getOrInsertDeclaration(
+            C->getModule(), Intrinsic::fmuladd,
+            {C->getType()->getScalarType()});
+        LaneVec Result;
+        for (unsigned L = 0; L < A.size(); ++L)
+          Result.push_back(B.CreateCall(Scalar, {A[L], Bv[L], Cv[L]}));
         Lanes[C] = Result;
         Erase.push_back(C);
         Changed = true;
         continue;
       }
-      if (auto *U = dyn_cast<UnaryOperator>(&I)) {
-        if (U->getOpcode() != Instruction::FNeg || !U->getType()->isVectorTy() ||
-            !scalarize(U->getType()))
-          continue;
-        if (isNarrowVector(U->getType()))
-          rejectNarrow(F, "fneg");
-        LaneVec &A = lanesOf(U->getOperand(0));
-        LaneVec Result;
-        IRBuilder<> B(U);
-        for (Value *L : A)
-          Result.push_back(B.CreateFNeg(L));
-        Lanes[U] = Result;
-        Erase.push_back(U);
-        Changed = true;
+      if (C->arg_size() != 2 ||
+          (ID != Intrinsic::smin && ID != Intrinsic::smax &&
+           ID != Intrinsic::umin && ID != Intrinsic::umax)) {
+        rejectNarrow(F, "vector call");
+      }
+      LaneVec &A = lanesOf(C->getArgOperand(0));
+      LaneVec &Bv = lanesOf(C->getArgOperand(1));
+      LaneVec Result;
+      IRBuilder<> B(C);
+      for (unsigned L = 0; L < A.size(); ++L) {
+        Value *Cond = nullptr;
+        switch (ID) {
+        case Intrinsic::smin:
+          Cond = B.CreateICmpSLT(A[L], Bv[L]);
+          break;
+        case Intrinsic::smax:
+          Cond = B.CreateICmpSGT(A[L], Bv[L]);
+          break;
+        case Intrinsic::umin:
+          Cond = B.CreateICmpULT(A[L], Bv[L]);
+          break;
+        case Intrinsic::umax:
+          Cond = B.CreateICmpUGT(A[L], Bv[L]);
+          break;
+        default:
+          break;
+        }
+        Result.push_back(B.CreateSelect(Cond, A[L], Bv[L]));
+      }
+      Lanes[C] = Result;
+      Erase.push_back(C);
+      Changed = true;
+      continue;
+    }
+    if (auto *U = dyn_cast<UnaryOperator>(&I)) {
+      if (U->getOpcode() != Instruction::FNeg || !U->getType()->isVectorTy() ||
+          !scalarize(U->getType()))
         continue;
+      if (isNarrowVector(U->getType()))
+        rejectNarrow(F, "fneg");
+      LaneVec &A = lanesOf(U->getOperand(0));
+      LaneVec Result;
+      IRBuilder<> B(U);
+      for (Value *L : A)
+        Result.push_back(B.CreateFNeg(L));
+      Lanes[U] = Result;
+      Erase.push_back(U);
+      Changed = true;
+      continue;
+    }
+    // Any other producer or user of a scalarised vector value is not
+    // modelled (e.g. vector arithmetic mixed with lane manipulation).
+    if (scalarize(I.getType()))
+      rejectNarrow(F, I.getOpcodeName());
+    for (const Use &U : I.operands())
+      if (scalarize(U->getType()) && !isWideMemValue(U)) {
+        // Name both ends.  "narrow vector operation is not implemented" alone
+        // does not say which instruction or which operand, and in a 452-MMA
+        // kernel there is no way to find it by eye -- the 4-bit GEMM spent a
+        // day attributed to the wrong layer for want of this line.
+        std::string Text, OperandText;
+        raw_string_ostream OS(Text), OperandOS(OperandText);
+        I.print(OS);
+        U->print(OperandOS);
+        errs() << "LGGPU narrow vector operand of: " << OS.str()
+               << "\n    operand: " << OperandOS.str() << "\n";
+        rejectNarrow(F, "operation");
       }
-      // Any other producer or user of a scalarised vector value is not
-      // modelled (e.g. vector arithmetic mixed with lane manipulation).
-      if (scalarize(I.getType()))
-        rejectNarrow(F, I.getOpcodeName());
-      for (const Use &U : I.operands())
-        if (scalarize(U->getType()) && !isWideMemValue(U)) {
-          // Name both ends.  "narrow vector operation is not implemented" alone does not say which
-          // instruction or which operand, and in a 452-MMA kernel there is no way to find it by
-          // eye -- the 4-bit GEMM spent a day attributed to the wrong layer for want of this line.
-          std::string Text, OperandText;
-          raw_string_ostream OS(Text), OperandOS(OperandText);
-          I.print(OS);
-          U->print(OperandOS);
-          errs() << "LGGPU narrow vector operand of: " << OS.str() << "\n    operand: " << OperandOS.str()
-                 << "\n";
-          rejectNarrow(F, "operation");
-        }
+  }
+  // Users were collected after their producers, so erase in reverse order to
+  // drop each use before its definition.
+  // Patch the deferred phi incoming values now that every producer has a
+  // lane record.
+  for (PendingPhi &P : PendingPhis) {
+    for (unsigned i = 0; i < P.Phi->getNumIncomingValues(); ++i) {
+      LaneVec &Incoming = lanesOf(P.Phi->getIncomingValue(i));
+      for (unsigned L = 0; L < Incoming.size(); ++L)
+        cast<PHINode>(P.LanePhis[L])->setIncomingValue(i, Incoming[L]);
     }
-    // Users were collected after their producers, so erase in reverse order to
-    // drop each use before its definition.
-    // Patch the deferred phi incoming values now that every producer has a
-    // lane record.
-    for (PendingPhi &P : PendingPhis) {
-      for (unsigned i = 0; i < P.Phi->getNumIncomingValues(); ++i) {
-        LaneVec &Incoming = lanesOf(P.Phi->getIncomingValue(i));
-        for (unsigned L = 0; L < Incoming.size(); ++L)
-          cast<PHINode>(P.LanePhis[L])->setIncomingValue(i, Incoming[L]);
-      }
-      if (P.Phi->use_empty())
-        P.Phi->eraseFromParent();
-    }
-    // Anything still touching a scalarised vector was not rewritten; refuse it
-    // by name before erasing the producers it still uses.
-    DenseSet<Instruction *> Handled;
-    for (Instruction *I : Erase)
-      Handled.insert(I);
-    // Target intrinsics whose result is a register quad (the MMA rows) are
-    // selected directly and must survive the scalariser untouched.
-    for (Instruction &I : instructions(F)) {
-      auto *C = dyn_cast<CallInst>(&I);
-      if (!C)
-        continue;
-      Function *Callee = C->getCalledFunction();
-      if (Callee && Callee->getIntrinsicID() != Intrinsic::not_intrinsic &&
-          Callee->getName().starts_with("llvm.lggpu."))
-        Handled.insert(&I);
-    }
-    SmallVector<Instruction *, 4> LateErase;
-    for (Instruction &I : instructions(F)) {
-      if (Handled.count(&I) || Deferred.count(&I) || WideMem.count(&I))
-        continue;
-      if (scalarize(I.getType())) {
-        // A value whose users are all being erased is dead once they are gone;
-        // delete it after the main pass instead of refusing it. Vector phis
-        // deliberately stay out of Erase so an unmodelled user is reported by
-        // name rather than aborting during deletion.
-        bool AllUsersErased = true;
-        for (User *U : I.users()) {
-          auto *UI = dyn_cast<Instruction>(U);
-          if (!UI || !Handled.count(UI)) {
-            AllUsersErased = false;
-            break;
-          }
-        }
-        if (AllUsersErased) {
-          LateErase.push_back(&I);
-          continue;
-        }
-        rejectNarrow(F, I.getOpcodeName());
-      }
-      for (const Use &U : I.operands())
-        if (scalarize(U->getType()) && !isWideMemValue(U)) {
-          // Same naming as the first site: without it the refusal is anonymous.
-          std::string Text, OperandText;
-          raw_string_ostream OS(Text), OperandOS(OperandText);
-          I.print(OS);
-          U->print(OperandOS);
-          errs() << "LGGPU narrow vector operand of (late): " << OS.str() << "\n    operand: "
-                 << OperandOS.str() << "\n";
-          rejectNarrow(F, "operation");
-        }
-    }
-    // Erase in use-def order: an instruction can go once every user is gone.
-    // Program order is not enough because a vector phi uses values defined in
-    // its latch while its own users may be selects that also consume the phi.
-    DenseSet<Instruction *> Pending(Erase.begin(), Erase.end());
-    for (Instruction *I : DeferredOrder)
-      Pending.insert(I);
-    bool Progress = true;
-    while (Progress && !Pending.empty()) {
-      Progress = false;
-      SmallVector<Instruction *, 16> Snapshot(Pending.begin(), Pending.end());
-      for (Instruction *I : Snapshot) {
-        if (!Pending.count(I))
-          continue;
-        bool UsersGone = true;
-        for (User *U : I->users())
-          if (auto *UI = dyn_cast<Instruction>(U))
-            if (Pending.count(UI)) {
-              UsersGone = false;
-              break;
-            }
-        if (UsersGone) {
-          Pending.erase(I);
-          I->eraseFromParent();
-          Progress = true;
-        }
-      }
-    }
-    // A vector phi pair can reference each other (header uses the latch value
-    // and vice versa), so the use-def loop above cannot empty that cycle. All
-    // users of the cycle are inside Pending by construction, so poison the
-    // remaining uses and delete the whole cycle.
-    SmallVector<Instruction *, 8> Cycle;
-    for (Instruction *I : Pending) {
-      bool AllInside = true;
-      for (User *U : I->users()) {
+    if (P.Phi->use_empty())
+      P.Phi->eraseFromParent();
+  }
+  // Anything still touching a scalarised vector was not rewritten; refuse it
+  // by name before erasing the producers it still uses.
+  DenseSet<Instruction *> Handled;
+  for (Instruction *I : Erase)
+    Handled.insert(I);
+  // Target intrinsics whose result is a register quad (the MMA rows) are
+  // selected directly and must survive the scalariser untouched.
+  for (Instruction &I : instructions(F)) {
+    auto *C = dyn_cast<CallInst>(&I);
+    if (!C)
+      continue;
+    Function *Callee = C->getCalledFunction();
+    if (Callee && Callee->getIntrinsicID() != Intrinsic::not_intrinsic &&
+        Callee->getName().starts_with("llvm.lggpu."))
+      Handled.insert(&I);
+  }
+  SmallVector<Instruction *, 4> LateErase;
+  for (Instruction &I : instructions(F)) {
+    if (Handled.count(&I) || Deferred.count(&I) || WideMem.count(&I))
+      continue;
+    if (scalarize(I.getType())) {
+      // A value whose users are all being erased is dead once they are gone;
+      // delete it after the main pass instead of refusing it. Vector phis
+      // deliberately stay out of Erase so an unmodelled user is reported by
+      // name rather than aborting during deletion.
+      bool AllUsersErased = true;
+      for (User *U : I.users()) {
         auto *UI = dyn_cast<Instruction>(U);
-        if (!UI || !Pending.count(UI)) {
-          AllInside = false;
+        if (!UI || !Handled.count(UI)) {
+          AllUsersErased = false;
           break;
         }
       }
-      if (AllInside)
-        Cycle.push_back(I);
+      if (AllUsersErased) {
+        LateErase.push_back(&I);
+        continue;
+      }
+      rejectNarrow(F, I.getOpcodeName());
     }
-    for (Instruction *I : Cycle)
-      I->replaceAllUsesWith(PoisonValue::get(I->getType()));
-    for (Instruction *I : Cycle)
-      I->eraseFromParent();
-    for (Instruction *I : LateErase)
-      I->eraseFromParent();
-    return Changed;
+    for (const Use &U : I.operands())
+      if (scalarize(U->getType()) && !isWideMemValue(U)) {
+        // Same naming as the first site: without it the refusal is anonymous.
+        std::string Text, OperandText;
+        raw_string_ostream OS(Text), OperandOS(OperandText);
+        I.print(OS);
+        U->print(OperandOS);
+        errs() << "LGGPU narrow vector operand of (late): " << OS.str()
+               << "\n    operand: " << OperandOS.str() << "\n";
+        rejectNarrow(F, "operation");
+      }
+  }
+  // Erase in use-def order: an instruction can go once every user is gone.
+  // Program order is not enough because a vector phi uses values defined in
+  // its latch while its own users may be selects that also consume the phi.
+  DenseSet<Instruction *> Pending(Erase.begin(), Erase.end());
+  for (Instruction *I : DeferredOrder)
+    Pending.insert(I);
+  bool Progress = true;
+  while (Progress && !Pending.empty()) {
+    Progress = false;
+    SmallVector<Instruction *, 16> Snapshot(Pending.begin(), Pending.end());
+    for (Instruction *I : Snapshot) {
+      if (!Pending.count(I))
+        continue;
+      bool UsersGone = true;
+      for (User *U : I->users())
+        if (auto *UI = dyn_cast<Instruction>(U))
+          if (Pending.count(UI)) {
+            UsersGone = false;
+            break;
+          }
+      if (UsersGone) {
+        Pending.erase(I);
+        I->eraseFromParent();
+        Progress = true;
+      }
+    }
+  }
+  // A vector phi pair can reference each other (header uses the latch value
+  // and vice versa), so the use-def loop above cannot empty that cycle. All
+  // users of the cycle are inside Pending by construction, so poison the
+  // remaining uses and delete the whole cycle.
+  SmallVector<Instruction *, 8> Cycle;
+  for (Instruction *I : Pending) {
+    bool AllInside = true;
+    for (User *U : I->users()) {
+      auto *UI = dyn_cast<Instruction>(U);
+      if (!UI || !Pending.count(UI)) {
+        AllInside = false;
+        break;
+      }
+    }
+    if (AllInside)
+      Cycle.push_back(I);
+  }
+  for (Instruction *I : Cycle)
+    I->replaceAllUsesWith(PoisonValue::get(I->getType()));
+  for (Instruction *I : Cycle)
+    I->eraseFromParent();
+  for (Instruction *I : LateErase)
+    I->eraseFromParent();
+  return Changed;
 }
 
 /// Byte size of the element type encoded in an async copy mangled name, e.g.
@@ -1369,11 +1468,27 @@ static unsigned lggpuAsyncCopyElementBytes(StringRef Name) {
     return 0;
   unsigned Base = 0;
   switch (Rest.front()) {
-  case 'c': case 'a': case 'h': Base = 1; break;
-  case 's': case 't': Base = 2; break;
-  case 'i': case 'j': case 'f': Base = 4; break;
-  case 'l': case 'm': case 'd': Base = 8; break;
-  default: return 0;
+  case 'c':
+  case 'a':
+  case 'h':
+    Base = 1;
+    break;
+  case 's':
+  case 't':
+    Base = 2;
+    break;
+  case 'i':
+  case 'j':
+  case 'f':
+    Base = 4;
+    break;
+  case 'l':
+  case 'm':
+  case 'd':
+    Base = 8;
+    break;
+  default:
+    return 0;
   }
   // OpenCL three-element vectors occupy four slots.
   return Base * (Count == 3 ? 4u : Count);
@@ -1389,19 +1504,18 @@ public:
   // construction. A half vector is handled as i16 bits because the selector
   // has no f16 memory rows.
 
-
-
   bool runOnFunction(Function &F) override {
     // Helper functions keep their ordinary SSA arguments and calls; the
     // kernarg/geometry contract only applies to kernel entry points.
     if (F.getCallingConv() != CallingConv::SPIR_KERNEL)
       return false;
     // Record a declared group wider than one wave.  The spill layout is one
-    // 32-lane slab per slot, so such a group cannot spill; the hooks that decide
-    // that read the metadata directly (declaredGroupLanes) and this attribute is
-    // the same fact in the form other passes and tools can see.  It is derived
-    // from the kernel's own declaration -- nothing else in the tree produced
-    // this attribute, which is why the spill gate it was written for never fired.
+    // 32-lane slab per slot, so such a group cannot spill; the hooks that
+    // decide that read the metadata directly (declaredGroupLanes) and this
+    // attribute is the same fact in the form other passes and tools can see. It
+    // is derived from the kernel's own declaration -- nothing else in the tree
+    // produced this attribute, which is why the spill gate it was written for
+    // never fired.
     if (declaredGroupLanes(F) > 32)
       F.addFnAttr("lggpu-multi-wave-group");
     if (!OneGroup && !NativeGeometry)
@@ -1413,29 +1527,36 @@ public:
     // a contradiction, not a merge.
     const bool Dynamic = KernargDynamic;
     if (Dynamic && (KernelArgumentBase || GeometryBase || WorkspaceBase))
-      reportUnsupported(F,
-                        "dynamic kernarg base cannot be combined with an "
-                        "absolute -lggpu-opencl-{kernarg,geometry}-base or "
-                        "-lggpu-opencl-workspace-base");
+      reportUnsupported(F, "dynamic kernarg base cannot be combined with an "
+                           "absolute -lggpu-opencl-{kernarg,geometry}-base or "
+                           "-lggpu-opencl-workspace-base");
     if (Dynamic && !NativeGeometry)
       reportUnsupported(F, "ABI 6 requires the native OpenCL kernel ABI");
-    bool LoadGeometry =
-        NativeGeometry && (GeometryBase != 0 || (Dynamic && GeometryOffset != 0));
+    bool LoadGeometry = NativeGeometry &&
+                        (GeometryBase != 0 || (Dynamic && GeometryOffset != 0));
     bool LegacyGeometry = NativeGeometry && !LoadGeometry;
     if (LoadGeometry && !(KernelArgumentBase || Dynamic))
-      reportUnsupported(F, "v5 geometry requires the native argument-buffer base");
+      reportUnsupported(F,
+                        "v5 geometry requires the native argument-buffer base");
 
-    // Buffer arguments are 4096-byte aligned by construction, and the IR does not know it.
+    // Buffer arguments are 4096-byte aligned by construction, and the IR does
+    // not know it.
     //
-    // The driver allocates every resource through lggpu_resource_create, which asks for
-    // `uint32_t alignment = 4096; /* page-sized BOs match the carrier contract */`
-    // (mesa/work/rt-src/src/gallium/drivers/lggpu/lggpu_resource.c:61).  The pointer that reaches the kernel is such a
-    // buffer's base, so a 16-byte claim is weaker than what the runtime already provides -- but the front end lowers these
-    // arguments as align 4, and that is what stops the wide access rows from being usable: LGGPUWideLoad requires 16 to
-    // merge four adjacent i32 loads into one b128, and the backend refuses a wide access without it.
+    // The driver allocates every resource through lggpu_resource_create, which
+    // asks for `uint32_t alignment = 4096; /* page-sized BOs match the carrier
+    // contract */`
+    // (mesa/work/rt-src/src/gallium/drivers/lggpu/lggpu_resource.c:61).  The
+    // pointer that reaches the kernel is such a buffer's base, so a 16-byte
+    // claim is weaker than what the runtime already provides -- but the front
+    // end lowers these arguments as align 4, and that is what stops the wide
+    // access rows from being usable: LGGPUWideLoad requires 16 to merge four
+    // adjacent i32 loads into one b128, and the backend refuses a wide access
+    // without it.
     //
-    // Recorded here rather than assumed silently, and only for kernel entry points on the native ABI, which is the path
-    // that driver serves.  If a carrier ever hands a kernel an interior pointer, this claim is where it would be wrong.
+    // Recorded here rather than assumed silently, and only for kernel entry
+    // points on the native ABI, which is the path that driver serves.  If a
+    // carrier ever hands a kernel an interior pointer, this claim is where it
+    // would be wrong.
     bool AlignedArgs = false;
     for (Argument &A : F.args()) {
       if (!A.getType()->isPointerTy())
@@ -1445,8 +1566,9 @@ public:
       A.addAttr(Attribute::getWithAlignment(F.getContext(), Align(16)));
       AlignedArgs = true;
     }
-    bool AddedGeometry = (LegacyGeometry && !F.hasFnAttribute("lggpu-opencl-geometry")) ||
-                         (LoadGeometry && !F.hasFnAttribute("lggpu-opencl-geometry-base"));
+    bool AddedGeometry =
+        (LegacyGeometry && !F.hasFnAttribute("lggpu-opencl-geometry")) ||
+        (LoadGeometry && !F.hasFnAttribute("lggpu-opencl-geometry-base"));
     // The legacy attribute reserves v120-v126 and selects the register slots;
     // the v5 attribute selects fixed-address loads and leaves those registers
     // to the allocator.
@@ -1489,7 +1611,8 @@ public:
         // both attributes to admit the native RMW row, and the SIMT pass
         // switches to the dynamic form when the kernarg attribute is present.
         F.addFnAttr("lggpu-opencl-workspace-base", Twine(uint64_t(0)).str());
-        F.addFnAttr("lggpu-opencl-workspace-offset", Twine(WorkspaceOffset).str());
+        F.addFnAttr("lggpu-opencl-workspace-offset",
+                    Twine(WorkspaceOffset).str());
       }
     }
     // Module-level variables need storage this backend only provides for the
@@ -1507,31 +1630,37 @@ public:
       if (GV.use_empty())
         continue;
       if (AS == 0)
-        reportUnsupported(F, Twine("native OpenCL private module global is not implemented: ") +
-                               GV.getName());
+        reportUnsupported(
+            F,
+            Twine("native OpenCL private module global is not implemented: ") +
+                GV.getName());
       if (AS == 2) {
         if (!GV.hasInitializer() ||
             !flattenConstantBytes(GV.getInitializer(), TmpBytes,
                                   F.getParent()->getDataLayout()))
-          reportUnsupported(F, Twine("native OpenCL module constant has an unsupported initialiser: ") +
-                                 GV.getName());
+          reportUnsupported(F, Twine("native OpenCL module constant has an "
+                                     "unsupported initialiser: ") +
+                                   GV.getName());
         ModuleConstants.push_back(&GV);
         continue;
       }
       if (AS != 3)
-        reportUnsupported(F, Twine("native OpenCL module-level global is not implemented: ") +
-                               GV.getName());
+        reportUnsupported(
+            F, Twine("native OpenCL module-level global is not implemented: ") +
+                   GV.getName());
       StaticLocal = true;
     }
     if (StaticLocal) {
       if (!NativeGeometry || GeometryBase == 0 || LocalBase == 0)
-        reportUnsupported(F, "native OpenCL static local memory requires ABI 5 and the local pool base");
+        reportUnsupported(F, "native OpenCL static local memory requires ABI 5 "
+                             "and the local pool base");
       F.addFnAttr("lggpu-opencl-local-base", Twine(LocalBase).str());
     }
 
     if (!ModuleConstants.empty()) {
       if (!NativeGeometry || GeometryBase == 0 || LocalBase == 0)
-        reportUnsupported(F, "native OpenCL module constants require ABI 5 and the local pool base");
+        reportUnsupported(F, "native OpenCL module constants require ABI 5 and "
+                             "the local pool base");
       F.addFnAttr("lggpu-opencl-local-base", Twine(LocalBase).str());
       const DataLayout &DL = F.getParent()->getDataLayout();
       // Same layout rule as the selector and the image builder: module order
@@ -1561,20 +1690,24 @@ public:
         if (N == 0)
           continue;
         if (N > 4096)
-          reportUnsupported(F, "native OpenCL module constants larger than 4096 bytes are not implemented");
+          reportUnsupported(F, "native OpenCL module constants larger than "
+                               "4096 bytes are not implemented");
         auto *SlotTy = PointerType::get(F.getContext(), 3);
-        Value *BaseAddr = B.CreateIntToPtr(
-            B.getInt64(LocalBase + Offsets[GV]), SlotTy);
+        Value *BaseAddr =
+            B.CreateIntToPtr(B.getInt64(LocalBase + Offsets[GV]), SlotTy);
         SmallVector<uint8_t, 64> Bytes;
         if (!flattenConstantBytes(GV->getInitializer(), Bytes, DL))
-          reportUnsupported(F, "native OpenCL module constant has an unsupported initialiser");
+          reportUnsupported(
+              F,
+              "native OpenCL module constant has an unsupported initialiser");
         N = Bytes.size();
         // 64-bit stores instead of bytes: the initialisation is unrolled, so a
         // byte loop costs one instruction per byte of the constant. The CTS
         // alignment case needs constants well past the old 256-byte cap
         // (2026-10-31).
         if (N > 4096)
-          reportUnsupported(F, "native OpenCL module constants larger than 4096 bytes are not implemented");
+          reportUnsupported(F, "native OpenCL module constants larger than "
+                               "4096 bytes are not implemented");
         // Every work item writes the whole padded slot, so a single-item
         // dispatch initialises the complete constant and the concurrent
         // identical writes are benign. Stores stay align-1: the slot is only
@@ -1679,17 +1812,20 @@ public:
     }
     if (!Allocas.empty()) {
       if (!NativeGeometry || PrivateBase == 0)
-        reportUnsupported(F, "native OpenCL private memory requires the native private pool");
+        reportUnsupported(
+            F, "native OpenCL private memory requires the native private pool");
       const DataLayout &DL = F.getParent()->getDataLayout();
       uint64_t Frame = 0;
       for (AllocaInst *AI : Allocas) {
         if (!AI->isStaticAlloca())
-          reportUnsupported(F, "native OpenCL dynamic private allocation is not implemented");
+          reportUnsupported(
+              F, "native OpenCL dynamic private allocation is not implemented");
         Frame = alignTo(Frame, AI->getAlign().value());
         Frame += AI->getAllocationSize(DL)->getFixedValue();
       }
       if (Frame > PrivateStride)
-        reportUnsupported(F, "native OpenCL private frame exceeds 4096 bytes per work-item");
+        reportUnsupported(
+            F, "native OpenCL private frame exceeds 4096 bytes per work-item");
       Function *ThreadID = Intrinsic::getOrInsertDeclaration(
           F.getParent(), Intrinsic::lggpu_thread_id);
       uint64_t Offset = 0;
@@ -1706,8 +1842,9 @@ public:
         Offset = alignTo(Offset, AI->getAlign().value());
         IRBuilder<> B(AI);
         Value *Tid = B.CreateZExt(B.CreateCall(ThreadID), B.getInt64Ty());
-        Value *Address = B.CreateAdd(B.getInt64(PrivateBase + Offset),
-                                     B.CreateMul(Tid, B.getInt64(PrivateStride)));
+        Value *Address =
+            B.CreateAdd(B.getInt64(PrivateBase + Offset),
+                        B.CreateMul(Tid, B.getInt64(PrivateStride)));
         AI->replaceAllUsesWith(B.CreateIntToPtr(Address, AI->getType()));
         Offset += AI->getAllocationSize(DL)->getFixedValue();
         AI->eraseFromParent();
@@ -1727,11 +1864,11 @@ public:
     // because a 1024-byte parameter list cannot keep every argument live from
     // entry to exit in 128 VGPRs, so the eager form is bounded to small lists.
     // ABI 6 leaves KernelArgumentBase at zero, so this branch used to be dead
-    // code there even though --abi 6 keeps the intrinsic on: every argument then
-    // went through the lazy per-use load below.  That was not a style problem --
-    // the lazy shape is what produced the 148 four-word tuple spills (33208 B,
-    // 4135 lines) in the MMA family, while the intrinsic shape is the ~20 KB form
-    // that lifts the reads into the work-group preheader.
+    // code there even though --abi 6 keeps the intrinsic on: every argument
+    // then went through the lazy per-use load below.  That was not a style
+    // problem -- the lazy shape is what produced the 148 four-word tuple spills
+    // (33208 B, 4135 lines) in the MMA family, while the intrinsic shape is the
+    // ~20 KB form that lifts the reads into the work-group preheader.
     if ((KernelArgumentBase || Dynamic) && KernargIntrinsic) {
       const DataLayout &Layout = F.getParent()->getDataLayout();
       SmallVector<uint64_t, 16> Offsets;
@@ -1740,8 +1877,9 @@ public:
         Align Alignment = Layout.getABITypeAlign(Arg.getType());
         uint64_t Size = Layout.getTypeAllocSize(Arg.getType()).getFixedValue();
         if (Arg.hasByValAttr()) {
-          Size = Layout.getTypeAllocSize(
-                     Arg.getAttribute(Attribute::ByVal).getValueAsType())
+          Size = Layout
+                     .getTypeAllocSize(
+                         Arg.getAttribute(Attribute::ByVal).getValueAsType())
                      .getFixedValue();
           Alignment = Align(Size);
         }
@@ -1774,11 +1912,13 @@ public:
           Value *Value = nullptr;
           if (Ty->isPointerTy()) {
             Value = B.CreateIntToPtr(Word, Ty);
-            // Buffer arguments are 4096-byte aligned (lggpu_resource.c:61 allocates every resource with
-            // `uint32_t alignment = 4096`), and the pointer above is such a buffer's base.  The parameter attribute that
-            // said so is gone by now -- this call replaced the argument -- so the fact is re-stated as an assumption the
-            // optimiser can still see.  Without it, an address derived from a runtime index looks 4-aligned and the
-            // wide-load merge declines.
+            // Buffer arguments are 4096-byte aligned (lggpu_resource.c:61
+            // allocates every resource with `uint32_t alignment = 4096`), and
+            // the pointer above is such a buffer's base.  The parameter
+            // attribute that said so is gone by now -- this call replaced the
+            // argument -- so the fact is re-stated as an assumption the
+            // optimiser can still see.  Without it, an address derived from a
+            // runtime index looks 4-aligned and the wide-load merge declines.
             auto *AsInt = B.CreatePtrToInt(Value, B.getInt64Ty());
             auto *Masked = B.CreateAnd(AsInt, B.getInt64(15));
             B.CreateAssumption(B.CreateICmpEQ(Masked, B.getInt64(0)));
@@ -1792,7 +1932,8 @@ public:
           else if (Ty->isDoubleTy())
             Value = B.CreateBitCast(Word, Ty);
           if (!Value)
-            reportUnsupported(F, "LGGPU kernarg intrinsic: unsupported argument");
+            reportUnsupported(F,
+                              "LGGPU kernarg intrinsic: unsupported argument");
           Arg->replaceAllUsesWith(Value);
         }
       }
@@ -1816,11 +1957,12 @@ public:
       // Static mode: a constant absolute address, exactly as before. ABI 6: the
       // argument record's offset inside the page the dispatch preloaded, so the
       // code object is independent of which kernarg slot the launcher fills.
-      // s6:s7 is the *page* base (0x700010000); the record starts at KernargOffset
-      // (0x800) inside it, which is the offset the geometry record and the
-      // selector's intrinsic path both add.  Leaving it out read arguments from
-      // page+0, where the launcher's hidden grid/work-group block lives, and went
-      // unnoticed only because that launcher copies the blob to both addresses.
+      // s6:s7 is the *page* base (0x700010000); the record starts at
+      // KernargOffset (0x800) inside it, which is the offset the geometry
+      // record and the selector's intrinsic path both add.  Leaving it out read
+      // arguments from page+0, where the launcher's hidden grid/work-group
+      // block lives, and went unnoticed only because that launcher copies the
+      // blob to both addresses.
       auto argumentAddress = [&](IRBuilder<> &B, uint64_t Byte) -> Value * {
         if (Dynamic) {
           Value *Base = dynamicBase();
@@ -1831,10 +1973,9 @@ public:
           if (auto *BaseInst = dyn_cast<Instruction>(Base)) {
             BasicBlock *BB = B.GetInsertBlock();
             BasicBlock::iterator It = B.GetInsertPoint();
-            const bool BeforeBase =
-                BB == BaseInst->getParent() &&
-                (It == BB->end() || &*It == BaseInst ||
-                 !BaseInst->comesBefore(&*It));
+            const bool BeforeBase = BB == BaseInst->getParent() &&
+                                    (It == BB->end() || &*It == BaseInst ||
+                                     !BaseInst->comesBefore(&*It));
             if (BeforeBase)
               B.SetInsertPoint(BaseInst->getNextNode());
           }
@@ -1857,8 +1998,9 @@ public:
           // A by-value struct is copied inline: its own size, not the pointer,
           // is what the record holds. The launcher aligns such a record to its
           // (power-of-two) size, so both sides agree without a second table.
-          Size = Layout.getTypeAllocSize(
-                     Arg.getAttribute(Attribute::ByVal).getValueAsType())
+          Size = Layout
+                     .getTypeAllocSize(
+                         Arg.getAttribute(Attribute::ByVal).getValueAsType())
                      .getFixedValue();
           Alignment = Align(Size);
         }
@@ -1871,10 +2013,9 @@ public:
         if (Arg->use_empty())
           continue;
         Type *Ty = Arg->getType();
-        if (!(Ty->isPointerTy() || Ty->isIntegerTy(8) ||
-              Ty->isIntegerTy(16) || Ty->isIntegerTy(32) ||
-              Ty->isIntegerTy(64) || Ty->isFloatTy() || Ty->isDoubleTy() ||
-              Ty->isVectorTy()))
+        if (!(Ty->isPointerTy() || Ty->isIntegerTy(8) || Ty->isIntegerTy(16) ||
+              Ty->isIntegerTy(32) || Ty->isIntegerTy(64) || Ty->isFloatTy() ||
+              Ty->isDoubleTy() || Ty->isVectorTy()))
           continue; // the selector reports a used unsupported type by name
         uint64_t Byte = Offsets[i];
         if (Arg->hasByValAttr()) {
@@ -1890,16 +2031,21 @@ public:
           continue;
         }
         Align LoadAlign = Layout.getABITypeAlign(Ty);
-        // A pointer argument becomes one value, materialised in the entry block, and every use shares it.
+        // A pointer argument becomes one value, materialised in the entry
+        // block, and every use shares it.
         //
-        // Two facts depend on that.  LGGPUWideLoad merges four adjacent i32 loads only when they share a base with
-        // constant offsets, so a fresh reload per use makes every use a different base and the merge can never fire.  And
-        // its alignment gate reads the promise from an `llvm.assume` of the shape `(ptrtoint p & 15) == 0`
-        // (LGGPUWideLoad.cpp:170-193), which has to name the same value the loads use.  Both were lost when this path
-        // started reloading the pointer word per use.
+        // Two facts depend on that.  LGGPUWideLoad merges four adjacent i32
+        // loads only when they share a base with constant offsets, so a fresh
+        // reload per use makes every use a different base and the merge can
+        // never fire.  And its alignment gate reads the promise from an
+        // `llvm.assume` of the shape `(ptrtoint p & 15) == 0`
+        // (LGGPUWideLoad.cpp:170-193), which has to name the same value the
+        // loads use.  Both were lost when this path started reloading the
+        // pointer word per use.
         //
-        // The promise itself is the driver's: every buffer is page-aligned (lggpu_resource.c:61 asks for 4096), which is
-        // the same claim the align attribute above makes on the argument.
+        // The promise itself is the driver's: every buffer is page-aligned
+        // (lggpu_resource.c:61 asks for 4096), which is the same claim the
+        // align attribute above makes on the argument.
         if (Ty->isPointerTy()) {
           IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
           Value *Address = argumentAddress(B, Byte);
@@ -1909,13 +2055,14 @@ public:
           // Read from the shared argument record: uniform across the group.
           markLGGPUUniform(Load);
           Value *AsInt = B.CreatePtrToInt(Load, B.getInt64Ty());
-          B.CreateAssumption(B.CreateICmpEQ(
-              B.CreateAnd(AsInt, B.getInt64(15)), B.getInt64(0)));
+          B.CreateAssumption(B.CreateICmpEQ(B.CreateAnd(AsInt, B.getInt64(15)),
+                                            B.getInt64(0)));
           Arg->replaceAllUsesWith(Load);
           continue;
         }
-        // Scalar arguments keep the per-use reload: they are never a memory base, so nothing needs a shared value, and
-        // keeping their live ranges short is the reason this shape exists.
+        // Scalar arguments keep the per-use reload: they are never a memory
+        // base, so nothing needs a shared value, and keeping their live ranges
+        // short is the reason this shape exists.
         while (!Arg->use_empty()) {
           Use &U = *Arg->use_begin();
           auto *User = cast<Instruction>(U.getUser());
@@ -1964,7 +2111,9 @@ public:
         Value *SrcOrVal = Call->getArgOperand(1);
         auto *Len = dyn_cast<ConstantInt>(Call->getArgOperand(2));
         if (!Len)
-          reportUnsupported(F, "native OpenCL variable-length memcpy/memset is not implemented");
+          reportUnsupported(
+              F,
+              "native OpenCL variable-length memcpy/memset is not implemented");
         uint64_t N = Len->getZExtValue();
         if (N > 65536)
           reportUnsupported(F, "native OpenCL memcpy/memset is too large");
@@ -1973,7 +2122,9 @@ public:
         if (IsSet) {
           auto *Val = dyn_cast<ConstantInt>(SrcOrVal);
           if (!Val)
-            reportUnsupported(F, "native OpenCL memset with a runtime value is not implemented");
+            reportUnsupported(
+                F,
+                "native OpenCL memset with a runtime value is not implemented");
           uint8_t Byte = uint8_t(Val->getZExtValue());
           uint32_t Word = Byte * 0x01010101u;
           for (; Off + 4 <= N; Off += 4) {
@@ -1994,11 +2145,11 @@ public:
             Value *DstP = B.CreateGEP(B.getInt8Ty(), Dst, B.getInt64(Off));
             // The byte loop may start at an odd offset: state align 1 so the
             // DAG cannot assume the natural word alignment and round it.
-            LoadInst *L = B.CreateLoad(
-                B.getInt32Ty(), B.CreatePointerCast(SrcP, B.getPtrTy()));
+            LoadInst *L = B.CreateLoad(B.getInt32Ty(),
+                                       B.CreatePointerCast(SrcP, B.getPtrTy()));
             L->setAlignment(Align(1));
-            StoreInst *S = B.CreateStore(
-                L, B.CreatePointerCast(DstP, B.getPtrTy()));
+            StoreInst *S =
+                B.CreateStore(L, B.CreatePointerCast(DstP, B.getPtrTy()));
             S->setAlignment(Align(1));
           }
           for (; Off < N; ++Off) {
@@ -2036,8 +2187,8 @@ public:
           IRBuilder<> B(LI);
           // Assemble in a 32-bit (or 64-bit) accumulator: the i16 model
           // rejects shifts on i16 values.
-          Type *AccTy = T->getIntegerBitWidth() <= 32 ? B.getInt32Ty()
-                                                     : B.getInt64Ty();
+          Type *AccTy =
+              T->getIntegerBitWidth() <= 32 ? B.getInt32Ty() : B.getInt64Ty();
           Value *Acc = nullptr;
           for (unsigned Byte = 0; Byte < Bytes; ++Byte) {
             Value *Ptr = B.CreateGEP(B.getInt8Ty(), LI->getPointerOperand(),
@@ -2060,13 +2211,15 @@ public:
           Type *T = Val->getType();
           unsigned Bytes = T->getPrimitiveSizeInBits() / 8;
           IRBuilder<> B(SI);
-          Type *AccTy = T->getIntegerBitWidth() <= 32 ? B.getInt32Ty()
-                                                     : B.getInt64Ty();
-          Value *Wide = Val->getType() == AccTy ? Val : B.CreateZExt(Val, AccTy);
+          Type *AccTy =
+              T->getIntegerBitWidth() <= 32 ? B.getInt32Ty() : B.getInt64Ty();
+          Value *Wide =
+              Val->getType() == AccTy ? Val : B.CreateZExt(Val, AccTy);
           for (unsigned Byte = 0; Byte < Bytes; ++Byte) {
             Value *Ptr = B.CreateGEP(B.getInt8Ty(), SI->getPointerOperand(),
                                      B.getInt64(Byte));
-            Value *Part = B.CreateTrunc(B.CreateLShr(Wide, 8 * Byte), B.getInt8Ty());
+            Value *Part =
+                B.CreateTrunc(B.CreateLShr(Wide, 8 * Byte), B.getInt8Ty());
             StoreInst *S = B.CreateStore(Part, Ptr);
             S->setAlignment(Align(1));
           }
@@ -2265,7 +2418,8 @@ public:
         continue;
       }
       if (IntTy->isIntegerTy(64) && FpTy->isFloatingPointTy())
-        reportUnsupported(F, "native OpenCL 64-bit integer <-> float conversion is not implemented");
+        reportUnsupported(F, "native OpenCL 64-bit integer <-> float "
+                             "conversion is not implemented");
     }
 
     // The catalogue has no half arithmetic rows (only conversions and
@@ -2326,7 +2480,8 @@ public:
       SpecializedCallees.insert(Call->getCalledFunction());
       InlineFunctionInfo IFI;
       if (!InlineFunction(*Call, IFI).isSuccess())
-        reportUnsupported(F, "LGGPU OpenCL async copy specialization could not be inlined");
+        reportUnsupported(
+            F, "LGGPU OpenCL async copy specialization could not be inlined");
       InlinedCopy = true;
     }
     // The specialized definition is dead once every call site is inlined; this
@@ -2366,8 +2521,8 @@ public:
       SmallVector<Instruction *, 4> Events;
       for (Instruction &I : instructions(F))
         if (IsEventType(I.getType()) ||
-            (isa<StoreInst>(I) && IsEventType(
-                 cast<StoreInst>(I).getValueOperand()->getType())))
+            (isa<StoreInst>(I) &&
+             IsEventType(cast<StoreInst>(I).getValueOperand()->getType())))
           Events.push_back(&I);
       for (Instruction *I : Events) {
         if (!I->use_empty())
@@ -2416,7 +2571,8 @@ public:
         bool AllCopies = true;
         for (User *U : Load->users()) {
           auto *Store = dyn_cast<StoreInst>(U);
-          if (!Store || !Store->isSimple() || Store->getValueOperand() != Load ||
+          if (!Store || !Store->isSimple() ||
+              Store->getValueOperand() != Load ||
               Store->getValueOperand()->getType() != Ty) {
             AllCopies = false;
             break;
@@ -2441,8 +2597,8 @@ public:
         SmallVector<Value *, 8> LaneValues;
         for (unsigned Lane = 0; Lane != Lanes; ++Lane)
           LaneValues.push_back(B.CreateAlignedLoad(
-              LaneType, B.CreateGEP(B.getInt8Ty(), Src,
-                                    B.getInt64(Lane * LaneBytes)),
+              LaneType,
+              B.CreateGEP(B.getInt8Ty(), Src, B.getInt64(Lane * LaneBytes)),
               Align(1)));
         SmallVector<StoreInst *, 4> Stores;
         for (User *U : Load->users())
@@ -2451,10 +2607,10 @@ public:
           IRBuilder<> SB(Store);
           Value *Dst = Store->getPointerOperand();
           for (unsigned Lane = 0; Lane != Lanes; ++Lane)
-            SB.CreateAlignedStore(
-                LaneValues[Lane],
-                SB.CreateGEP(SB.getInt8Ty(), Dst, SB.getInt64(Lane * LaneBytes)),
-                Align(1));
+            SB.CreateAlignedStore(LaneValues[Lane],
+                                  SB.CreateGEP(SB.getInt8Ty(), Dst,
+                                               SB.getInt64(Lane * LaneBytes)),
+                                  Align(1));
           Store->eraseFromParent();
         }
         Load->eraseFromParent();
@@ -2484,7 +2640,8 @@ public:
       if (IsNativeWideRow(&I))
         NativeWideRows.insert(&I);
       if (isa<AllocaInst>(I))
-        reportUnsupported(F, "native OpenCL private memory (alloca) is not implemented");
+        reportUnsupported(
+            F, "native OpenCL private memory (alloca) is not implemented");
       // The buffer rows that carry an immediate byte offset return the 128-bit
       // operand itself.  That is the same shape as
       // the vector loads this pass already lets through, not a per-lane vector
@@ -2497,18 +2654,20 @@ public:
               Callee->getName() == "llvm.lggpu.buffer.descriptor" ||
               Callee->getName() == "llvm.lggpu.buffer.descriptor64";
       if (narrowVector(I.getType()) && !IsLGGPUBufferRow)
-        reportUnsupported(F, "native OpenCL narrow vector values are not implemented");
+        reportUnsupported(
+            F, "native OpenCL narrow vector values are not implemented");
       for (const Use &Operand : I.operands())
         if (narrowVector(Operand->getType()) && !IsLGGPUBufferRow &&
             !NativeWideRows.count(Operand->stripPointerCasts()))
-          reportUnsupported(F, "native OpenCL narrow vector values are not implemented");
+          reportUnsupported(
+              F, "native OpenCL narrow vector values are not implemented");
       auto *Call = dyn_cast<CallInst>(&I);
       if (!Call || !Call->getCalledFunction())
         continue;
       StringRef Name = Call->getCalledFunction()->getName();
-      if (NativeGeometry && (Name == "_Z7barrierj" ||
-          Name == "_Z18work_group_barrierj" ||
-          Name == "_Z18work_group_barrierj12memory_scope"))
+      if (NativeGeometry &&
+          (Name == "_Z7barrierj" || Name == "_Z18work_group_barrierj" ||
+           Name == "_Z18work_group_barrierj12memory_scope"))
         Calls.push_back(Call);
       else if (Name.starts_with("_Z17wait_group_events"))
         // The copy is synchronous, so waiting for it is a no-op.
@@ -2517,33 +2676,39 @@ public:
                Name.starts_with("_Z29async_work_group_strided_copy"))
         AsyncCopies.push_back(Call);
       else if (Name == "_Z13get_global_idj" || Name == "_Z12get_local_idj" ||
-          Name == "_Z12get_group_idj" || Name == "_Z12get_work_dimv" ||
-          (NativeGeometry && (Name == "_Z15get_global_sizej" ||
-           Name == "_Z14get_local_sizej" ||
-           Name == "_Z23get_enqueued_local_sizej" ||
-           Name == "_Z14get_num_groupsj" ||
-           Name == "_Z17get_global_offsetj")))
+               Name == "_Z12get_group_idj" || Name == "_Z12get_work_dimv" ||
+               (NativeGeometry && (Name == "_Z15get_global_sizej" ||
+                                   Name == "_Z14get_local_sizej" ||
+                                   Name == "_Z23get_enqueued_local_sizej" ||
+                                   Name == "_Z14get_num_groupsj" ||
+                                   Name == "_Z17get_global_offsetj")))
         Calls.push_back(Call);
-      else if (Call->getCalledFunction()->getIntrinsicID() == Intrinsic::prefetch)
+      else if (Call->getCalledFunction()->getIntrinsicID() ==
+               Intrinsic::prefetch)
         // Prefetch is a hint with no architectural effect; a no-op is a valid
         // implementation and keeps the SIMT pass from treating it as a load.
         EraseCalls.push_back(Call);
       else if (!Call->getCalledFunction()->isIntrinsic())
         // This backend has no general call ABI. Refuse before SelectionDAG
         // tries to construct an unsupported libcall and reaches an assertion.
-        reportUnsupported(F, Twine("LGGPU OpenCL call is not implemented: ") + Name);
+        reportUnsupported(F, Twine("LGGPU OpenCL call is not implemented: ") +
+                                 Name);
     }
     for (CallInst *Call : Calls) {
       StringRef Name = Call->getCalledFunction()->getName();
-      if (Name == "_Z7barrierj" || Name.starts_with("_Z18work_group_barrierj")) {
+      if (Name == "_Z7barrierj" ||
+          Name.starts_with("_Z18work_group_barrierj")) {
         unsigned Args = Name.ends_with("12memory_scope") ? 2 : 1;
         if (!Call->getType()->isVoidTy() || Call->arg_size() != Args ||
             !Call->getArgOperand(0)->getType()->isIntegerTy(32))
-          reportUnsupported(F, "LGGPU OpenCL barrier has an unsupported signature");
+          reportUnsupported(
+              F, "LGGPU OpenCL barrier has an unsupported signature");
         if (Args == 2) {
           auto *Scope = dyn_cast<ConstantInt>(Call->getArgOperand(1));
-          if (!Scope || !Scope->getType()->isIntegerTy(32) || Scope->getZExtValue() != 1)
-            reportUnsupported(F, "LGGPU OpenCL barrier currently requires work-group memory scope");
+          if (!Scope || !Scope->getType()->isIntegerTy(32) ||
+              Scope->getZExtValue() != 1)
+            reportUnsupported(F, "LGGPU OpenCL barrier currently requires "
+                                 "work-group memory scope");
         }
         // Flags may be a run-time value. Waiting for all supported memory is
         // stronger than each valid subset, including flags=0. Keep convergence
@@ -2559,7 +2724,8 @@ public:
       if (!Call->getType()->isIntegerTy(WorkDim ? 32 : 64) ||
           Call->arg_size() != (WorkDim ? 0u : 1u) ||
           (!WorkDim && !Call->getArgOperand(0)->getType()->isIntegerTy(32)))
-        reportUnsupported(F, "LGGPU OpenCL builtin has an unsupported signature");
+        reportUnsupported(F,
+                          "LGGPU OpenCL builtin has an unsupported signature");
       unsigned Dim = 0;
       bool ConstantDim = true;
       if (!WorkDim) {
@@ -2592,13 +2758,13 @@ public:
         // treat the intrinsic as such; only the thread ID is lane-dependent.
         // Slots 9..21 describe the launch itself (global sizes, number of
         // groups, work_dim, local size) and cannot change while the kernel
-        // runs, so one read at function entry serves every use.  LGGPUNativeGroupLoop
-        // already moves these reads into the loop preheader; caching them here
-        // additionally collapses repeated queries (`get_local_size` twice, say)
-        // into one intrinsic call, so the preheader holds one load per slot
-        // instead of one per query.  The group offsets (slots 6..8) are
-        // deliberately not cached: the work-group loop rewrites those per
-        // iteration.
+        // runs, so one read at function entry serves every use.
+        // LGGPUNativeGroupLoop already moves these reads into the loop
+        // preheader; caching them here additionally collapses repeated queries
+        // (`get_local_size` twice, say) into one intrinsic call, so the
+        // preheader holds one load per slot instead of one per query.  The
+        // group offsets (slots 6..8) are deliberately not cached: the
+        // work-group loop rewrites those per iteration.
         DenseMap<unsigned, Value *> GeometryCache;
         auto Geometry = [&](unsigned Slot) -> Value * {
           if (Slot > 21)
@@ -2640,8 +2806,8 @@ public:
             Value *Trial = B.CreateSub(Rem, B.CreateShl(D, B.getInt32(Bit)));
             Value *Keep = B.CreateICmpSGE(Trial, B.getInt32(0));
             Rem = B.CreateSelect(Keep, Trial, Rem);
-            Quotient = B.CreateSelect(Keep,
-                B.CreateOr(Quotient, B.getInt32(1u << Bit)), Quotient);
+            Quotient = B.CreateSelect(
+                Keep, B.CreateOr(Quotient, B.getInt32(1u << Bit)), Quotient);
           }
           return Quotient;
         };
@@ -2649,14 +2815,15 @@ public:
           // Two intrinsics can supply this, and they differ in *how* they read
           // the value rather than in what the value means on this machine:
           // both v_threadid_u32 and v0 return the wave lane 0..31.  The v0 form
-          // is the default because the selector marks V0 live-in and anchors the
-          // copy at the entry node, so it is well defined even when the
-          // scheduler sinks the copy; the earlier retreat to v_threadid was made
-          // to clear an undefined-register error in SM kernels and cost the fp32
-          // GEMM 36%.
+          // is the default because the selector marks V0 live-in and anchors
+          // the copy at the entry node, so it is well defined even when the
+          // scheduler sinks the copy; the earlier retreat to v_threadid was
+          // made to clear an undefined-register error in SM kernels and cost
+          // the fp32 GEMM 36%.
           Function *ThreadID = Intrinsic::getOrInsertDeclaration(
-              F.getParent(), LocalIdFromThreadId ? Intrinsic::lggpu_thread_id
-                                                 : Intrinsic::lggpu_workitem_id);
+              F.getParent(), LocalIdFromThreadId
+                                 ? Intrinsic::lggpu_thread_id
+                                 : Intrinsic::lggpu_workitem_id);
           Value *Tid = B.CreateZExt(B.CreateCall(ThreadID), B.getInt32Ty());
           Value *Lx = Geometry(19), *Ly = Geometry(20);
           Value *Qx = DivideLane(Tid, Lx);
@@ -2674,7 +2841,8 @@ public:
           if (Name == "_Z13get_global_idj") {
             Value *Group = Wide(Geometry(6 + D));
             Value *Size = Wide(Geometry(19 + D));
-            return B.CreateAdd(Pair(2 * D),
+            return B.CreateAdd(
+                Pair(2 * D),
                 B.CreateAdd(B.CreateMul(Group, Size), Wide(LocalId(D))));
           }
           if (Name == "_Z12get_local_idj")
@@ -2723,7 +2891,8 @@ public:
         auto Geometry = [&](unsigned Slot) -> Value * {
           Function *Read = Intrinsic::getOrInsertDeclaration(
               F.getParent(), Intrinsic::lggpu_opencl_geometry);
-          return B.CreateZExt(B.CreateCall(Read, B.getInt32(Slot)), B.getInt64Ty());
+          return B.CreateZExt(B.CreateCall(Read, B.getInt32(Slot)),
+                              B.getInt64Ty());
         };
         auto Pair = [&](unsigned Low) -> Value * {
           return B.CreateOr(Geometry(Low), B.CreateShl(Geometry(Low + 1), 32));
@@ -2741,8 +2910,9 @@ public:
           if (Name == "_Z12get_local_idj")
             return Result;
           if (Name == "_Z13get_global_idj")
-            return B.CreateAdd(Pair(0), B.CreateAdd(Result,
-                       B.CreateMul(Geometry(2), Geometry(3))));
+            return B.CreateAdd(
+                Pair(0),
+                B.CreateAdd(Result, B.CreateMul(Geometry(2), Geometry(3))));
           if (Name == "_Z12get_group_idj")
             return Geometry(2);
           if (Name == "_Z14get_local_sizej" ||
@@ -2793,8 +2963,10 @@ public:
       unsigned Bytes = lggpuAsyncCopyElementBytes(Name);
       unsigned Expected = Strided ? 5 : 4;
       if (!Bytes)
-        reportUnsupported(F, Twine("LGGPU OpenCL async copy element type is not "
-                                   "supported: ") + Name);
+        reportUnsupported(F,
+                          Twine("LGGPU OpenCL async copy element type is not "
+                                "supported: ") +
+                              Name);
       if (!LoadGeometry)
         reportUnsupported(F, "LGGPU OpenCL async copy needs loaded geometry");
       // The event operand is dropped when the caller does not keep the handle
@@ -2802,9 +2974,9 @@ public:
       bool HasEvent = Call->arg_size() == Expected;
       if (Call->arg_size() != Expected && Call->arg_size() != Expected - 1)
         reportUnsupported(F, Twine("LGGPU OpenCL async copy arity is not "
-                                   "supported: ") + Name + " argc=" +
-                                   Twine(Call->arg_size()) + " want=" +
-                                   Twine(Expected));
+                                   "supported: ") +
+                                 Name + " argc=" + Twine(Call->arg_size()) +
+                                 " want=" + Twine(Expected));
       Value *Dst = Call->getArgOperand(0);
       Value *Src = Call->getArgOperand(1);
       Value *N = Call->getArgOperand(2);
@@ -2812,12 +2984,13 @@ public:
       if (!Dst->getType()->isPointerTy() || !Src->getType()->isPointerTy() ||
           !N->getType()->isIntegerTy())
         reportUnsupported(F, Twine("LGGPU OpenCL async copy operands are not "
-                                   "supported: ") + Name);
+                                   "supported: ") +
+                                 Name);
 
       BasicBlock *Head = Call->getParent();
       BasicBlock *Exit = Head->splitBasicBlock(Call, "async.copy.exit");
-      BasicBlock *Body = BasicBlock::Create(F.getContext(), "async.copy.body",
-                                            &F, Exit);
+      BasicBlock *Body =
+          BasicBlock::Create(F.getContext(), "async.copy.body", &F, Exit);
       Head->getTerminator()->eraseFromParent();
 
       IRBuilder<> B(Head);
@@ -2849,10 +3022,10 @@ public:
         unsigned Step = (Bytes % 4 == 0) ? 4 : (Bytes % 2 == 0 ? 2 : 1);
         Type *StepType = B.getIntNTy(Step * 8);
         for (unsigned At0 = 0; At0 != Bytes; At0 += Step) {
-          Value *SrcAt = B.CreateAdd(StridedSource ? Strided : Packed,
-                                    B.getInt32(At0));
-          Value *DstAt = B.CreateAdd(StridedSource ? Packed : Strided,
-                                    B.getInt32(At0));
+          Value *SrcAt =
+              B.CreateAdd(StridedSource ? Strided : Packed, B.getInt32(At0));
+          Value *DstAt =
+              B.CreateAdd(StridedSource ? Packed : Strided, B.getInt32(At0));
           Value *DstPtr = B.CreateGEP(B.getInt8Ty(), Dst, DstAt);
           Value *SrcPtr = B.CreateGEP(B.getInt8Ty(), Src, SrcAt);
           B.CreateStore(B.CreateLoad(StepType, SrcPtr), DstPtr);
@@ -2875,8 +3048,8 @@ public:
         unsigned Chunk = (Bytes % 4 == 0) ? 4 : (Bytes % 2 == 0 ? 2 : 1);
         Type *ChunkType = B.getIntNTy(Chunk * 8);
         if (Chunk > 1)
-          Count = B.CreateUDiv(
-              B.CreateMul(Count, B.getInt32(Bytes)), B.getInt32(Chunk));
+          Count = B.CreateUDiv(B.CreateMul(Count, B.getInt32(Bytes)),
+                               B.getInt32(Chunk));
         B.CreateBr(Body);
         B.SetInsertPoint(Body);
         PHINode *Index = B.CreatePHI(B.getInt32Ty(), 2);
@@ -2905,7 +3078,8 @@ public:
           Call->replaceAllUsesWith(Constant::getNullValue(Call->getType()));
         else
           reportUnsupported(F, Twine("LGGPU OpenCL async copy event is used by "
-                                     "unsupported code: ") + Name);
+                                     "unsupported code: ") +
+                                   Name);
       }
       // llvm-extract pulled libclc's definition in because the call existed at
       // extract time. Once the call is gone that definition is dead, but ilc's

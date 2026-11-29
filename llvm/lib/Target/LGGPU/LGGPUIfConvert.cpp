@@ -32,13 +32,13 @@
 #include "LGGPU.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
-#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Module.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
@@ -150,8 +150,9 @@ static Value *broadcastFromLaneZero(IRBuilder<> &B, Value *V) {
   Type *Ty = V->getType();
   Module *M = B.GetInsertBlock()->getModule();
   if (Ty->isIntegerTy(32) || Ty->isIntegerTy(64)) {
-    Intrinsic::ID ID = Ty->isIntegerTy(32) ? Intrinsic::lggpu_read_first_lane
-                                           : Intrinsic::lggpu_read_first_lane_i64;
+    Intrinsic::ID ID = Ty->isIntegerTy(32)
+                           ? Intrinsic::lggpu_read_first_lane
+                           : Intrinsic::lggpu_read_first_lane_i64;
     return B.CreateCall(Intrinsic::getOrInsertDeclaration(M, ID), {V});
   }
   if (!Ty->isFloatTy() && !Ty->isDoubleTy())
@@ -159,11 +160,10 @@ static Value *broadcastFromLaneZero(IRBuilder<> &B, Value *V) {
   const bool Half = Ty->isFloatTy();
   Type *Bits = Half ? Type::getInt32Ty(B.getContext())
                     : Type::getInt64Ty(B.getContext());
-  Intrinsic::ID ID =
-      Half ? Intrinsic::lggpu_read_first_lane : Intrinsic::lggpu_read_first_lane_i64;
-  Value *Read =
-      B.CreateCall(Intrinsic::getOrInsertDeclaration(M, ID),
-                   {B.CreateBitCast(V, Bits)});
+  Intrinsic::ID ID = Half ? Intrinsic::lggpu_read_first_lane
+                          : Intrinsic::lggpu_read_first_lane_i64;
+  Value *Read = B.CreateCall(Intrinsic::getOrInsertDeclaration(M, ID),
+                             {B.CreateBitCast(V, Bits)});
   return B.CreateBitCast(Read, Ty);
 }
 
@@ -285,11 +285,11 @@ void LGGPUIfConvert::predicate(BasicBlock *Branch, BasicBlock *Arm, Value *Cond,
       // Inactive lanes write back what they read: no observable change, and no
       // second scratch object to reason about.
       // Insert by iterator: the Instruction* overload of InsertPosition is
-      // deprecated, and this file is rebuilt rarely enough that the warning only
-      // shows up when it is.
-      auto *Old = new LoadInst(S->getValueOperand()->getType(),
-                               S->getPointerOperand(), "ifconv.old",
-                               S->getIterator());
+      // deprecated, and this file is rebuilt rarely enough that the warning
+      // only shows up when it is.
+      auto *Old =
+          new LoadInst(S->getValueOperand()->getType(), S->getPointerOperand(),
+                       "ifconv.old", S->getIterator());
       Old->setAlignment(std::min(S->getAlign(), Align(MaxAccessBytes)));
       S->setOperand(0, B.CreateSelect(Cond, S->getValueOperand(), Old));
       S->setAlignment(std::min(S->getAlign(), Align(MaxAccessBytes)));
@@ -318,7 +318,8 @@ bool LGGPUIfConvert::convert(BasicBlock *Branch, Value *ScratchPtr) {
     if (Cand->getSinglePredecessor() != Branch)
       Why = "not single-pred";
     else if (auto *CandBr = dyn_cast<BranchInst>(Cand->getTerminator());
-             !CandBr || CandBr->isConditional() || CandBr->getSuccessor(0) != Other)
+             !CandBr || CandBr->isConditional() ||
+             CandBr->getSuccessor(0) != Other)
       Why = "arm does not fall to the other side";
     else {
       unsigned Preds = 0;

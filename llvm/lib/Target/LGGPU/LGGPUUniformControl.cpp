@@ -36,18 +36,22 @@ public:
 
   /// Tell the cost model what this machine actually has.
   ///
-  /// Without this, BasicTTI answers from the register classes it can see and the vectorizer sees no wide registers, so it
-  /// declines to form them.  That is the state the OpenCL path is in from the other side as well: it compiles the IR with a
-  /// spir64 cost model, so nothing target-aware ever runs.  The 128-bit register class exists here (VGPR128, used by the
-  /// b96/b128 rows), and declaring it makes the width reachable -- the arithmetic on those vectors is expanded to scalars,
-  /// which the lowering now does explicitly, so a wide value costs one load or store and no ALU rows.
+  /// Without this, BasicTTI answers from the register classes it can see and
+  /// the vectorizer sees no wide registers, so it declines to form them.  That
+  /// is the state the OpenCL path is in from the other side as well: it
+  /// compiles the IR with a spir64 cost model, so nothing target-aware ever
+  /// runs.  The 128-bit register class exists here (VGPR128, used by the
+  /// b96/b128 rows), and declaring it makes the width reachable -- the
+  /// arithmetic on those vectors is expanded to scalars, which the lowering now
+  /// does explicitly, so a wide value costs one load or store and no ALU rows.
   unsigned getNumberOfRegisters(unsigned ClassID) const override {
     if (ClassID == 1) // vector registers
       return 256;
     return BasicTTIImpl::getNumberOfRegisters(ClassID);
   }
 
-  TypeSize getRegisterBitWidth(TargetTransformInfo::RegisterKind K) const override {
+  TypeSize
+  getRegisterBitWidth(TargetTransformInfo::RegisterKind K) const override {
     if (K == TargetTransformInfo::RGK_FixedWidthVector)
       return TypeSize::getFixed(128);
     if (K == TargetTransformInfo::RGK_Scalar)
@@ -55,7 +59,8 @@ public:
     return BasicTTIImpl::getRegisterBitWidth(K);
   }
 
-  InstructionUniformity getInstructionUniformity(const Value *V) const override {
+  InstructionUniformity
+  getInstructionUniformity(const Value *V) const override {
     if (!F.hasFnAttribute("lggpu-opencl-kernarg-base"))
       return BasicTTIImpl::getInstructionUniformity(V);
     // The native launcher supplies one argument record shared by this group.
@@ -73,8 +78,8 @@ public:
     // Freeze may choose a different value in each invocation. Unknown memory
     // and target state reads must not inherit uniformity from an empty input
     // list or a common address alone.
-    if (isa<LoadInst>(V) || isa<AtomicRMWInst>(V) || isa<AtomicCmpXchgInst>(V) ||
-        isa<FreezeInst>(V))
+    if (isa<LoadInst>(V) || isa<AtomicRMWInst>(V) ||
+        isa<AtomicCmpXchgInst>(V) || isa<FreezeInst>(V))
       return InstructionUniformity::NeverUniform;
     if (const auto *II = dyn_cast<IntrinsicInst>(V)) {
       if (II->getIntrinsicID() == Intrinsic::lggpu_opencl_geometry ||
@@ -84,7 +89,8 @@ public:
         return InstructionUniformity::NeverUniform;
       // Pure arithmetic intrinsics inherit operand divergence. Unknown calls
       // cannot establish uniformity merely because their operands are uniform.
-      return II->doesNotAccessMemory() && !II->mayHaveSideEffects() && !II->isConvergent()
+      return II->doesNotAccessMemory() && !II->mayHaveSideEffects() &&
+                     !II->isConvergent()
                  ? InstructionUniformity::Default
                  : InstructionUniformity::NeverUniform;
     }
@@ -112,9 +118,11 @@ public:
     for (const BasicBlock &BB : F) {
       if (const auto *Branch = dyn_cast<BranchInst>(BB.getTerminator())) {
         if (Branch->isConditional() && UI.isDivergent(Branch->getCondition()))
-          report_fatal_error("LGGPU OpenCL divergent control flow is not implemented", false);
+          report_fatal_error(
+              "LGGPU OpenCL divergent control flow is not implemented", false);
       } else if (!isa<ReturnInst>(BB.getTerminator())) {
-        report_fatal_error("LGGPU OpenCL requires branch/return control flow", false);
+        report_fatal_error("LGGPU OpenCL requires branch/return control flow",
+                           false);
       }
     }
     return false;
@@ -134,6 +142,6 @@ FunctionPass *llvm::createLGGPUUniformControlPass() {
 }
 
 TargetTransformInfo llvm::getLGGPUTargetTransformInfo(const TargetMachine *TM,
-                                                    const Function &F) {
+                                                      const Function &F) {
   return TargetTransformInfo(std::make_unique<LGGPUUniformTTI>(TM, F));
 }

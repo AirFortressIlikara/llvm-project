@@ -1,4 +1,5 @@
-//===-- LGGPUISelDAGCommon.h - helpers shared by selector units --*- C++ -*-===//
+//===-- LGGPUISelDAGCommon.h - helpers shared by selector units --*- C++
+//-*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -7,13 +8,13 @@
 //===----------------------------------------------------------------------===//
 //
 // The selector is defined across several translation units (see
-// LGGPUISelDAGToDAG.h for the layout).  Small predicates that more than one unit
-// needs live here as inline definitions; before the file split they were
-// file-scope statics in a 7400-line file, which by definition could not be shared
-// once the rows moved apart.
+// LGGPUISelDAGToDAG.h for the layout).  Small predicates that more than one
+// unit needs live here as inline definitions; before the file split they were
+// file-scope statics in a 7400-line file, which by definition could not be
+// shared once the rows moved apart.
 //
-// Only add a helper here when a second unit actually uses it: anything used by one
-// unit belongs next to that unit.
+// Only add a helper here when a second unit actually uses it: anything used by
+// one unit belongs next to that unit.
 //
 //===----------------------------------------------------------------------===//
 
@@ -25,8 +26,8 @@
 #include "llvm/IR/IntrinsicsLGGPU.h"
 
 // The generated enums have no include guard of their own, so this header is the
-// single place that defines them for the selector's translation units; every unit
-// includes it and none of them includes the .inc directly.
+// single place that defines them for the selector's translation units; every
+// unit includes it and none of them includes the .inc directly.
 #ifndef LLVM_LIB_TARGET_LGGPU_ISEL_ENUMS_DEFINED
 #define LLVM_LIB_TARGET_LGGPU_ISEL_ENUMS_DEFINED
 #define GET_INSTRINFO_ENUM
@@ -40,7 +41,8 @@
 namespace llvm {
 
 inline bool isBufferDescriptorID(unsigned ID) {
-  return ID == Intrinsic::lggpu_buffer_descriptor ||         ID == Intrinsic::lggpu_buffer_descriptor16 ||
+  return ID == Intrinsic::lggpu_buffer_descriptor ||
+         ID == Intrinsic::lggpu_buffer_descriptor16 ||
          ID == Intrinsic::lggpu_buffer_descriptor64 ||
          ID == Intrinsic::lggpu_buffer_descriptor_row ||
          ID == Intrinsic::lggpu_buffer_descriptor_f32;
@@ -49,9 +51,9 @@ inline bool isBufferDescriptorID(unsigned ID) {
 // Which physical 32-word accumulator window an intrinsic accumulates into.
 //
 // The ISA takes the accumulator base from GA11, so this is the only place a
-// window is chosen; everything downstream (fill, accumulate, readback) just uses
-// the base returned here. The four bases are the 32-aligned ones measured as
-// accumulating correctly; V64 is the historical fixed window and stays the
+// window is chosen; everything downstream (fill, accumulate, readback) just
+// uses the base returned here. The four bases are the 32-aligned ones measured
+// as accumulating correctly; V64 is the historical fixed window and stays the
 // default.
 inline unsigned mmaWindowBase(Intrinsic::ID ID) {
   switch (ID) {
@@ -160,11 +162,11 @@ llvm::SDValue normalized16Source(llvm::SDValue Value, bool Signed = false);
 llvm::SDValue source24(llvm::SDValue Value, bool Signed);
 
 // Shared comparison and completion helpers.  These are defined once in
-// LGGPUISelDAGToDAG.cpp rather than inline here: they are tables, not one-liners,
-// and one definition keeps a table from drifting between units.  They stay at
-// global scope because that is where the selector's helpers have always lived
-// (the selector units open with `using namespace llvm`, so unqualified calls find
-// them exactly as they did before the split).
+// LGGPUISelDAGToDAG.cpp rather than inline here: they are tables, not
+// one-liners, and one definition keeps a table from drifting between units.
+// They stay at global scope because that is where the selector's helpers have
+// always lived (the selector units open with `using namespace llvm`, so
+// unqualified calls find them exactly as they did before the split).
 unsigned completionMask();
 unsigned cmpOpcodeForCC(llvm::ISD::CondCode CC);
 unsigned cmpOpcodeForI64CC(llvm::ISD::CondCode CC);

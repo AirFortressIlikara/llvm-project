@@ -23,7 +23,7 @@ namespace llvm {
 class MCAsmInfo;
 class MCInst;
 class MCSubtargetInfo;
-}  // namespace llvm
+} // namespace llvm
 
 namespace lgpu {
 
@@ -43,9 +43,9 @@ struct Opd {
                  // by the assembler side)
   };
   Kind kind = Kind::Omitted;
-  unsigned reg_no = 0;    // MC register number (Kind::Reg)
-  std::uint32_t value = 0;// imm / modifier / inline value
-  std::string text;       // modifier name / raw placeholder text
+  unsigned reg_no = 0;     // MC register number (Kind::Reg)
+  std::uint32_t value = 0; // imm / modifier / inline value
+  std::string text;        // modifier name / raw placeholder text
 };
 
 struct Inst {
@@ -55,15 +55,15 @@ struct Inst {
 
 // ---- opcode <-> row mapping (built once, lazily) --------------------------
 void initMaps(const llvm::MCSubtargetInfo &STI);
-unsigned rowForOpcode(unsigned opcode);   // ~0u on failure
-unsigned opcodeForRow(unsigned row);      // ~0u on failure
-unsigned regNoForName(const std::string &Name);  // "V17" -> number
-std::string regText(unsigned reg_no);     // number -> "v17"
+unsigned rowForOpcode(unsigned opcode);         // ~0u on failure
+unsigned opcodeForRow(unsigned row);            // ~0u on failure
+unsigned regNoForName(const std::string &Name); // "V17" -> number
+std::string regText(unsigned reg_no);           // number -> "v17"
 
 // ---- row lookup -----------------------------------------------------------
 int findRowByName(const std::string &Mnemonic);
-int findRowByWords(std::uint32_t lo, std::uint32_t hi);  // -1 if none
-const char *mnemonicForRow(unsigned row);  // nullptr when row is invalid
+int findRowByWords(std::uint32_t lo, std::uint32_t hi); // -1 if none
+const char *mnemonicForRow(unsigned row); // nullptr when row is invalid
 
 // ---- encode / decode -------------------------------------------------------
 // Special rows (check / sioexport / siowrrot_imm / no_operands) included.
@@ -84,6 +84,6 @@ bool mcInstToInst(const llvm::MCInst &MI, Inst &I, std::string &err);
 bool formatMCInst(const llvm::MCInst &MI, const llvm::MCAsmInfo &MAI,
                   std::string &Out, std::string &err);
 
-}  // namespace lgpu
+} // namespace lgpu
 
 #endif
