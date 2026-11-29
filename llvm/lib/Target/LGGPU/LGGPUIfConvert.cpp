@@ -56,6 +56,19 @@ static cl::opt<bool> EnableIfConvert(
     "lggpu-if-convert", cl::init(false), cl::Hidden,
     cl::desc("Predicate small divergent diamonds into masked accesses"));
 
+// Test-only: run this pass and nothing else, so the transformation can be
+// observed at all.  The pass needs a lane-varying store address and the only
+// lane-varying source in the IR is llvm.lggpu.thread_id, which the unmodelled
+// check rejects before this pass would run -- so behind the whole pipeline the
+// conversion (and any wrong mask it produced) is invisible.  A full compile is
+// unaffected: the flag is off by default and the pipeline early-returns only
+// when it is set.
+namespace llvm {
+cl::opt<bool> LGGPUIfConvertStandalone(
+    "lggpu-if-convert-standalone", cl::init(false), cl::Hidden,
+    cl::desc("Run only the if-conversion pass (bypasses IR admission)"));
+} // namespace llvm
+
 namespace {
 static void ifconvLog(const Twine &Message) {
   std::error_code EC;

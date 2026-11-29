@@ -52,6 +52,9 @@ const BlockAddress *getLGGPUIndirectBlockAddress(const Value *);
 // have to read it the same way -- keep the reader here, not in either of them.
 unsigned declaredGroupLanes(const Function &F);
 
+// Defined in LGGPUIfConvert.cpp; read by the pass pipeline.
+extern cl::opt<bool> LGGPUIfConvertStandalone;
+
 void initializeLGGPUFlatLoadFencePass(PassRegistry &);
 void initializeLGGPULoopLoadHoistPass(PassRegistry &);
 void initializeLGGPUUnmodelledCheckPass(PassRegistry &);

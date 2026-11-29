@@ -137,6 +137,13 @@ bool LGGPUPassConfig::addInstSelector() {
 }
 
 void LGGPUPassConfig::addIRPasses() {
+  // Test-only escape hatch: this pass is unreachable behind the IR admission
+  // checks (see the flag's comment), so a run that wants to see its output asks
+  // for it alone instead of for the whole pipeline minus a check.
+  if (LGGPUIfConvertStandalone) {
+    addPass(createLGGPUIfConvertPass());
+    return;
+  }
   // Append our IR expansion/check to the generic IR-pass hook. Generic
   // CodeGenPrepare and ISel preparation still run afterward; this is not
   // the final IR pass. Diagnose unsupported contracts before SelectionDAG
