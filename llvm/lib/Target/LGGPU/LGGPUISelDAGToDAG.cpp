@@ -225,6 +225,7 @@ private:
   bool selectReverseImmediateShiftALU(SDNode *N);
   bool selectMinMaxImmediateALU(SDNode *N);
   bool selectHighMulImmediateALU(SDNode *N);
+  bool selectIntegerImmediateALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6155,6 +6156,96 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// The general i32 immediate rows: one VGPR source and one full 32-bit literal.  They
+// have to stay after the NOT/XNOR patterns above, which give `xor x,-1` a more
+// specific one-source meaning.
+//
+// ADD and SUB use only the unsigned rows, and the reason is a hardware
+// counterexample rather than a spelling preference: on this part the signed
+// `v_add_imm_i32` and `v_sub_imm_i32` do not write their result.  KCD readback left
+// the destination at its input value for discriminating inputs, which matches why
+// the ISA probe files both as observation-only and why neither appears in the vendor
+// corpus.  The unsigned rows are the ones the vendor compiler actually emits, and a
+// wrapping add is bit-identical either way; a negative ADD literal becomes unsigned
+// SUB with its two's-complement negation.  Evidence:
+// loonggpu-re/journal/lg200/llvm-i32-imm-20261008.md.
+//
+// MUL does take the signed spelling under nsw, because nsw is a promise and not
+// saturating arithmetic; signed ADD/SUB stay excluded by the counterexample above.
+//
+// Extracted from selectBinaryALU, where it sat after the high-multiply row; body
+// unchanged.
+bool LGGPUDAGToDAGISel::selectIntegerImmediateALU(SDNode *N) {
+  if (N->getValueType(0) != MVT::i32)
+    return false;
+  {
+    // The immediate rows all have the same simple shape: one VGPR source
+    // and one full 32-bit literal.  Keep this after the NOT/XNOR patterns
+    // above, which give `xor x,-1` a more specific one-source meaning.
+    //
+    // ADD/SUB use only unsigned immediate rows. On this part the
+    // signed `v_add_imm_i32` and `v_sub_imm_i32` do not write their result:
+    // KCD readback left the destination at its input value for discriminating
+    // inputs, matching why the ISA probe files both as observation-only and
+    // why neither appears in the vendor corpus.  The unsigned rows are the
+    // ones the vendor compiler actually emits, and a wrapping add is
+    // bit-identical either way. Negative ADD literals use unsigned SUB
+    // with their two's-complement negation. Evidence:
+    // loonggpu-re/journal/lg200/llvm-i32-imm-20261008.md.
+    auto *Literal = dyn_cast<ConstantSDNode>(N->getOperand(1));
+    if (Literal) {
+      unsigned Opcode = 0;
+      uint32_t Imm = uint32_t(Literal->getZExtValue());
+      switch (N->getOpcode()) {
+      case ISD::ADD:
+        // DAGCombine rewrites `sub x,7` into `add x,-7`.
+        Opcode = LGGPU::V_ADD_IMM_U32;
+        // Subtraction becomes ADD with a negative literal in DAGCombine.
+        // Recover unsigned SUB using the negated literal. Wrapping low bits
+        // are identical, including 0x80000000; no no-wrap flag is needed.
+        if (Imm & 0x80000000u) {
+          Opcode = LGGPU::V_SUB_IMM_U32;
+          Imm = 0u - Imm;
+        }
+        break;
+      case ISD::SUB:
+        Opcode = LGGPU::V_ADD_IMM_U32;
+        Imm = 0u - Imm;
+        break;
+      case ISD::MUL:
+        // Both rows write the low product bits. Give signed no-wrap IR
+        // the signed spelling; nsw is a promise, not saturating arithmetic.
+        // Signed ADD/SUB remain excluded by their hardware counterexamples.
+        Opcode = N->getFlags().hasNoSignedWrap() ? LGGPU::V_MUL_IMM_I32
+                                               : LGGPU::V_MUL_IMM_U32;
+        break;
+      case ISD::AND: Opcode = LGGPU::V_AND_IMM_B32; break;
+      case ISD::OR:  Opcode = LGGPU::V_OR_IMM_B32; break;
+      case ISD::XOR:
+        // DAGCombine folds ~(a xor C) into a xor ~C. A negative folded
+        // literal can use XNOR with its complement: a xor K = ~(a xor ~K).
+        // Positive literals retain XOR; the all-ones NOT case was handled
+        // above. Both paths preserve every bit of the original expression.
+        Opcode = (Imm & 0x80000000u) ? LGGPU::V_XNOR_IMM_B32
+                                     : LGGPU::V_XOR_IMM_B32;
+        if (Imm & 0x80000000u)
+          Imm = ~Imm;
+        break;
+      default: break;
+      }
+      if (Opcode) {
+        SDLoc DL(N);
+        SDValue Ops[] = {
+            CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(0),
+            CurDAG->getTargetConstant(Imm, DL, MVT::i32)};
+        ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // High multiply against a literal: `v_mul_hi_imm_u32` / `_i32` keep the literal in
 // IK32 like the other immediate rows, so the constant no longer needs a VGPR of its
 // own.  That is the vendor's word for `mulhu(a, 5)` / `mulhs(a, 7)`
@@ -7277,71 +7368,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectHighMulImmediateALU(N))
     return true;
-  if (VT == MVT::i32) {
-    // The immediate rows all have the same simple shape: one VGPR source
-    // and one full 32-bit literal.  Keep this after the NOT/XNOR patterns
-    // above, which give `xor x,-1` a more specific one-source meaning.
-    //
-    // ADD/SUB use only unsigned immediate rows. On this part the
-    // signed `v_add_imm_i32` and `v_sub_imm_i32` do not write their result:
-    // KCD readback left the destination at its input value for discriminating
-    // inputs, matching why the ISA probe files both as observation-only and
-    // why neither appears in the vendor corpus.  The unsigned rows are the
-    // ones the vendor compiler actually emits, and a wrapping add is
-    // bit-identical either way. Negative ADD literals use unsigned SUB
-    // with their two's-complement negation. Evidence:
-    // loonggpu-re/journal/lg200/llvm-i32-imm-20261008.md.
-    auto *Literal = dyn_cast<ConstantSDNode>(N->getOperand(1));
-    if (Literal) {
-      unsigned Opcode = 0;
-      uint32_t Imm = uint32_t(Literal->getZExtValue());
-      switch (N->getOpcode()) {
-      case ISD::ADD:
-        // DAGCombine rewrites `sub x,7` into `add x,-7`.
-        Opcode = LGGPU::V_ADD_IMM_U32;
-        // Subtraction becomes ADD with a negative literal in DAGCombine.
-        // Recover unsigned SUB using the negated literal. Wrapping low bits
-        // are identical, including 0x80000000; no no-wrap flag is needed.
-        if (Imm & 0x80000000u) {
-          Opcode = LGGPU::V_SUB_IMM_U32;
-          Imm = 0u - Imm;
-        }
-        break;
-      case ISD::SUB:
-        Opcode = LGGPU::V_ADD_IMM_U32;
-        Imm = 0u - Imm;
-        break;
-      case ISD::MUL:
-        // Both rows write the low product bits. Give signed no-wrap IR
-        // the signed spelling; nsw is a promise, not saturating arithmetic.
-        // Signed ADD/SUB remain excluded by their hardware counterexamples.
-        Opcode = N->getFlags().hasNoSignedWrap() ? LGGPU::V_MUL_IMM_I32
-                                               : LGGPU::V_MUL_IMM_U32;
-        break;
-      case ISD::AND: Opcode = LGGPU::V_AND_IMM_B32; break;
-      case ISD::OR:  Opcode = LGGPU::V_OR_IMM_B32; break;
-      case ISD::XOR:
-        // DAGCombine folds ~(a xor C) into a xor ~C. A negative folded
-        // literal can use XNOR with its complement: a xor K = ~(a xor ~K).
-        // Positive literals retain XOR; the all-ones NOT case was handled
-        // above. Both paths preserve every bit of the original expression.
-        Opcode = (Imm & 0x80000000u) ? LGGPU::V_XNOR_IMM_B32
-                                     : LGGPU::V_XOR_IMM_B32;
-        if (Imm & 0x80000000u)
-          Imm = ~Imm;
-        break;
-      default: break;
-      }
-      if (Opcode) {
-        SDLoc DL(N);
-        SDValue Ops[] = {
-            CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(0),
-            CurDAG->getTargetConstant(Imm, DL, MVT::i32)};
-        ReplaceNode(N, CurDAG->getMachineNode(Opcode, DL, MVT::i32, Ops));
-        return true;
-      }
-    }
-  }
+  if (selectIntegerImmediateALU(N))
+    return true;
   if (selectF32ImmediateALU(N))
     return true;
   return selectGenericBinaryRow(N);
