@@ -16,6 +16,7 @@
 #define LLVM_LIB_TARGET_LGGPU_LGGPU_H
 
 #include "llvm/CodeGen/SelectionDAGNodes.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Target/TargetMachine.h"
 
 namespace llvm {
