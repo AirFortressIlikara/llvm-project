@@ -23,6 +23,7 @@
 
 #include "LGGPU.h"
 #include "LGGPUISelDAGToDAG.h"
+#include "LGGPUISelDAGCommon.h"
 #include "LGGPUTargetMachine.h"
 #include "LGGPUSelectionDAGInfo.h"  // for LGGPUISD::RET_GLUE
 #include "LGGPUSubtarget.h"
@@ -36,11 +37,8 @@
 #include "llvm/Support/CommandLine.h"
 #include <utility> // std::swap for reverse-subtraction machine sources
 
-#define GET_INSTRINFO_ENUM
-#include "LGGPUGenInstrInfo.inc"
-
-#define GET_REGINFO_ENUM
-#include "LGGPUGenRegisterInfo.inc"
+// The instruction and register enums come from LGGPUISelDAGCommon.h, which is the
+// one place that defines them for every selector unit.
 
 using namespace llvm;
 
@@ -97,54 +95,9 @@ static llvm::cl::opt<bool> LGGPUNondestructiveFma(
                    "subnormal preservation, halves accumulator copies)"),
     llvm::cl::Hidden, llvm::cl::init(false));
 
-static bool isBufferDescriptorID(unsigned ID) {
-  return ID == Intrinsic::lggpu_buffer_descriptor ||         ID == Intrinsic::lggpu_buffer_descriptor16 ||
-         ID == Intrinsic::lggpu_buffer_descriptor64 ||
-         ID == Intrinsic::lggpu_buffer_descriptor_row ||
-         ID == Intrinsic::lggpu_buffer_descriptor_f32;
-}
+// isBufferDescriptorID, mmaWindowBase and isFirstLaneValue are used by more than
+// one selector unit, so they live in LGGPUISelDAGCommon.h as inline definitions.
 
-// Which physical 32-word accumulator window an intrinsic accumulates into.
-//
-// The ISA takes the accumulator base from GA11, so this is the only place a
-// window is chosen; everything downstream (fill, accumulate, readback) just uses
-// the base returned here. The four bases are the 32-aligned ones that
-// loonggpu-re/authority/lg200/encoding.md measured as accumulating correctly;
-// V64 is the historical fixed window and stays the default.
-static unsigned mmaWindowBase(Intrinsic::ID ID) {
-  switch (ID) {
-  case Intrinsic::lggpu_mma_323216_i8_i8_acc_win2:
-  case Intrinsic::lggpu_mma_323216_i8_u8_acc_win2:
-  case Intrinsic::lggpu_mma_323216_u8_i8_acc_win2:
-  case Intrinsic::lggpu_mma_323216_u8_u8_acc_win2:
-  case Intrinsic::lggpu_mma_323216_acc_win2_zero:
-  case Intrinsic::lggpu_mma_323216_acc_win2_fill:
-    return LGGPU::V96;
-  case Intrinsic::lggpu_mma_323216_i8_i8_acc_win3:
-  case Intrinsic::lggpu_mma_323216_u8_u8_acc_win3:
-  case Intrinsic::lggpu_mma_323216_acc_win3_zero:
-  case Intrinsic::lggpu_mma_323216_acc_win3_fill:
-    return LGGPU::V128;
-  case Intrinsic::lggpu_mma_323216_i8_i8_acc_win4:
-  case Intrinsic::lggpu_mma_323216_u8_u8_acc_win4:
-  case Intrinsic::lggpu_mma_323216_acc_win4_zero:
-  case Intrinsic::lggpu_mma_323216_acc_win4_fill:
-    return LGGPU::V160;
-  default:
-    return LGGPU::V64;
-  }
-}
-
-// This explicit lane-read result is uniform and lives in the scalar domain.
-// Recognize both DAG forms because selection may already have visited a child.
-static bool isFirstLaneValue(SDValue Value) {
-  if (Value.isMachineOpcode())
-    return Value.getMachineOpcode() == LGGPU::V_FIRSTV2S_B32;
-  if (Value.getOpcode() != ISD::INTRINSIC_WO_CHAIN)
-    return false;
-  auto *ID = dyn_cast<ConstantSDNode>(Value.getOperand(0));
-  return ID && ID->getZExtValue() == Intrinsic::lggpu_read_first_lane;
-}
 
 } // end anonymous namespace
 

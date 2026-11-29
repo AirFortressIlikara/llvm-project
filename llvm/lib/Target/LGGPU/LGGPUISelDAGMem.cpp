@@ -14,15 +14,10 @@
 
 #include "LGGPUISelDAGToDAG.h"
 #include "LGGPU.h"
+#include "LGGPUISelDAGCommon.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
-
-#define GET_INSTRINFO_ENUM
-#include "LGGPUGenInstrInfo.inc"
-
-#define GET_REGINFO_ENUM
-#include "LGGPUGenRegisterInfo.inc"
 
 using namespace llvm;
 
