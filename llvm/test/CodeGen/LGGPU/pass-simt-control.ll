@@ -62,5 +62,35 @@ B:
 ; CHECK: br i1 %c, label %A, label %B
 ; CHECK-NOT: select i1
 
+; The raw ISA rendezvous is a legitimate synchronisation point, not only the
+; OpenCL barrier form.  The hardware uses the raw one and the vendor's kernels
+; are built on it, which is why both are accepted here; before that, a work-group
+; wider than one wave could not be expressed at all.
+;
+; This matters for the conversion, not just for validity: the pass re-emits a
+; block under a single wave-wide mask, so a call it does not recognise as a
+; barrier makes the whole function ineligible and the branch survives.  Measured
+; with the raw form dropped from the accepted set: this function goes from a
+; converted dispatch loop back to the original `br i1 %c`, so the assertion below
+; is the difference between the two behaviours.
+define void @div_barrier_raw(ptr %p, ptr %out) #0 {
+entry:
+  %v = load i32, ptr %p, align 4
+  %c = icmp eq i32 %v, 0
+  br i1 %c, label %A, label %B
+A:
+  store i32 1, ptr %out, align 4
+  ret void
+B:
+  call void @llvm.lggpu.barrier()
+  ret void
+}
+
+; CHECK-LABEL: define void @div_barrier_raw
+; CHECK-NOT: br i1 %c, label %A, label %B
+; CHECK: select i1
+
+declare void @llvm.lggpu.barrier()
+
 attributes #0 = { "lggpu-opencl-workspace-base"="1048576" "lggpu-opencl-kernarg-base"="140737488355328" }
 attributes #1 = { "lggpu-opencl-workspace-base"="1048576" }
