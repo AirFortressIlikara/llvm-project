@@ -50,6 +50,7 @@ intermediate LLVM representation.
    InstrRefDebugInfo
    KeyInstructionsDebugInfo
    LFI
+   LGGPUUsage
    LinkTimeOptimization
    LoopTerminology
    MarkdownQuickstartTemplate
@@ -317,3 +318,6 @@ Additional Topics
 
 :doc:`LFI <LFI>`
     This document describes the Lightweight Fault Isolation (LFI) target in LLVM.
+
+:doc:`LGGPUUsage`
+    This document describes the LGGPU backend for the LG200 family of GPUs.
