@@ -1794,53 +1794,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectScalarALU(N))
     return true;
-  if (VT == MVT::f64) {
-    // FRACT flushes denormal input, so require the function's input FTZ
-    // mode as well as nnan+nsz. Ordinary f64 subtraction remains refused.
-    if (N->getOpcode() == ISD::FSUB && N->getFlags().hasNoNaNs() &&
-        N->getFlags().hasNoSignedZeros() &&
-        CurDAG->getDenormalMode(VT).inputsAreZero() &&
-        N->getOperand(1).getOpcode() == ISD::FFLOOR &&
-        N->getOperand(0) == N->getOperand(1).getOperand(0)) {
-      SDLoc DL(N);
-      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
-                      N->getOperand(0),
-                      CurDAG->getTargetConstant(0, DL, MVT::i32),
-                      CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_FRACT_F64, DL,
-                                            MVT::f64, Ops));
-      return true;
-    }
-    // f64 value sources use even-based pairs; LDEXP keeps an i32 exponent.
-    // The min/max rows are used only when IR explicitly waives NaN and signed
-    // zero differences: the single instruction's corner-case semantics
-    // have not been established by the finite-input KCD tests.
-    unsigned Op64 = 0;
-    switch (N->getOpcode()) {
-    case ISD::FADD: Op64 = LGGPU::V_ADD_F64; break;
-    case ISD::FMUL: Op64 = LGGPU::V_MUL_F64; break;
-    case ISD::FLDEXP: Op64 = LGGPU::V_LDEXP_F64; break;
-    case ISD::FMINNUM: Op64 = LGGPU::V_MIN_F64; break;
-    case ISD::FMAXNUM: Op64 = LGGPU::V_MAX_F64; break;
-    case ISD::FMINIMUM: Op64 = LGGPU::V_MIN_F64; break;
-    case ISD::FMAXIMUM: Op64 = LGGPU::V_MAX_F64; break;
-    default: break;
-    }
-    if (!Op64)
-      return false;
-    if ((N->getOpcode() == ISD::FMINNUM ||
-         N->getOpcode() == ISD::FMAXNUM) &&
-        (!N->getFlags().hasNoNaNs() ||
-         !N->getFlags().hasNoSignedZeros()))
-      return false;
-    SDLoc DL64(N);
-    SDValue P64 = CurDAG->getRegister(LGGPU::P0, MVT::i32);
-    SDValue M64 = CurDAG->getTargetConstant(0, DL64, MVT::i32);
-    SDValue C64 = CurDAG->getTargetConstant(0, DL64, MVT::i32);
-    SDValue Ops64[] = {P64, N->getOperand(0), N->getOperand(1), M64, C64};
-    ReplaceNode(N, CurDAG->getMachineNode(Op64, DL64, MVT::f64, Ops64));
-    return true;
-  }
+  if (VT == MVT::f64)
+    return selectF64BinaryALU(N);
   if (VT != MVT::i32 && VT != MVT::f32)
     return false;
   // This format is signed low-nibble / 16, not a general i32 conversion.

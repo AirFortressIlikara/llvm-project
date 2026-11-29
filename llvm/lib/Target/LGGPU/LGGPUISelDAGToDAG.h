@@ -113,6 +113,11 @@ private:
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
+  // Defined in LGGPUISelDAGF64.cpp: the 64-bit float rows (FRACT, LDEXP and the
+  // four arithmetic forms with their flags requirements).  Kept apart from
+  // selectBinaryALU because the type and the instruction format differ, not the
+  // dispatch: the caller decides when a node is an f64 node.
+  bool selectF64BinaryALU(SDNode *N);
   bool selectBinaryALU(SDNode *N);
   bool selectUnaryAndConvert(SDNode *N);
 };
