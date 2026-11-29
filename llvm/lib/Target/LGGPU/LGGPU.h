@@ -53,6 +53,10 @@ const BlockAddress *getLGGPUIndirectBlockAddress(const Value *);
 // have to read it the same way -- keep the reader here, not in either of them.
 unsigned declaredGroupLanes(const Function &F);
 
+// True when -lggpu-multiwave-spill is set; the spill layout and the v0 reservation
+// read the same predicate so they cannot disagree.
+bool LGGPUUseMultiWaveSpill();
+
 // Defined in LGGPUIfConvert.cpp; read by the pass pipeline.
 extern cl::opt<bool> LGGPUIfConvertStandalone;
 

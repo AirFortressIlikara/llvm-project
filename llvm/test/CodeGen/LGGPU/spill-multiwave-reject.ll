@@ -26,6 +26,8 @@
 ;
 ; RUN: llvm-extract --func=spill_one_wave %s -o - \
 ; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -verify-machineinstrs -o - | FileCheck %s --check-prefix=ONE
+; RUN: llvm-extract --func=spill_one_wave %s -o - \
+; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill -o - | FileCheck %s --check-prefix=ONE-THREADID
 ; RUN: not llc -lggpu-max-vgprs=256 -mtriple=lggpu < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=MANY
 ; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill < %s -o - \
 ; RUN:     | FileCheck %s --check-prefix=LAYOUT
@@ -49,11 +51,20 @@
 ; kernel exceeds -- the refusal names the lane count and the slot count it gets.  Off by default: the layout is only
 ; correct if the id the mask takes is group-wide, which is not settled -- see the
 ; flag's comment in LGGPUInstrInfo.cpp.
+; The lane term is v0, not v_threadid_u32: the latter restarts in every wave
+; (measured -- a 256-thread group's eight waves all read 0..31), so it cannot tell
+; the waves apart.  v0 carries the work-item id the dispatch preloaded.
 ; LAYOUT-LABEL: spill_multi_wave:
 ; LAYOUT: v_mov_imm_b32 p0, {{v[0-9]+}}, 0x0000003f
 ; LAYOUT: v_and_b32 p0, {{v[0-9]+}}, {{v[0-9]+}}, {{v[0-9]+}}
 ; LAYOUT: v_sll_b32
 ; LAYOUT: v_add_imm_u32 p0, {{v[0-9]+}}, {{v[0-9]+}}, 0x0000
+; LAYOUT-NOT: v_threadid_u32
+;
+; The one-wave function keeps reading the thread id: it has one wave, so the wave
+; term is zero by construction and the cheaper read is still correct.
+; ONE-THREADID-LABEL: spill_one_wave:
+; ONE-THREADID: v_threadid_u32
 ;
 ; The lowering must hand the derived fact on, so the attribute has a producer.
 ; ATTR: spill_multi_wave

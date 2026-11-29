@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
+#include "LGGPU.h"
 #include "LGGPURegisterInfo.h"
 #include "LGGPUMachineFunctionInfo.h"
 #include "LGGPUSubtarget.h"
@@ -87,7 +88,14 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // one block, so every `--abi 5` kernel used to abort with "MBB has
   // allocatable live-in $v0".  Reserve v0 exactly when the function reads it:
   // it is an ABI input like the geometry words above, not allocator scratch.
-  bool UsesWorkitemId = false;
+  // A multi-wave spill address reads v0 too (the wave-relative thread id is not
+  // enough across waves: every wave reads 0..31), and it reads it from the
+  // allocator's code rather than from an IR call, so the scan below cannot see
+  // it.  Reserve v0 for exactly those functions: the same predicate the spill
+  // layout uses, so nothing else changes.
+  const bool MultiWaveSpillAddr = LGGPUUseMultiWaveSpill() &&
+                                  declaredGroupLanes(MF.getFunction()) > 32;
+  bool UsesWorkitemId = MultiWaveSpillAddr;
   for (const BasicBlock &BB : MF.getFunction()) {
     for (const Instruction &I : BB) {
       const auto *Call = dyn_cast<CallBase>(&I);

@@ -105,6 +105,8 @@ static cl::opt<bool> MultiWaveSpill(
     "lggpu-multiwave-spill", cl::init(false), cl::Hidden,
     cl::desc("Lay out spill slots across the waves of a group of up to 256 lanes"));
 
+bool llvm::LGGPUUseMultiWaveSpill() { return MultiWaveSpill; }
+
 /// How many work-groups the launcher keeps resident at once.  The 128 KiB
 /// scratch object is shared between them, so this divides every group's spill
 /// area; four is the measured-conservative default (footprints up to 32 KiB stay
@@ -248,7 +250,15 @@ static Register spillAddress(MachineBasicBlock &MBB,
       .addReg(LGGPU::P0)
       .addImm(SPILL_LANE_SHIFT);
   Register Lane = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
-  BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_THREADID_U32), Lane).addReg(LGGPU::P0);
+  if (Waves > 1) {
+    // v_threadid_u32 restarts in every wave (measured: a 256-thread group's eight
+    // waves all read 0..31), so it cannot tell the waves apart.  v0 holds the
+    // work-item id the dispatch preloaded, 0..255 for such a group, and it is
+    // reserved for exactly this function (LGGPURegisterInfo).
+    MBB.addLiveIn(LGGPU::V0);
+    BuildMI(MBB, MI, DL, TII2.get(TargetOpcode::COPY), Lane).addReg(LGGPU::V0);
+  } else
+    BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_THREADID_U32), Lane).addReg(LGGPU::P0);
   // v_threadid_u32 is not the lane index alone: an unmasked value made the slot
   // address run past the 128 KiB scratch object and faulted the GPU on the first
   // hardware run (journal section 76). Mask to the lanes of the group before
