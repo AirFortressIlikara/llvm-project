@@ -27,6 +27,8 @@
 ; RUN: llvm-extract --func=spill_one_wave %s -o - \
 ; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -verify-machineinstrs -o - | FileCheck %s --check-prefix=ONE
 ; RUN: not llc -lggpu-max-vgprs=256 -mtriple=lggpu < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=MANY
+; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill < %s -o - \
+; RUN:     | FileCheck %s --check-prefix=LAYOUT
 ; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-opencl-native -lggpu-opencl-kernarg-base=0x700010800 \
 ; RUN:     -stop-after=lggpu-opencl-lowering < %s -o - | FileCheck %s --check-prefix=ATTR
 ;
@@ -36,6 +38,20 @@
 ; MANY: register spilling is modelled for one wave (32 lanes) per group only
 ; MANY-NOT: UNREACHABLE
 ; MANY-NOT: Assertion
+;
+; -lggpu-multiwave-spill lays the slots out per wave instead: the lane mask covers
+; the whole group (63 for two waves, not 31 for one) and the slab stride grows from
+; 512 bytes to 512 x waves (1024 here), so two lanes with the same wave-relative id
+; in different waves no longer share a slot.  The capacity is the price: at 256
+; lanes the stride is 4096 and the per-group budget leaves six slots, which this
+; kernel exceeds -- the refusal names the lane count and the slot count it gets.  Off by default: the layout is only
+; correct if the id the mask takes is group-wide, which is not settled -- see the
+; flag's comment in LGGPUInstrInfo.cpp.
+; LAYOUT-LABEL: spill_multi_wave:
+; LAYOUT: v_mov_imm_b32 p0, {{v[0-9]+}}, 0x0000003f
+; LAYOUT: v_and_b32 p0, {{v[0-9]+}}, {{v[0-9]+}}, {{v[0-9]+}}
+; LAYOUT: v_sll_b32
+; LAYOUT: v_add_imm_u32 p0, {{v[0-9]+}}, {{v[0-9]+}}, 0x0000
 ;
 ; The lowering must hand the derived fact on, so the attribute has a producer.
 ; ATTR: spill_multi_wave

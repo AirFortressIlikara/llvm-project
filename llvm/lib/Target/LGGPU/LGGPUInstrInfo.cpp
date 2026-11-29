@@ -92,6 +92,28 @@ static_assert(SPILL_BASE + (SPILL_MAX_SLOT << SPILL_SLAB_SHIFT) +
                       32 * (1u << SPILL_LANE_SHIFT) <=
                   SCRATCH_BYTES,
               "the spill layout must stay inside the object the launcher allocates");
+
+// Multi-wave spilling is opt-in.  The wave-aware layout below is only correct if
+// the thread id that the scratch address masks is group-wide rather than
+// wave-relative, and that is not settled: on the OpenCL path `get_local_id`
+// never exceeds 31 because a group there is one wave (mesa-opencl.md:94-102,
+// probe max_lid=31 at local=128), so the question can only be answered on the
+// native dispatch path, where a 256-item ticket really is eight waves.  Opt-in
+// keeps every kernel that spills today byte-identical and leaves the refusal in
+// place, now naming the flag that lifts it.
+static cl::opt<bool> MultiWaveSpill(
+    "lggpu-multiwave-spill", cl::init(false), cl::Hidden,
+    cl::desc("Lay out spill slots across the waves of a group of up to 256 lanes"));
+
+/// Group width in lanes as the code generator knows it: the declaration, else one
+/// wave.  Rounded up to whole waves, because the layout is per wave.
+static unsigned spillGroupLanes(const MachineFunction &MF) {
+  const unsigned Lanes = declaredGroupLanes(MF.getFunction());
+  if (Lanes <= 32)
+    return 32;
+  return (Lanes + 31) / 32 * 32;
+}
+
   // EXPERIMENT: derived bound
 
 // `isPairClass` used to sit here: a predicate that checked whether a register
@@ -120,10 +142,23 @@ static_assert(SPILL_BASE + (SPILL_MAX_SLOT << SPILL_SLAB_SHIFT) +
 static void checkSpillScope(const MachineFunction &MF) {
   const Function &F = MF.getFunction();
   const unsigned Lanes = declaredGroupLanes(F);
-  if (F.hasFnAttribute("lggpu-multi-wave-group") || Lanes > 32)
+  const bool Multi = F.hasFnAttribute("lggpu-multi-wave-group") || Lanes > 32;
+  if (!Multi)
+    return;
+  if (!MultiWaveSpill)
     report_fatal_error("register spilling is modelled for one wave (32 lanes) "
                        "per group only; a multi-wave group would alias the "
-                       "spill slots",
+                       "spill slots (-lggpu-multiwave-spill lays them out per "
+                       "wave)",
+                       false);
+  if (Lanes == 0)
+    report_fatal_error("a multi-wave group must state its width "
+                       "(reqd_work_group_size) before spilling can lay out "
+                       "per-wave slots",
+                       false);
+  if (Lanes > 256)
+    report_fatal_error("a group of " + Twine(Lanes) +
+                           " lanes exceeds the 256 the spill layout models",
                        false);
 }
 
@@ -167,14 +202,25 @@ static Register spillAddress(MachineBasicBlock &MBB,
   const DebugLoc DL = spillLoc(MBB, MI);
   const TargetInstrInfo &TII2 = *MF->getSubtarget().getInstrInfo();
   (void)TII;
-  // The area models SPILL_MAX_SLOT slabs of 512 bytes from SPILL_BASE. Widening
-  // the slab to 512 (from 256) halves the slot count, which is the price of a
-  // four-word tuple fitting inside one lane's sixteen bytes; a kernel that needs
-  // more slabs than this now stops at compile time with this message instead of
-  // sharing a slab.
-  if (static_cast<unsigned>(FrameIndex) > SPILL_MAX_SLOT)
+  // One slab per slot per *wave*: a group of W waves needs W times the space, so
+  // the slab stride grows with W and the per-group budget buys fewer slabs.  For
+  // the single-wave case the two values below are exactly what they were (mask
+  // 31, stride 512), which is why the emitted code for today's kernels does not
+  // move.
+  const unsigned Lanes = spillGroupLanes(*MF);
+  const unsigned Waves = Lanes / 32;
+  unsigned SlabShift = SPILL_SLAB_SHIFT;
+  for (unsigned W = Waves; W > 1; W >>= 1)
+    ++SlabShift;
+  const unsigned MaxSlot = (SPILL_GROUP_BUDGET - SPILL_BASE -
+                            Lanes * (1u << SPILL_LANE_SHIFT)) /
+                           (1u << SlabShift);
+  // The area models MaxSlot slabs from SPILL_BASE; a kernel that needs more
+  // stops at compile time with this message instead of sharing a slab.
+  if (static_cast<unsigned>(FrameIndex) > MaxSlot)
     report_fatal_error("register spill slot " + Twine(FrameIndex) +
-                           " exceeds the modelled scratch area (SPILL_MAX_SLOT)",
+                           " exceeds the modelled scratch area for a group of " +
+                           Twine(Lanes) + " lanes (" + Twine(MaxSlot) + " slots)",
                        false);
   // The shift amount is a register operand on this ISA, not an immediate.
   //
@@ -191,11 +237,14 @@ static Register spillAddress(MachineBasicBlock &MBB,
   BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_THREADID_U32), Lane).addReg(LGGPU::P0);
   // v_threadid_u32 is not the lane index alone: an unmasked value made the slot
   // address run past the 128 KiB scratch object and faulted the GPU on the first
-  // hardware run (journal section 76). Mask to 0..31 before scaling.
+  // hardware run (journal section 76). Mask to the lanes of the group before
+  // scaling -- 31 for one wave, and Lanes-1 when the layout spans waves, which is
+  // the line that makes the second wave write its own slots only if the id this
+  // masks is group-wide.
   Register Mask = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
   BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_MOV_IMM_B32), Mask)
       .addReg(LGGPU::P0)
-      .addImm(31);
+      .addImm(static_cast<int64_t>(Lanes) - 1);
   Register LaneIdx = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
   BuildMI(MBB, MI, DL, TII2.get(LGGPU::V_AND_B32), LaneIdx)
       .addReg(LGGPU::P0)
@@ -215,7 +264,7 @@ static Register spillAddress(MachineBasicBlock &MBB,
       .addReg(LGGPU::P0)
       .addReg(Scaled)
       .addImm(static_cast<int64_t>(SPILL_BASE) +
-              (static_cast<int64_t>(FrameIndex) << SPILL_SLAB_SHIFT) +
+              (static_cast<int64_t>(FrameIndex) << SlabShift) +
               static_cast<int64_t>(ByteOffset));
   return Addr;
 }
