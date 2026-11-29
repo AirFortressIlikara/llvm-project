@@ -1923,6 +1923,35 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
   return selectGenericBinaryRow(N);
 }
 
+// Moved out of Select(): the body was inline in the dispatch, seven cases away
+// from the arithmetic rows it builds.  It is an ALU selection like its
+// neighbours, so it belongs here.
+bool LGGPUDAGToDAGISel::selectRotateLeft(SDNode *N) {
+  if (N->getValueType(0) != MVT::i32)
+    return false;
+  // Left rotation is right rotation by the negated count, modulo 32.
+  // Build selected nodes directly; derived DAG constants may be missed
+  // by the selection walk. This also handles the canonical clear-bit mask.
+  SDLoc DL(N);
+  SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+  SDValue Zero = CurDAG->getTargetConstant(0, DL, MVT::i32);
+  SDValue NegOps[] = {Pred, N->getOperand(1), Zero, Zero};
+  SDValue Count(CurDAG->getMachineNode(LGGPU::V_INEG_I32, DL,
+                                      MVT::i32, NegOps), 0);
+  SDValue Value = N->getOperand(0);
+  if (auto *Literal = dyn_cast<ConstantSDNode>(Value)) {
+    SDValue Ops[] = {Pred, Count, CurDAG->getTargetConstant(
+        uint32_t(Literal->getZExtValue()), DL, MVT::i32)};
+    ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_ROTRREV_IMM_B32,
+                                          DL, MVT::i32, Ops));
+  } else {
+    SDValue Ops[] = {Pred, Value, Count, Zero, Zero};
+    ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_ROTR_B32,
+                                          DL, MVT::i32, Ops));
+  }
+  return true;
+}
+
 FunctionPass *llvm::createLGGPUISelDag(LGGPUTargetMachine &TM) {
   return new LGGPUDAGToDAGISelLegacy(TM);
 }

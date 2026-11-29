@@ -118,6 +118,9 @@ private:
   // selectBinaryALU because the type and the instruction format differ, not the
   // dispatch: the caller decides when a node is an f64 node.
   bool selectF64BinaryALU(SDNode *N);
+  // Defined in LGGPUISelDAGALU.cpp: bodies that used to sit inline in Select()
+  // and belong with the rows they build.
+  bool selectRotateLeft(SDNode *N);
   bool selectBinaryALU(SDNode *N);
   bool selectUnaryAndConvert(SDNode *N);
 };
