@@ -60,11 +60,6 @@ static llvm::cl::opt<unsigned> CompletionMask(
     llvm::cl::desc("Completion classes a control-transfer CHECK waits for"),
     llvm::cl::Hidden, llvm::cl::init(15));
 
-static unsigned completionMask() {
-  const unsigned Mask = CompletionMask & 0xf;
-  return Mask ? Mask : 15;
-}
-
 // Carry-free 64-bit addressing (see selectI64AddSub).  Only meaningful when the
 // host guarantees that a buffer plus its largest index stays inside one 4 GiB
 // window, so the low-word addition can never wrap into the high word; then the
@@ -102,6 +97,14 @@ static llvm::cl::opt<bool> LGGPUNondestructiveFma(
 } // end anonymous namespace
 
 char LGGPUDAGToDAGISelLegacy::ID = 0;
+
+// Shared with the branch unit, which inserts the same CHECK before a branch that
+// this unit's dispatch inserts elsewhere; declared in LGGPUISelDAGCommon.h.  The
+// option itself stays internal to this unit.
+unsigned completionMask() {
+  const unsigned Mask = CompletionMask & 0xf;
+  return Mask ? Mask : 15;
+}
 
 // Legacy floating rows have non-IEEE zero/Inf behavior. Current KCD probes
 // show input subnormal preservation, so never infer FTZ from the row name.
@@ -264,7 +267,7 @@ static unsigned unaryOpToOpcode(unsigned ISDOpcode) {
 // Map an integer comparison condition to the v_cmp row that computes the same
 // per-lane mask.  The family is uniform (PJ2, RD8, GJ11, GK11, M.mod2,
 // M.clmp1), so one table covers signed and unsigned forms.
-static unsigned cmpOpcodeForCC(ISD::CondCode CC) {
+unsigned cmpOpcodeForCC(ISD::CondCode CC) {
   switch (CC) {
   case ISD::SETEQ:  return LGGPU::V_CMP_EQ_I32;
   case ISD::SETNE:  return LGGPU::V_CMP_LG_I32;
@@ -382,7 +385,7 @@ static unsigned cmpImmOpcodeForI16CC(ISD::CondCode CC, uint32_t &Imm) {
 // the operands are even-based vector *pairs* (the field names the base and the
 // hardware reads the neighbouring register as the high half), which is the same
 // contract as the flat address pair.
-static unsigned cmpOpcodeForI64CC(ISD::CondCode CC) {
+unsigned cmpOpcodeForI64CC(ISD::CondCode CC) {
   switch (CC) {
   case ISD::SETEQ:  return LGGPU::V_CMP_EQ_I64;
   case ISD::SETNE:  return LGGPU::V_CMP_LG_I64;
@@ -449,16 +452,9 @@ static ISD::CondCode invertCC(ISD::CondCode CC) {
 //
 // The NaN readings this table depends on are measured on the target, row by
 // row, through the branch idiom in `tools/kcd_program.py` (see
-// loonggpu-re/journal/lg200/).
-struct FcmpRows {
-  unsigned F32;
-  unsigned F32Imm;
-  unsigned F64;
-  unsigned F16;
-  unsigned F16Imm;
-};
-
-static FcmpRows fcmpRowsForCC(ISD::CondCode CC) {
+// loonggpu-re/journal/lg200/).  The struct itself is shared with the branch unit,
+// so it lives in LGGPUISelDAGCommon.h.
+FcmpRows fcmpRowsForCC(ISD::CondCode CC) {
   switch (unsigned(CC) & 15) {
   // Always false / always true; no reachable IR (see above).
   case ISD::SETFALSE:
@@ -517,7 +513,7 @@ static FcmpRows fcmpRowsForCC(ISD::CondCode CC) {
 // condition's own predicate.  (The vendor's compiler answers the same
 // comparisons with the negated rows because its mask is the complement; see
 // loonggpu-re/journal/lg200/llvm-f32-branch-imm-20261008.md.)
-static unsigned fcmpOpcodeForCC(ISD::CondCode CC) {
+unsigned fcmpOpcodeForCC(ISD::CondCode CC) {
   return fcmpRowsForCC(CC).F32;
 }
 
@@ -531,7 +527,7 @@ static SDValue selfNaNCheckRHS(SelectionDAG *DAG, SDValue LHS, SDValue RHS,
   return RHS;
 }
 
-static unsigned fcmpImmOpcodeForCC(ISD::CondCode CC) {
+unsigned fcmpImmOpcodeForCC(ISD::CondCode CC) {
   return fcmpRowsForCC(CC).F32Imm;
 }
 

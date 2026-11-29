@@ -88,6 +88,30 @@ inline bool isFirstLaneValue(SDValue Value) {
   return ID && ID->getZExtValue() == Intrinsic::lggpu_read_first_lane;
 }
 
+// The float comparison family's rows, one per source form.  Shared because the
+// branch unit maps ISD conditions to rows and the convert unit reuses the same
+// table for its f32 compares.
+struct FcmpRows {
+  unsigned F32;
+  unsigned F32Imm;
+  unsigned F64;
+  unsigned F16;
+  unsigned F16Imm;
+};
+
 } // namespace llvm
+
+// Shared comparison and completion helpers.  These are defined once in
+// LGGPUISelDAGToDAG.cpp rather than inline here: they are tables, not one-liners,
+// and one definition keeps a table from drifting between units.  They stay at
+// global scope because that is where the selector's helpers have always lived
+// (the selector units open with `using namespace llvm`, so unqualified calls find
+// them exactly as they did before the split).
+unsigned completionMask();
+unsigned cmpOpcodeForCC(llvm::ISD::CondCode CC);
+unsigned cmpOpcodeForI64CC(llvm::ISD::CondCode CC);
+llvm::FcmpRows fcmpRowsForCC(llvm::ISD::CondCode CC);
+unsigned fcmpOpcodeForCC(llvm::ISD::CondCode CC);
+unsigned fcmpImmOpcodeForCC(llvm::ISD::CondCode CC);
 
 #endif // LLVM_LIB_TARGET_LGGPU_LGGPUISELDAGCOMMON_H
