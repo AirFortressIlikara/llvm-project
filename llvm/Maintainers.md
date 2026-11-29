@@ -253,6 +253,11 @@ sundeepk@qti.qualcomm.com (email), [SundeepKushwaha](https://github.com/SundeepK
 Jacques Pienaar \
 jpienaar@google.com (email), [jpienaar](https://github.com/jpienaar) (GitHub)
 
+#### LGGPU backend
+
+Ilikara \
+[Ilikara](https://github.com/Ilikara) (GitHub)
+
 #### LoongArch backend
 
 Weining Lu \

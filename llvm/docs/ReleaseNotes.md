@@ -149,6 +149,14 @@ Changes to the DirectX Backend
 Changes to the Hexagon Backend
 ------------------------------
 
+Changes to the LGGPU Backend
+----------------------------
+
+* The LGGPU backend, targeting the LG200 family of GPUs, has been added as an
+  experimental target. It provides an MC layer (assembler, disassembler and
+  object emitter over the full instruction catalog) and a SelectionDAG code
+  generator for kernels. See :doc:`LGGPUUsage` for details.
+
 Changes to the LoongArch Backend
 --------------------------------
 
