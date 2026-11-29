@@ -204,9 +204,7 @@ public:
                                                             : CCCR_Warning;
   }
 
-  CallingConv getDefaultCallingConv() const override {
-    return CC_SpirFunction;
-  }
+  CallingConv getDefaultCallingConv() const override { return CC_SpirFunction; }
 
   void setAddressSpaceMap(bool DefaultIsGeneric) {
     AddrSpaceMap = DefaultIsGeneric ? &SPIRDefIsGenMap : &SPIRDefIsPrivMap;
@@ -303,6 +301,12 @@ public:
 
   void getTargetDefines(const LangOptions &Opts,
                         MacroBuilder &Builder) const override;
+
+  // The LG200 backend consumes portable SPIR IR rather than a SPIR-V module, so
+  // the target-specific builtins that lower to llvm.lggpu.* intrinsics have to
+  // be visible on this triple.  SPIRV64AMDGCNTargetInfo forwards to AMDGPU the
+  // same way, for the same reason.
+  llvm::SmallVector<Builtin::InfosShard> getTargetBuiltins() const override;
 };
 
 class LLVM_LIBRARY_VISIBILITY BaseSPIRVTargetInfo : public BaseSPIRTargetInfo {

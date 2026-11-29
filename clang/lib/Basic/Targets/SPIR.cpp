@@ -84,6 +84,28 @@ void SPIR64TargetInfo::getTargetDefines(const LangOptions &Opts,
   DefineStd(Builder, "SPIR64", Opts);
 }
 
+llvm::SmallVector<Builtin::InfosShard>
+SPIR64TargetInfo::getTargetBuiltins() const {
+  // The LG200 tensor-unit rows.  The backend reads this module's IR and selects
+  // its own instruction set from it, so the builtins that spell those rows have
+  // to be recognised while the module is still SPIR.
+  static constexpr int NumLGGPUBuiltins =
+      clang::LGGPU::LastTSBuiltin - Builtin::FirstTSBuiltin;
+
+#define GET_BUILTIN_STR_TABLE
+#include "clang/Basic/BuiltinsLGGPU.inc"
+#undef GET_BUILTIN_STR_TABLE
+
+  static constexpr Builtin::Info LGGPUBuiltinInfos[] = {
+#define GET_BUILTIN_INFOS
+#include "clang/Basic/BuiltinsLGGPU.inc"
+#undef GET_BUILTIN_INFOS
+  };
+  static_assert(std::size(LGGPUBuiltinInfos) == NumLGGPUBuiltins);
+
+  return {{&BuiltinStrings, LGGPUBuiltinInfos}};
+}
+
 void BaseSPIRVTargetInfo::getTargetDefines(const LangOptions &Opts,
                                            MacroBuilder &Builder) const {
   DefineStd(Builder, "SPIRV", Opts);
