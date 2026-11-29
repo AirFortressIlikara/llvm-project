@@ -4,6 +4,7 @@ add_llvm_component_library(LLVMLGGPUCodeGen
   ../LGGPUAsmPrinter.cpp
   ../LGGPUISelDAGToDAG.cpp
   ../LGGPUISelDAGMem.cpp
+  ../LGGPUISelDAGIntrinsic.cpp
   ../LGGPUISelLowering.cpp
   ../LGGPUFlatLoadFence.cpp
   ../LGGPULoopLoadHoist.cpp
