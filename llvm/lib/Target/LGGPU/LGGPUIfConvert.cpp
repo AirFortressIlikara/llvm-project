@@ -264,8 +264,12 @@ void LGGPUIfConvert::predicate(BasicBlock *Branch, BasicBlock *Arm, Value *Cond,
       }
       // Inactive lanes write back what they read: no observable change, and no
       // second scratch object to reason about.
+      // Insert by iterator: the Instruction* overload of InsertPosition is
+      // deprecated, and this file is rebuilt rarely enough that the warning only
+      // shows up when it is.
       auto *Old = new LoadInst(S->getValueOperand()->getType(),
-                               S->getPointerOperand(), "ifconv.old", S);
+                               S->getPointerOperand(), "ifconv.old",
+                               S->getIterator());
       Old->setAlignment(std::min(S->getAlign(), Align(MaxAccessBytes)));
       S->setOperand(0, B.CreateSelect(Cond, S->getValueOperand(), Old));
       S->setAlignment(std::min(S->getAlign(), Align(MaxAccessBytes)));
@@ -283,6 +287,10 @@ bool LGGPUIfConvert::convert(BasicBlock *Branch, Value *ScratchPtr) {
   // Only a diamond: the untaken side falls straight to the join, so exactly
   // one successor of the arm is the join and the join has two predecessors.
   BasicBlock *Arm = nullptr, *Join = nullptr;
+  // Which successor the chosen arm is: 0 is the true edge, 1 the false one.
+  // Without this the call below had no way to know whether the condition guards
+  // the arm or its opposite, and the pass masked with it unchanged.
+  int Selected = -1;
   for (int Side = 0; Side < 2; ++Side) {
     BasicBlock *Cand = Side ? E : T;
     BasicBlock *Other = Side ? T : E;
@@ -307,7 +315,7 @@ bool LGGPUIfConvert::convert(BasicBlock *Branch, Value *ScratchPtr) {
                   Branch->getName() + ": " + Why);
       continue;
     }
-    Arm = Cand, Join = Other;
+    Arm = Cand, Join = Other, Selected = Side;
     break;
   }
   if (!Arm) {
@@ -319,7 +327,15 @@ bool LGGPUIfConvert::convert(BasicBlock *Branch, Value *ScratchPtr) {
     ifconvLog("ifconv: converting arm " + Arm->getName() + " into " +
               Branch->getName());
 
-  predicate(Branch, Arm, Br->getCondition(), ScratchPtr);
+  // The arm on the false edge runs when the condition does *not* hold, so the
+  // mask handed to predicate() must be its negation.  Using the condition for
+  // both sides made `if (c) A else B` execute A's body under B's guard.
+  Value *Mask = Br->getCondition();
+  if (Selected == 1) {
+    Mask = BinaryOperator::CreateNot(Mask, "ifconv.pred",
+                                     Branch->getTerminator()->getIterator());
+  }
+  predicate(Branch, Arm, Mask, ScratchPtr);
   Branch->getTerminator()->eraseFromParent();
   BranchInst::Create(Join, Branch);
   Arm->eraseFromParent();
