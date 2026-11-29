@@ -226,6 +226,7 @@ private:
   bool selectMinMaxImmediateALU(SDNode *N);
   bool selectHighMulImmediateALU(SDNode *N);
   bool selectIntegerImmediateALU(SDNode *N);
+  bool selectScalarALU(SDNode *N);
   bool selectImmediateLogicALU(SDNode *N);
   bool selectF32ImmediateALU(SDNode *N);
   bool selectGenericBinaryRow(SDNode *N);
@@ -6156,6 +6157,73 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
   return false;
 }
 
+// The scalar rows: an i32 operation whose two sources are both explicit
+// first-active-lane results stays in SGPRs, because a single uniform input does not
+// make a varying expression uniform -- the rule is kept local and visible rather
+// than inferred from wave uniformity.  The descriptor supplies the implicit SCC
+// definition and the return copies back to a VGPR; both sources stay in IR order,
+// which matters for SUB.
+//
+// The signed/unsigned choice follows the IR promises and nothing else: MUL takes the
+// unsigned row only under nuw, ADD/SUB take the signed row only under nsw, and plain
+// wrapping IR keeps the unsigned spelling.  SCC is clobbered, not returned as an
+// LLVM overflow result.
+//
+// Extracted from selectBinaryALU, where it sat between the shift-immediate row and
+// the f64 block; body unchanged.
+bool LGGPUDAGToDAGISel::selectScalarALU(SDNode *N) {
+  if (N->getValueType(0) != MVT::i32)
+    return false;
+  // Scalar operations require two explicit first-active-lane results.
+  // A single uniform input does not make a varying expression uniform.
+  // Keep the rule local and visible instead of inferring wave uniformity.
+  unsigned ScalarOpcode = 0;
+  switch (N->getOpcode()) {
+  case ISD::MUL:
+    // Both native forms produce the low word. Use the unsigned row only
+    // when LLVM's nuw promise is present, matching the vector rule below.
+    ScalarOpcode = N->getFlags().hasNoUnsignedWrap() ? LGGPU::S_MUL_U32
+                                                   : LGGPU::S_MUL_I32;
+    break;
+  case ISD::ADD:
+    // Both rows agree on the low word. An explicit signed no-wrap promise
+    // selects the signed row; plain wrapping IR keeps its existing row.
+    // SCC is clobbered, not returned as an LLVM overflow result.
+    ScalarOpcode = N->getFlags().hasNoSignedWrap() ? LGGPU::S_ADD_I32
+                                                 : LGGPU::S_ADD_U32;
+    break;
+  case ISD::SUB:
+    ScalarOpcode = N->getFlags().hasNoSignedWrap() ? LGGPU::S_SUB_I32
+                                                 : LGGPU::S_SUB_U32;
+    break;
+  // AND retains its existing predicate-only destination contract.
+  case ISD::OR:  ScalarOpcode = LGGPU::S_OR_B32; break;
+  case ISD::XOR: ScalarOpcode = LGGPU::S_XOR_B32; break;
+  // LLVM defines i32 shifts only below 32; native masking agrees there.
+  case ISD::SHL: ScalarOpcode = LGGPU::S_SLL_B32; break;
+  case ISD::SRL: ScalarOpcode = LGGPU::S_SRL_B32; break;
+  case ISD::SRA: ScalarOpcode = LGGPU::S_SRA_B32; break;
+  case ISD::ROTR: ScalarOpcode = LGGPU::S_ROTR_B32; break;
+  case ISD::MULHS: ScalarOpcode = LGGPU::S_MUL_HI_I32; break;
+  case ISD::MULHU: ScalarOpcode = LGGPU::S_MUL_HI_U32; break;
+  case ISD::SMIN: ScalarOpcode = LGGPU::S_MIN_I32; break;
+  case ISD::SMAX: ScalarOpcode = LGGPU::S_MAX_I32; break;
+  case ISD::UMIN: ScalarOpcode = LGGPU::S_MIN_U32; break;
+  case ISD::UMAX: ScalarOpcode = LGGPU::S_MAX_U32; break;
+  default: break;
+  }
+  if (ScalarOpcode &&
+      isFirstLaneValue(N->getOperand(0)) &&
+      isFirstLaneValue(N->getOperand(1))) {
+    // Preserve both sources in IR order (especially SUB). The descriptor
+    // supplies the implicit SCC definition; the return copies back to VGPR.
+    SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
+    ReplaceNode(N, CurDAG->getMachineNode(ScalarOpcode, SDLoc(N), MVT::i32, Ops));
+    return true;
+  }
+  return false;
+}
+
 // The general i32 immediate rows: one VGPR source and one full 32-bit literal.  They
 // have to stay after the NOT/XNOR patterns above, which give `xor x,-1` a more
 // specific one-source meaning.
@@ -7154,53 +7222,8 @@ bool LGGPUDAGToDAGISel::selectBinaryALU(SDNode *N) {
     return true;
   if (selectShiftImmediateALU(N))
     return true;
-  // Scalar operations require two explicit first-active-lane results.
-  // A single uniform input does not make a varying expression uniform.
-  // Keep the rule local and visible instead of inferring wave uniformity.
-  unsigned ScalarOpcode = 0;
-  switch (N->getOpcode()) {
-  case ISD::MUL:
-    // Both native forms produce the low word. Use the unsigned row only
-    // when LLVM's nuw promise is present, matching the vector rule below.
-    ScalarOpcode = N->getFlags().hasNoUnsignedWrap() ? LGGPU::S_MUL_U32
-                                                   : LGGPU::S_MUL_I32;
-    break;
-  case ISD::ADD:
-    // Both rows agree on the low word. An explicit signed no-wrap promise
-    // selects the signed row; plain wrapping IR keeps its existing row.
-    // SCC is clobbered, not returned as an LLVM overflow result.
-    ScalarOpcode = N->getFlags().hasNoSignedWrap() ? LGGPU::S_ADD_I32
-                                                 : LGGPU::S_ADD_U32;
-    break;
-  case ISD::SUB:
-    ScalarOpcode = N->getFlags().hasNoSignedWrap() ? LGGPU::S_SUB_I32
-                                                 : LGGPU::S_SUB_U32;
-    break;
-  // AND retains its existing predicate-only destination contract.
-  case ISD::OR:  ScalarOpcode = LGGPU::S_OR_B32; break;
-  case ISD::XOR: ScalarOpcode = LGGPU::S_XOR_B32; break;
-  // LLVM defines i32 shifts only below 32; native masking agrees there.
-  case ISD::SHL: ScalarOpcode = LGGPU::S_SLL_B32; break;
-  case ISD::SRL: ScalarOpcode = LGGPU::S_SRL_B32; break;
-  case ISD::SRA: ScalarOpcode = LGGPU::S_SRA_B32; break;
-  case ISD::ROTR: ScalarOpcode = LGGPU::S_ROTR_B32; break;
-  case ISD::MULHS: ScalarOpcode = LGGPU::S_MUL_HI_I32; break;
-  case ISD::MULHU: ScalarOpcode = LGGPU::S_MUL_HI_U32; break;
-  case ISD::SMIN: ScalarOpcode = LGGPU::S_MIN_I32; break;
-  case ISD::SMAX: ScalarOpcode = LGGPU::S_MAX_I32; break;
-  case ISD::UMIN: ScalarOpcode = LGGPU::S_MIN_U32; break;
-  case ISD::UMAX: ScalarOpcode = LGGPU::S_MAX_U32; break;
-  default: break;
-  }
-  if (VT == MVT::i32 && ScalarOpcode &&
-      isFirstLaneValue(N->getOperand(0)) &&
-      isFirstLaneValue(N->getOperand(1))) {
-    // Preserve both sources in IR order (especially SUB). The descriptor
-    // supplies the implicit SCC definition; the return copies back to VGPR.
-    SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
-    ReplaceNode(N, CurDAG->getMachineNode(ScalarOpcode, SDLoc(N), MVT::i32, Ops));
+  if (selectScalarALU(N))
     return true;
-  }
   if (VT == MVT::f64) {
     // FRACT flushes denormal input, so require the function's input FTZ
     // mode as well as nnan+nsz. Ordinary f64 subtraction remains refused.
