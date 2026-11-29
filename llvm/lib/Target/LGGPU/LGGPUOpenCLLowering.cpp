@@ -1404,18 +1404,17 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     for (Instruction *I : Snapshot) {
       if (!Pending.count(I))
         continue;
-      bool UsersGone = true;
-      for (User *U : I->users())
-        if (auto *UI = dyn_cast<Instruction>(U))
-          if (Pending.count(UI)) {
-            UsersGone = false;
-            break;
-          }
-      if (UsersGone) {
-        Pending.erase(I);
-        I->eraseFromParent();
-        Progress = true;
-      }
+      // An instruction can only be destroyed once nothing uses it.  "Every user
+      // is also Pending" is not the same thing: a user outside Pending -- an
+      // llvm.lggpu.* call, which this pass keeps -- never goes away, so
+      // deleting its operand aborts in ~Value with "Use still stuck around
+      // after Def is destroyed".  Such a value is refused by name below
+      // instead.
+      if (!I->use_empty())
+        continue;
+      Pending.erase(I);
+      I->eraseFromParent();
+      Progress = true;
     }
   }
   // A vector phi pair can reference each other (header uses the latch value
@@ -1439,6 +1438,12 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
     I->replaceAllUsesWith(PoisonValue::get(I->getType()));
   for (Instruction *I : Cycle)
     I->eraseFromParent();
+  // Anything still in Pending has a user this pass does not rewrite, so it
+  // cannot be scalarised.  Refuse it by name rather than leaving a vector to
+  // reach the selector, which has no row for it.
+  for (Instruction *I : Pending)
+    if (!I->use_empty())
+      rejectNarrow(F, I->getOpcodeName());
   for (Instruction *I : LateErase)
     I->eraseFromParent();
   return Changed;
