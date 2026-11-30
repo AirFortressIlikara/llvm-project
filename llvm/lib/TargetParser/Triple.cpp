@@ -81,6 +81,8 @@ StringRef Triple::getArchTypeName(ArchType Kind) {
     return "loongarch32";
   case loongarch64:
     return "loongarch64";
+  case lggpu:
+    return "lggpu";
   case m68k:
     return "m68k";
   case mips64:
@@ -373,6 +375,9 @@ StringRef Triple::getArchTypePrefix(ArchType Kind) {
   case loongarch64:
     return "loongarch";
 
+  case lggpu:
+    return "lggpu";
+
   case dxil:
     return "dx";
 
@@ -529,6 +534,7 @@ Triple::ArchType Triple::getArchTypeForLLVMName(StringRef Name) {
       .Case("csky", csky)
       .Case("loongarch32", loongarch32)
       .Case("loongarch64", loongarch64)
+      .Case("lggpu", lggpu)
       .Case("dxil", dxil)
       .Case("xtensa", xtensa)
       .Default(UnknownArch);
@@ -681,6 +687,7 @@ Triple::ArchType Triple::parseArch(StringRef ArchName) {
           .Case("csky", Triple::csky)
           .Case("loongarch32", Triple::loongarch32)
           .Case("loongarch64", Triple::loongarch64)
+          .Case("lggpu", Triple::lggpu)
           .Cases({"dxil", "dxilv1.0", "dxilv1.1", "dxilv1.2", "dxilv1.3",
                   "dxilv1.4", "dxilv1.5", "dxilv1.6", "dxilv1.7", "dxilv1.8",
                   "dxilv1.9", "dxilv1.10"},
@@ -987,6 +994,7 @@ static Triple::ObjectFormatType getDefaultFormat(const Triple &T) {
   case Triple::hsail:
   case Triple::kalimba:
   case Triple::lanai:
+  case Triple::lggpu:
   case Triple::loongarch32:
   case Triple::loongarch64:
   case Triple::m68k:
@@ -1797,6 +1805,7 @@ unsigned Triple::getArchPointerBitWidth(llvm::Triple::ArchType Arch) {
   case llvm::Triple::bpfeb:
   case llvm::Triple::bpfel:
   case llvm::Triple::hsail64:
+  case llvm::Triple::lggpu:
   case llvm::Triple::loongarch64:
   case llvm::Triple::mips64:
   case llvm::Triple::mips64el:

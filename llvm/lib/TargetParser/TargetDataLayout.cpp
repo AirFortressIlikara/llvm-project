@@ -438,6 +438,20 @@ static std::string computeSPIRVDataLayout(const Triple &TT) {
          "v512:512-v1024:1024-n8:16:32:64-G1";
 }
 
+static std::string computeLGGPUDataLayout() {
+  // Data layout (keep in sync with clang/lib/Basic/Targets/LGGPU.h)
+  return "e"        // Little endian
+         "-p:64:64" // 64-bit flat pointers, 64 bit aligned
+         "-i16:16"  // i16 is a storage type only
+         "-i32:32"
+         "-i64:64"
+         "-f16:16"
+         "-f32:32"
+         "-f64:64"
+         "-n32" // 32 bit native integer width
+         "-S64"; // 64 bit natural stack alignment
+}
+
 static std::string computeLanaiDataLayout() {
   // Data layout (keep in sync with clang/lib/Basic/Targets.cpp)
   return "E"        // Big endian
@@ -566,6 +580,8 @@ std::string Triple::computeDataLayout(StringRef ABIName) const {
     return computeSPIRVDataLayout(*this);
   case Triple::lanai:
     return computeLanaiDataLayout();
+  case Triple::lggpu:
+    return computeLGGPUDataLayout();
   case Triple::wasm32:
   case Triple::wasm64:
     return computeWebAssemblyDataLayout(*this);
