@@ -143,6 +143,17 @@ namespace clang {
   };
   }
 
+  /// LGGPU builtins
+  namespace LGGPU {
+  enum {
+    LastTIBuiltin = clang::Builtin::FirstTSBuiltin - 1,
+#define GET_BUILTIN_ENUMERATORS
+#include "clang/Basic/BuiltinsLGGPU.inc"
+#undef GET_BUILTIN_ENUMERATORS
+    LastTSBuiltin
+  };
+  }
+
   /// DirectX builtins
   namespace DirectX {
   enum {

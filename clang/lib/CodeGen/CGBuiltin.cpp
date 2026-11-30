@@ -134,6 +134,17 @@ static Value *EmitTargetArchBuiltinExpr(CodeGenFunction *CGF,
     [[fallthrough]];
   case llvm::Triple::spirv:
     return CGF->EmitSPIRVBuiltinExpr(BuiltinID, E);
+  case llvm::Triple::spir:
+  case llvm::Triple::spir64:
+    // SPIR64TargetInfo carries the LG200 builtin table so that a kernel written
+    // for the LG200 backend can be fed to it as portable SPIR IR.  Only those
+    // builtins are handled here; anything else falls through to the generic
+    // path, which reports it as unsupported, exactly as before.
+    if (Value *V = CGF->EmitLGGPUBuiltinExpr(BuiltinID, E))
+      return V;
+    return nullptr;
+  case llvm::Triple::lggpu:
+    return CGF->EmitLGGPUBuiltinExpr(BuiltinID, E);
   case llvm::Triple::avr:
     return CGF->EmitAVRBuiltinExpr(BuiltinID, E);
   default:
