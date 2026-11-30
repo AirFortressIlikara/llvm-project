@@ -26,7 +26,14 @@ option(
 set( LIBCLC_ARCHS_NVPTX nvptx64 )
 set( LIBCLC_ARCHS_AMDGPU amdgpu amdgcn )
 set( LIBCLC_ARCHS_SPIRV spirv spirv32 spirv64 )
-set( LIBCLC_ARCHS_ALL ${LIBCLC_ARCHS_AMDGPU} ${LIBCLC_ARCHS_NVPTX} ${LIBCLC_ARCHS_SPIRV} )
+# Portable LLVM IR for a native backend.  spir64 is not SPIR-V: it is the plain
+# SPIR triple, whose module a native consumer selects instructions from.  It is
+# kept out of LIBCLC_ARCHS_SPIRV deliberately -- that group requires the SPIR-V
+# backend or llvm-spirv, and it also drops the generic OpenCL wrappers, which a
+# native consumer cannot synthesize for itself.
+set( LIBCLC_ARCHS_SPIR spir64 )
+set( LIBCLC_ARCHS_ALL ${LIBCLC_ARCHS_AMDGPU} ${LIBCLC_ARCHS_NVPTX}
+    ${LIBCLC_ARCHS_SPIRV} ${LIBCLC_ARCHS_SPIR} )
 
 set(LIBCLC_TARGET ${LLVM_DEFAULT_TARGET_TRIPLE})
 
@@ -109,6 +116,10 @@ elseif(LIBCLC_TARGET_ARCH IN_LIST LIBCLC_ARCHS_NVPTX)
   set(LIBCLC_ARCH_DIR nvptx)
 elseif(LIBCLC_TARGET_ARCH IN_LIST LIBCLC_ARCHS_SPIRV)
   set(LIBCLC_ARCH_DIR spirv)
+elseif(LIBCLC_TARGET_ARCH IN_LIST LIBCLC_ARCHS_SPIR)
+  # No arch-specific sources: the generic implementations are what a native
+  # backend needs, since it cannot substitute its own.
+  set(LIBCLC_ARCH_DIR generic)
 endif()
 
 if(LIBCLC_TARGET_ARCH IN_LIST LIBCLC_ARCHS_SPIRV)
