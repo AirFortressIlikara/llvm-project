@@ -414,6 +414,13 @@ Makes programs 10x faster by doing Special New Thing.
 
 ### Changes to the Hexagon Backend
 
+### Changes to the LGGPU Backend
+
+* Added the Loongson LG200 GPU backend, as an experimental target. It provides a
+  complete MC layer and a minimal code generator for kernel code, plus the
+  target-specific intrinsics for the tensor unit. See
+  [User Guide for the LGGPU Target](LGGPUUsage) for details.
+
 ### Changes to the LoongArch Backend
 
 ### Changes to the MIPS Backend

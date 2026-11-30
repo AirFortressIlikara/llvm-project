@@ -304,6 +304,11 @@ aankit@qti.qualcomm.com (email), [aankit-ca](https://github.com/aankit-ca)
 Jacques Pienaar \
 jpienaar@google.com (email), [jpienaar](https://github.com/jpienaar) (GitHub)
 
+#### LGGPU backend
+
+Ilikara \
+3435193369@qq.com (email), [AirFortressIlikara](https://github.com/AirFortressIlikara) (GitHub)
+
 #### LoongArch backend
 
 Weining Lu \

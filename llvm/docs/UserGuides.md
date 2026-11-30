@@ -73,6 +73,7 @@ RISCV/RISCVVCIX
 SandboxIR
 Telemetry
 LFI
+LGGPUUsage
 AdminTasks
 Benchmarking
 CMakePrimer
@@ -408,3 +409,7 @@ yaml2obj
 - {doc}`LFI <LFI>`
 
   This document describes the Lightweight Fault Isolation (LFI) target in LLVM.
+
+- {doc}`LGGPUUsage`
+
+  This document describes the LGGPU target in LLVM.
