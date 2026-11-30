@@ -103,9 +103,22 @@ def SCALAR_BITCMPREV0_IMM_B32 : LGGPUScalarBitCompareImmediate;
 def SCALAR_BITCMPREV1_IMM_B32 : LGGPUScalarBitCompareImmediate;
 
 // The old four-register model did not preserve the probe's pointer.
-// Keep every input quad below V64, even under pressure; a fixed destination
-// alone would not prevent the allocator from placing a source on top of it.
-def MMA323Input : RegisterClass<"LGGPU", [v4i32], 128, (trunc VGPR128, 16)>;
+// Keep every input quad out of the four accumulator windows V64..V191 that the
+// window forms read and write implicitly; a fixed destination alone would not
+// prevent the allocator from placing a source on top of it.
+//
+// Both halves that are clear of those windows have to be offered: the quads
+// below V64 (V4..V63) and the ones at V192..V255.  With only the low half the
+// class has fifteen usable quads once V0 and the V64 window are reserved, and
+// that is too few for the 112-block int8 GEMM: on 24.0.0git the greedy
+// allocator answers the pressure by splitting each input range (222 lr-split
+// copies) and inline-spilling it (109 spills, 218 scratch stores), which took
+// the champion kernel from 2480 to 4911 instructions and made it refusable at
+// the default spill budget.  The high half was never reachable because
+// (trunc VGPR128, 16) keeps the first sixteen 4-aligned quads, i.e. V0..V63.
+def MMA323Input : RegisterClass<"LGGPU", [v4i32], 128,
+                                (add (trunc VGPR128, 16),
+                                     (trunc (shl VGPR128, 48), 16))>;
 def MMA323InputOp : RegisterOperand<MMA323Input>;
 
 // A four-word tuple does not fit one scratch access, and the spiller records only
