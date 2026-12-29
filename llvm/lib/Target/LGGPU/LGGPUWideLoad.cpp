@@ -39,6 +39,7 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsLGGPU.h"
 #include "llvm/IR/Module.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
@@ -66,6 +67,10 @@ using namespace llvm;
 static cl::opt<bool> EnableWideStore(
     "lggpu-wide-store", cl::Hidden,
     cl::desc("Merge two adjacent 64-bit stores into one 128-bit store"));
+
+static cl::opt<bool> EnableWideI64Load(
+    "lggpu-wide-i64-load", cl::Hidden, cl::init(true),
+    cl::desc("Merge two adjacent 64-bit loads into one 128-bit load"));
 
 static cl::opt<bool> DisableWideLoad("lggpu-disable-wide-load", cl::Hidden,
                                      cl::desc("Do not merge adjacent loads"),
@@ -351,9 +356,65 @@ public:
       // loads, and clearing on every non-load instruction (the first version of
       // this) meant four loads were never accumulated at all.
       SmallVector<LoadInst *, 8> Loads;
+      SmallVector<LoadInst *, 4> I64Loads;
       for (Instruction &I : BB) {
         bool MemoryOp = I.mayReadOrWriteMemory();
         auto *LI = dyn_cast<LoadInst>(&I);
+        if (EnableWideI64Load && LI && LI->isSimple() &&
+            LI->getType()->isIntegerTy(64) && !LI->getType()->isVectorTy()) {
+          Loads.clear();
+          I64Loads.push_back(LI);
+          if (I64Loads.size() > 2)
+            I64Loads.erase(I64Loads.begin());
+          if (I64Loads.size() == 2) {
+            Value *Common = nullptr;
+            bool Ok = true;
+            for (unsigned k = 0; k != 2 && Ok; ++k) {
+              Value *B = nullptr;
+              uint64_t O = 0;
+              if (!decomposeConstantOffset(I64Loads[k]->getPointerOperand(), B,
+                                           O)) {
+                if (k == 0) {
+                  B = I64Loads[k]->getPointerOperand();
+                  O = 0;
+                } else {
+                  Ok = false;
+                }
+              }
+              if (!Ok || O != 8ull * k)
+                Ok = false;
+              else if (k == 0)
+                Common = B;
+              else if (B != Common)
+                Ok = false;
+            }
+            if (Ok && Common) {
+              Align EffAlign = std::max(
+                  I64Loads[0]->getAlign(),
+                  alignmentOf(Common, DL, &AC, &AssumedAligned));
+              if (EffAlign.value() >= 16) {
+                IRBuilder<> B(I64Loads[0]);
+                auto *I32Ty = Type::getInt32Ty(F.getContext());
+                auto *VecTy = FixedVectorType::get(I32Ty, 4);
+                auto *Wide =
+                    B.CreateAlignedLoad(VecTy, Common, Align(16), "lggpu.wide");
+                Function *Pack = Intrinsic::getOrInsertDeclaration(
+                    F.getParent(), Intrinsic::lggpu_pack_i64);
+                for (unsigned k = 0; k != 2; ++k) {
+                  Value *W0 = B.CreateExtractElement(Wide, B.getInt32(2 * k));
+                  Value *W1 =
+                      B.CreateExtractElement(Wide, B.getInt32(2 * k + 1));
+                  Value *Pair = B.CreateCall(Pack, {W0, W1}, "lggpu.pack");
+                  I64Loads[k]->replaceAllUsesWith(Pair);
+                  Doomed.push_back(I64Loads[k]);
+                }
+                I64Loads.clear();
+                Changed = true;
+              }
+            }
+          }
+          continue;
+        }
         if (!LI || !LI->isSimple() || !LI->getType()->isIntegerTy(32) ||
             LI->getType()->isVectorTy()) {
           // Any memory operation breaks the run.  An AA-based version of this
@@ -362,10 +423,13 @@ public:
           // between the loads, and `w4r`, a read between them), because a
           // kernel-argument buffer carries no noalias fact for AA to use.  It
           // was reverted rather than kept as an untested improvement.
-          if (MemoryOp)
+          if (MemoryOp) {
             Loads.clear();
+            I64Loads.clear();
+          }
           continue;
         }
+        I64Loads.clear();
         Loads.push_back(LI);
         if (Loads.size() > 4)
           Loads.erase(Loads.begin());

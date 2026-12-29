@@ -4,7 +4,7 @@
 define i64 @zero_extended(ptr addrspace(1) %p) {
 ; CHECK-LABEL: zero_extended:
 ; CHECK: load_v_flat_b32
-; CHECK: check k vm vs sm
+; CHECK: check vm
 ; CHECK: exit
   %x = load i32, ptr addrspace(1) %p, align 4
   %v = zext i32 %x to i64
@@ -13,7 +13,7 @@ define i64 @zero_extended(ptr addrspace(1) %p) {
 define i64 @sign_extended(ptr addrspace(1) %p) {
 ; CHECK-LABEL: sign_extended:
 ; CHECK: load_v_flat_b32
-; CHECK: check k vm vs sm
+; CHECK: check vm
 ; CHECK: v_sra_b32
 ; CHECK: exit
   %x = load i32, ptr addrspace(1) %p, align 4

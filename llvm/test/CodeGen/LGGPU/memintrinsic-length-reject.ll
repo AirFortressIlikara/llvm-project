@@ -34,9 +34,9 @@
 ; iteration with a 64-bit trip count), not an unrolled byte stream.
 ; LOOP-LABEL: copy:
 ; LOOP: LBB0_1:
-; LOOP: load_v_flat_u8
-; LOOP: store_v_flat_b8
-; LOOP: v_cmp_ge_u64
+; LOOP-DAG: load_v_flat_u8
+; LOOP-DAG: store_v_flat_b8
+; LOOP-DAG: v_cmp_ge_u64
 ; LOOP: czb
 ; LOOP: exit
 

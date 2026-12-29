@@ -25,13 +25,13 @@
 ; about spilling as such.
 ;
 ; RUN: llvm-extract --func=spill_one_wave %s -o - \
-; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -verify-machineinstrs -o - | FileCheck %s --check-prefix=ONE
+; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-machine-sched=false -verify-machineinstrs -o - | FileCheck %s --check-prefix=ONE
 ; RUN: llvm-extract --func=spill_one_wave %s -o - \
-; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill -verify-machineinstrs -o - | FileCheck %s --check-prefix=ONE-THREADID
-; RUN: not llc -lggpu-max-vgprs=256 -mtriple=lggpu < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=MANY
-; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill -verify-machineinstrs < %s -o - \
+; RUN:     | llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-machine-sched=false -lggpu-multiwave-spill -verify-machineinstrs -o - | FileCheck %s --check-prefix=ONE-THREADID
+; RUN: not llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-machine-sched=false < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=MANY
+; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-machine-sched=false -lggpu-multiwave-spill -verify-machineinstrs < %s -o - \
 ; RUN:     | FileCheck %s --check-prefix=LAYOUT
-; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-multiwave-spill -verify-machineinstrs \
+; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-machine-sched=false -lggpu-multiwave-spill -verify-machineinstrs \
 ; RUN:     -lggpu-spill-groups=1 < %s -o - | FileCheck %s --check-prefix=LAYOUT
 ; RUN: llc -lggpu-max-vgprs=256 -mtriple=lggpu -lggpu-opencl-native -lggpu-opencl-kernarg-base=0x700010800 \
 ; RUN:     -stop-after=lggpu-opencl-lowering < %s -o - | FileCheck %s --check-prefix=ATTR

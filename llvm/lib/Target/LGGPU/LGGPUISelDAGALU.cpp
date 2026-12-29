@@ -1731,11 +1731,18 @@ bool LGGPUDAGToDAGISel::selectBFENarrowALU(SDNode *N) {
         RightCount->getZExtValue() < 32) {
       auto *LeftCount = dyn_cast<ConstantSDNode>(Left.getOperand(1));
       SDValue Shift = Left.getOperand(0);
+      unsigned ExtWidth = 32 - RightCount->getZExtValue();
+      bool MatchSRL = false;
+      if (Shift.getOpcode() == ISD::SRL) {
+        if (auto *Off = dyn_cast<ConstantSDNode>(Shift.getOperand(1)))
+          MatchSRL = Off->getZExtValue() <= 32u - ExtWidth;
+      }
       if (LeftCount &&
           LeftCount->getZExtValue() == RightCount->getZExtValue() &&
-          Shift.getOpcode() == ISD::SRA && Shift.getNode()->hasOneUse()) {
+          Shift.getNode()->hasOneUse() &&
+          (Shift.getOpcode() == ISD::SRA || MatchSRL)) {
         selectBFE(N, LGGPU::V_BFE_I32, Shift.getOperand(0), Shift.getOperand(1),
-                  32 - RightCount->getZExtValue());
+                  ExtWidth);
         return true;
       }
     }

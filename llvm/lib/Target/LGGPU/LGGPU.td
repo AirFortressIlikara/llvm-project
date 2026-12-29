@@ -22,10 +22,28 @@ def LGGPU : Target {
 }
 
 // ---- subtarget -------------------------------------------------------------
-def FeatureLG200 : SubtargetFeature<"lg200", "HasLG200", "true",
-                                    "LG200 ISA version 200">;
-def FeatureLG210 : SubtargetFeature<"lg210", "HasLG210", "true",
-                                    "LG210 ISA version 210">;
+// Model generations and orthogonal capabilities separately (following AMDGPU's
+// FeatureGFX* + orthogonal Feature* pattern) so future lg210/lg211/lg220 parts
+// only flip the features they actually change instead of scattering CPU-name
+// checks across CodeGen passes.
+class LGGPUFeature<string Name, string Field, string Desc,
+                   list<SubtargetFeature> Implies = []>
+    : SubtargetFeature<Name, Field, "true", Desc, Implies>;
+
+def FeatureConservativeLoadFence :
+    LGGPUFeature<"conservative-load-fence", "NeedsConservativeLoadFence",
+                 "Use conservative completion waits after flat loads and MMAs">;
+
+def FeatureSplitCompletionCheck :
+    LGGPUFeature<"split-completion-check", "HasSplitCompletionCheck",
+                 "Support split completion-class wait masks (k/vm/vs/sm)">;
+
+def FeatureLG200 :
+    LGGPUFeature<"lg200", "HasLG200", "LG200 ISA generation 200",
+                 [FeatureConservativeLoadFence]>;
+def FeatureLG210 :
+    LGGPUFeature<"lg210", "HasLG210", "LG210 ISA generation 210",
+                 [FeatureConservativeLoadFence]>;
 
 // The scheduling model is the measured one (see the include below).  It was NoSchedModel until the per-
 // instruction costs were measured, which meant every instruction looked like one cycle to the machine
@@ -46,6 +64,8 @@ def LGGPUSchedModel : SchedMachineModel {
 
 def : ProcessorModel<"lg200", LGGPUSchedModel, [FeatureLG200]>;
 def : ProcessorModel<"lg210", LGGPUSchedModel, [FeatureLG210]>;
+// Future parts (e.g. lg211, lg220) should add a generation feature and a
+// dedicated SchedMachineModel once measured, reusing the same scheduler code.
 
 // ---- registers + instructions (generated) ---------------------------------
 include "generated/LGGPURegisterInfo.td"

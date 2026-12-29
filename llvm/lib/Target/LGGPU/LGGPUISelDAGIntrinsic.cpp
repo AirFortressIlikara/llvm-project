@@ -17,6 +17,14 @@
 
 #include "LGGPU.h"
 #include "LGGPUISelDAGCommon.h"
+#include "llvm/Support/CommandLine.h"
+
+using namespace llvm;
+
+static cl::opt<bool> ScalarKernarg(
+    "lggpu-scalar-kernarg", cl::init(true), cl::Hidden,
+    cl::desc("Load OpenCL kernarg entries with scalar flat loads "
+             "(LOAD_S_FLAT_W1/W2) into SGPRs"));
 #include "LGGPUISelDAGToDAG.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
@@ -1356,6 +1364,64 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
     // dynamic ABI matters for more than tidiness: the kernels that use the
     // tile/MMA family compile differently when their pointer arguments are
     // ordinary loads, and that shape is not correct on this board yet.
+    auto emitKernargLoad = [&](SDLoc DL, SDValue Pred, SDValue Addr,
+                               uint64_t ByteOff,
+                               bool AddrIsScalar = false,
+                               uint32_t ImmOff = 0) -> MachineSDNode * {
+      if (ScalarKernarg) {
+        SDValue SAddr = AddrIsScalar ? Addr : readFirstLaneI64(Addr, DL);
+        SDValue SOps[] = {SAddr, CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
+                          CurDAG->getTargetConstant(ImmOff, DL, MVT::i32),
+                          CurDAG->getEntryNode()};
+        if ((ByteOff & 7u) == 0u)
+          return CurDAG->getMachineNode(
+              LGGPU::LOAD_S_FLAT_W2, DL,
+              CurDAG->getVTList(MVT::i64, MVT::Other), SOps);
+        MachineSDNode *Lo = CurDAG->getMachineNode(
+            LGGPU::LOAD_S_FLAT_W1, DL, CurDAG->getVTList(MVT::i32, MVT::Other),
+            SOps);
+        SDValue Zero = SDValue(
+            CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
+                                   CurDAG->getTargetConstant(0, DL, MVT::i32)),
+            0);
+        SDValue PairOps[] = {
+            CurDAG->getTargetConstant(LGGPU::SGPR64RegClassID, DL, MVT::i32),
+            SDValue(Lo, 0), CurDAG->getTargetConstant(sub0, DL, MVT::i32), Zero,
+            CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+        return CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64,
+                                      PairOps);
+      }
+      SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
+      SDValue Ops[] = {Pred,
+                       Addr,
+                       Scalar,
+                       CurDAG->getTargetConstant(1, DL, MVT::i32),
+                       CurDAG->getTargetConstant(0, DL, MVT::i32),
+                       CurDAG->getEntryNode()};
+      // A 64-bit load covers pointers and 8-byte-aligned scalars directly,
+      // while 4-byte-aligned scalars (e.g. a second consecutive float/int arg)
+      // must use LOAD_V_FLAT_B32 to avoid an unaligned b64 flat load.
+      if ((ByteOff & 7u) == 0u) {
+        return CurDAG->getMachineNode(LGGPU::LOAD_V_FLAT_B64, DL,
+                                      CurDAG->getVTList(MVT::i64, MVT::Other),
+                                      Ops);
+      }
+      MachineSDNode *Lo = CurDAG->getMachineNode(
+          LGGPU::LOAD_V_FLAT_B32, DL, CurDAG->getVTList(MVT::i32, MVT::Other),
+          Ops);
+      SDValue ZeroOps[] = {Pred, CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      SDValue Zero = SDValue(
+          CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32, ZeroOps),
+          0);
+      SDValue PairOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+          SDValue(Lo, 0),
+          CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          Zero,
+          CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      return CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64,
+                                    PairOps);
+    };
     if (F.hasFnAttribute("lggpu-opencl-kernarg-dynamic")) {
       uint64_t KernargOffset = 0;
       const Attribute OffAttr = F.getFnAttribute("lggpu-opencl-kernarg-offset");
@@ -1367,17 +1433,9 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
       if (TargetOffset != uint32_t(TargetOffset))
         report_fatal_error("ABI 6 kernarg offset does not fit one word", false);
       SDLoc DL(N);
+      SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
       SDValue Addr = dynamicFlatAddress(TargetOffset, DL);
-      SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
-      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
-                       Addr,
-                       Scalar,
-                       CurDAG->getTargetConstant(1, DL, MVT::i32),
-                       CurDAG->getTargetConstant(0, DL, MVT::i32),
-                       CurDAG->getEntryNode()};
-      MachineSDNode *Res =
-          CurDAG->getMachineNode(LGGPU::LOAD_V_FLAT_B64, DL,
-                                 CurDAG->getVTList(MVT::i64, MVT::Other), Ops);
+      MachineSDNode *Res = emitKernargLoad(DL, Pred, Addr, TargetOffset);
       ReplaceNode(N, Res);
       return true;
     }
@@ -1390,12 +1448,40 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
       report_fatal_error("invalid native OpenCL argument-buffer address",
                          false);
     // The record is host-written and read-only while the kernel runs, so the
-    // read is invariant and the work-group loop may hoist it.  A 64-bit load
-    // covers a pointer argument exactly; scalar arguments truncate the result
-    // in IR, which costs nothing because the extra half is never used.
+    // read is invariant and the work-group loop may hoist it.
     SDLoc DL(N);
     uint64_t TargetAddress = Address + Offset->getZExtValue();
     SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+    if (ScalarKernarg) {
+      auto SMove = [&](uint32_t Word) {
+        return SDValue(
+            CurDAG->getMachineNode(
+                LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
+                CurDAG->getTargetConstant(Word, DL, MVT::i32)),
+            0);
+      };
+      // Fold small aligned byte offsets into LOAD_S_FLAT_W1/W2's 20-bit UO20
+      // field so all kernarg loads share one base address pair.
+      const uint64_t ArgOff = Offset->getZExtValue();
+      const uint64_t Align = ((TargetAddress & 7u) == 0u) ? 8u : 4u;
+      const bool FoldImm = ArgOff < (1u << 20) && (ArgOff % Align) == 0u &&
+                           ((Address & 7u) == 0u || (Align == 4u && (Address & 3u) == 0u));
+      const uint64_t BaseAddr = FoldImm ? Address : TargetAddress;
+      const uint32_t ImmOff = FoldImm ? uint32_t(ArgOff) : 0u;
+      SDValue PairOps[] = {
+          CurDAG->getTargetConstant(LGGPU::SGPR64RegClassID, DL, MVT::i32),
+          SMove(uint32_t(BaseAddr)),
+          CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+          SMove(uint32_t(BaseAddr >> 32)),
+          CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      SDValue SAddr(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                           MVT::i64, PairOps),
+                    0);
+      MachineSDNode *Res = emitKernargLoad(DL, Pred, SAddr, TargetAddress,
+                                           /*AddrIsScalar=*/true, ImmOff);
+      ReplaceNode(N, Res);
+      return true;
+    }
     auto Move = [&](uint32_t Word) {
       SDValue Ops[] = {Pred, CurDAG->getTargetConstant(Word, DL, MVT::i32)};
       return SDValue(
@@ -1410,16 +1496,7 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
     SDValue Addr = SDValue(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE,
                                                   DL, MVT::i64, PairOps),
                            0);
-    SDValue Scalar = CurDAG->getRegister(LGGPU::S20, MVT::i32);
-    SDValue Ops[] = {Pred,
-                     Addr,
-                     Scalar,
-                     CurDAG->getTargetConstant(1, DL, MVT::i32),
-                     CurDAG->getTargetConstant(0, DL, MVT::i32),
-                     CurDAG->getEntryNode()};
-    MachineSDNode *Res =
-        CurDAG->getMachineNode(LGGPU::LOAD_V_FLAT_B64, DL,
-                               CurDAG->getVTList(MVT::i64, MVT::Other), Ops);
+    MachineSDNode *Res = emitKernargLoad(DL, Pred, Addr, TargetAddress);
     ReplaceNode(N, Res);
     return true;
   }
@@ -1705,6 +1782,16 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithoutChain(SDNode *N) {
     SDValue AndOps[] = {Gate, Mask};
     ReplaceNode(N,
                 CurDAG->getMachineNode(LGGPU::S_AND_B32, DL, MVT::i32, AndOps));
+    return true;
+  }
+  if (ID && ID->getZExtValue() == Intrinsic::lggpu_pack_i64) {
+    SDLoc DL(N);
+    SDValue Ops[] = {
+        CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+        N->getOperand(1), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+        N->getOperand(2), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                          MVT::i64, Ops));
     return true;
   }
   if (ID && (ID->getZExtValue() == Intrinsic::lggpu_quadmask_i32 ||

@@ -45,13 +45,20 @@
 namespace llvm {
 
 /// Machine-scheduler strategy for LGGPU: register excess outranks latency.
-class LGGPUSchedStrategy : public GenericScheduler {
+class LGGPUMaxOccupancySchedStrategy final : public GenericScheduler {
 public:
-  LGGPUSchedStrategy(const MachineSchedContext *C) : GenericScheduler(C) {}
+  LGGPUMaxOccupancySchedStrategy(const MachineSchedContext *C)
+      : GenericScheduler(C) {}
+
+  void setAllowBatchLoads(bool Allow) { AllowBatchLoads = Allow; }
+  bool getAllowBatchLoads() const { return AllowBatchLoads; }
 
 protected:
   bool tryCandidate(SchedCandidate &Cand, SchedCandidate &TryCand,
                     SchedBoundary *Zone) const override;
+
+private:
+  bool AllowBatchLoads = true;
 };
 
 /// The scheduling DAG that decides whether to keep what it just scheduled.
@@ -64,18 +71,26 @@ protected:
 class LGGPUScheduleDAGMILive final : public ScheduleDAGMILive {
 public:
   LGGPUScheduleDAGMILive(MachineSchedContext *C,
-                         std::unique_ptr<MachineSchedStrategy> S)
-      : ScheduleDAGMILive(C, std::move(S)) {}
+                         std::unique_ptr<MachineSchedStrategy> S,
+                         bool EnableTwoStage = false)
+      : ScheduleDAGMILive(C, std::move(S)), EnableTwoStage(EnableTwoStage) {}
 
   void schedule() override;
 
 private:
+  bool EnableTwoStage = false;
+  struct RegionMetrics {
+    unsigned PeakVGPR = 0;
+    unsigned EstChecks = 0;
+  };
   unsigned peakVGPR(const IntervalPressure &Pressure) const;
-  /// Peak pressure of the region in its current order, measured the way the DAG
-  /// measures it (a fresh tracker over the region), because getRegPressure()
-  /// reports the region's entry pressure rather than its peak.
-  unsigned measurePeak();
-  bool shouldRevert(unsigned Before, unsigned After) const;
+  /// Peak VGPR pressure and estimated completion-CHECK count of the region in
+  /// its current instruction order, measured with a fresh RegPressureTracker
+  /// over [RegionBegin, RegionEnd) so before/after comparisons always measure
+  /// the same region with the same definition.
+  RegionMetrics measureRegion() const;
+  bool shouldRevert(const RegionMetrics &Before,
+                    const RegionMetrics &After) const;
   void revertTo(MachineInstr *Unused);
 
   /// The region as it stood before scheduling.  Kept by value because the
@@ -83,6 +98,54 @@ private:
   /// only record of where they were (AMDGPU keeps the same list,
   /// GCNSchedStrategy.cpp:1364).
   std::vector<MachineInstr *> SavedOrder;
+};
+
+/// Create a lightweight IGroupLP-style DAG mutation (modelled on
+/// AMDGPUIGroupLP) that interleaves shared-memory reads with FMA/MMA compute
+/// groups via acyclic artificial edges so SM load latency hides behind math.
+std::unique_ptr<ScheduleDAGMutation> createLGGPUIGroupLPMutation();
+
+/// Create a barrier-latency DAG mutation (modelled on
+/// AMDGPUBarrierLatencyDAGMutation) that raises edge latency around BARRIER
+/// instructions so preceding writes and loads are scheduled earlier.
+std::unique_ptr<ScheduleDAGMutation> createLGGPUBarrierLatencyMutation();
+
+/// ILP-first strategy (modelled on GCNMaxILPSchedStrategy): delegates directly
+/// to GenericScheduler's latency/critical-path ordering while still guarded
+/// by LGGPUScheduleDAGMILive's revert check.
+class LGGPUMaxILPSchedStrategy final : public GenericScheduler {
+public:
+  LGGPUMaxILPSchedStrategy(const MachineSchedContext *C)
+      : GenericScheduler(C) {}
+
+protected:
+  bool tryCandidate(SchedCandidate &Cand, SchedCandidate &TryCand,
+                    SchedBoundary *Zone) const override;
+};
+
+/// Memory-clause strategy (modelled on GCNMaxMemoryClauseSchedStrategy):
+/// prioritizes batching memory loads and stores to coalesce CHECK waits.
+class LGGPUMaxMemClauseSchedStrategy final : public GenericScheduler {
+public:
+  LGGPUMaxMemClauseSchedStrategy(const MachineSchedContext *C)
+      : GenericScheduler(C) {}
+
+protected:
+  bool tryCandidate(SchedCandidate &Cand, SchedCandidate &TryCand,
+                    SchedBoundary *Zone) const override;
+};
+
+/// Minimum-register strategy (modelled on GCNMinRegSchedStrategy): ranks
+/// Excess -> CriticalMax -> CurrentMax ahead of every latency heuristic to
+/// target tight VGPR boundaries (e.g. pulling 130/132 VGPR <= 128).
+class LGGPUMinRegSchedStrategy final : public GenericScheduler {
+public:
+  LGGPUMinRegSchedStrategy(const MachineSchedContext *C)
+      : GenericScheduler(C) {}
+
+protected:
+  bool tryCandidate(SchedCandidate &Cand, SchedCandidate &TryCand,
+                    SchedBoundary *Zone) const override;
 };
 
 } // end namespace llvm

@@ -148,6 +148,7 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // A dynamic element index into a four-lane vector becomes a comparison chain.
   setTargetDAGCombine(ISD::EXTRACT_VECTOR_ELT);
   setTargetDAGCombine(ISD::INSERT_VECTOR_ELT);
+  setTargetDAGCombine(ISD::OR);
   // bfloat16 is storage plus two conversions: the ISA has no bf16 ALU row, and
   // LLVM already promotes bf16 arithmetic to f32, so only the two conversion
   // nodes needed a lowering. The action table is keyed by the node's RESULT
@@ -774,6 +775,37 @@ SDValue LGGPUTargetLowering::PerformDAGCombine(SDNode *N,
   if (N->getOpcode() == ISD::SINT_TO_FP && N->getValueType(0) == MVT::f32 &&
       N->getOperand(0).getValueType() == MVT::i64)
     return LowerSintToFpI64(SDValue(N, 0), DAG);
+  if (N->getOpcode() == ISD::OR && N->getValueType(0) == MVT::i64) {
+    auto MatchLo = [](SDValue V, SDValue &Out) {
+      if (V.getOpcode() == ISD::ZERO_EXTEND &&
+          V.getOperand(0).getValueType() == MVT::i32) {
+        Out = V.getOperand(0);
+        return true;
+      }
+      return false;
+    };
+    auto MatchHi = [](SDValue V, SDValue &Out) {
+      if (V.getOpcode() != ISD::SHL)
+        return false;
+      auto *Sh = dyn_cast<ConstantSDNode>(V.getOperand(1));
+      if (!Sh || Sh->getZExtValue() != 32)
+        return false;
+      SDValue Src = V.getOperand(0);
+      if ((Src.getOpcode() == ISD::ZERO_EXTEND ||
+           Src.getOpcode() == ISD::ANY_EXTEND ||
+           Src.getOpcode() == ISD::SIGN_EXTEND) &&
+          Src.getOperand(0).getValueType() == MVT::i32) {
+        Out = Src.getOperand(0);
+        return true;
+      }
+      return false;
+    };
+    SDValue Lo, Hi;
+    SDValue LHS = N->getOperand(0), RHS = N->getOperand(1);
+    if ((MatchLo(LHS, Lo) && MatchHi(RHS, Hi)) ||
+        (MatchLo(RHS, Lo) && MatchHi(LHS, Hi)))
+      return DAG.getNode(LGGPUISD::PACK_I64, SDLoc(N), MVT::i64, Lo, Hi);
+  }
   // A four-lane vector is four separate registers, so a dynamic element index
   // has no addressing mode: it becomes a comparison chain over the four
   // constant extracts.  Constant indices are selected directly and are left

@@ -73,6 +73,20 @@ public:
   SDValue LowerSintToFpI64(SDValue Op, SelectionDAG &DAG) const;
   SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
 
+  // Keep 128-bit vector loads intact so DAGCombiner does not narrow them back
+  // into redundant b64 loads beside the surviving b128 load.
+  bool shouldReduceLoadWidth(SDNode *Load, ISD::LoadExtType ExtTy, EVT NewVT,
+                             std::optional<unsigned> ByteOffset =
+                                 std::nullopt) const override {
+    if (Load->getOpcode() == ISD::LOAD) {
+      EVT OldVT = cast<LoadSDNode>(Load)->getMemoryVT();
+      if (OldVT == MVT::v4i32 || OldVT == MVT::v4f32)
+        return false;
+    }
+    return TargetLowering::shouldReduceLoadWidth(Load, ExtTy, NewVT,
+                                                 ByteOffset);
+  }
+
   // Prefer the single native f32 MAC for llvm.fmuladd, whose IR contract
   // permits contraction. This does not grant contraction to strict mul/add.
   bool isFMAFasterThanFMulAndFAdd(const MachineFunction &,

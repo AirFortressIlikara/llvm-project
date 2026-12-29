@@ -268,3 +268,497 @@ INITIALIZE_PASS(LGGPULoopLoadHoist, DEBUG_TYPE,
 FunctionPass *llvm::createLGGPULoopLoadHoistPass() {
   return new LGGPULoopLoadHoist();
 }
+
+namespace {
+
+static cl::opt<bool> PromoteConstToSGPR(
+    "lggpu-promote-const-to-sgpr",
+    cl::desc("Promote V_MOV_IMM_B32 constants used only in AnyRegOp VALU "
+             "operands into SGPRs (or ZERO for V_ADDC_U32)"),
+    cl::Hidden, cl::init(true));
+
+static cl::opt<bool> NarrowSllB64(
+    "lggpu-narrow-sll-b64",
+    cl::desc("Narrow V_SLL_B64 with shift count < 32 and only sub0 uses to "
+             "V_SLL_B32"),
+    cl::Hidden, cl::init(true));
+
+class LGGPUPromoteConstToSGPR final : public MachineFunctionPass {
+public:
+  static char ID;
+  LGGPUPromoteConstToSGPR() : MachineFunctionPass(ID) {}
+
+  bool isScalarOrZero(const MachineRegisterInfo &MRI,
+                      const MachineOperand &MO) const {
+    if (!MO.isReg() || !MO.getReg())
+      return false;
+    Register R = MO.getReg();
+    if (R == LGGPU::ZERO)
+      return true;
+    if (R.isVirtual()) {
+      const TargetRegisterClass *RC = MRI.getRegClass(R);
+      return LGGPU::SGPRRegClass.hasSubClassEq(RC) ||
+             LGGPU::SGPR64RegClass.hasSubClassEq(RC) ||
+             LGGPU::PREDRegClass.hasSubClassEq(RC);
+    }
+    return LGGPU::SGPRRegClass.contains(R) ||
+           LGGPU::SGPR64RegClass.contains(R) || LGGPU::PREDRegClass.contains(R);
+  }
+
+  bool isSafeUse(const MachineRegisterInfo &MRI, const MachineOperand &MO,
+                 Register Reg, bool &IsAddcZeroSlot) const {
+    if (!MO.isUse() || MO.getSubReg())
+      return false;
+    const MachineInstr *MI = MO.getParent();
+    unsigned OpIdx = MI->getOperandNo(&MO);
+    unsigned Opc = MI->getOpcode();
+    IsAddcZeroSlot = false;
+    switch (Opc) {
+    case LGGPU::V_ADDC_U32:
+      if (OpIdx != 2 && OpIdx != 3)
+        return false;
+      if (OpIdx == 3)
+        IsAddcZeroSlot = true;
+      return !isScalarOrZero(MRI, MI->getOperand(OpIdx == 2 ? 3 : 2));
+    case LGGPU::V_ADD_U32:
+    case LGGPU::V_SUB_U32:
+      // Out: (vd8, rd8), In: (pj2, gj11, gk11, mod2, clmp1)
+      if (OpIdx != 3 && OpIdx != 4)
+        return false;
+      return !isScalarOrZero(MRI, MI->getOperand(OpIdx == 3 ? 4 : 3));
+    case LGGPU::V_ADD_I32:
+    case LGGPU::V_SUB_I32:
+    case LGGPU::V_AND_B32:
+    case LGGPU::V_OR_B32:
+    case LGGPU::V_XOR_B32:
+    case LGGPU::V_MUL_I32:
+    case LGGPU::V_MUL_U32:
+      // Out: (vd8), In: (pj2, gj11, gk11, ...)
+      if (OpIdx != 2 && OpIdx != 3)
+        return false;
+      return !isScalarOrZero(MRI, MI->getOperand(OpIdx == 2 ? 3 : 2));
+    case LGGPU::V_MAD_I32:
+    case LGGPU::V_MAD_U32:
+      // Out: (vd8), In: (pj2, gj11, gk11, ga11, mod2, clmp1)
+      if (OpIdx != 2 && OpIdx != 3 && OpIdx != 4)
+        return false;
+      for (unsigned Other : {2u, 3u, 4u}) {
+        if (Other != OpIdx && isScalarOrZero(MRI, MI->getOperand(Other)))
+          return false;
+      }
+      return true;
+    case LGGPU::V_SLL_B32:
+    case LGGPU::V_SRL_B32:
+    case LGGPU::V_SRA_B32:
+    case LGGPU::V_SLL_B64:
+    case LGGPU::V_SRL_B64:
+    case LGGPU::V_SRA_B64:
+      return OpIdx == 3;
+    case LGGPU::V_MOV_B32:
+      return OpIdx == 2;
+    default:
+      return false;
+    }
+  }
+
+  bool runOnMachineFunction(MachineFunction &MF) override {
+    if (!PromoteConstToSGPR && !NarrowSllB64)
+      return false;
+    MachineRegisterInfo &MRI = MF.getRegInfo();
+    const TargetInstrInfo *TII = MF.getSubtarget().getInstrInfo();
+    bool Changed = false;
+
+    if (NarrowSllB64) {
+      auto resolveConstImm = [&](Register R) -> std::optional<int64_t> {
+        for (unsigned Depth = 0; Depth < 4; ++Depth) {
+          if (!R.isVirtual() || !MRI.hasOneDef(R))
+            return std::nullopt;
+          const MachineInstr *Def = MRI.getVRegDef(R);
+          if (!Def)
+            return std::nullopt;
+          if (Def->getOpcode() == LGGPU::V_MOV_IMM_B32 &&
+              Def->getNumOperands() >= 3 && Def->getOperand(2).isImm())
+            return Def->getOperand(2).getImm();
+          if (Def->getOpcode() == LGGPU::S_MOV_IMM_B32 &&
+              Def->getNumOperands() >= 2 && Def->getOperand(1).isImm())
+            return Def->getOperand(1).getImm();
+          if (Def->isCopy() && Def->getOperand(1).isReg() &&
+              Def->getOperand(1).getSubReg() == 0) {
+            R = Def->getOperand(1).getReg();
+            continue;
+          }
+          return std::nullopt;
+        }
+        return std::nullopt;
+      };
+
+      SmallVector<MachineInstr *, 16> SllCandidates;
+      for (MachineBasicBlock &MBB : MF) {
+        for (MachineInstr &MI : MBB) {
+          if (MI.getOpcode() != LGGPU::V_SLL_B64 || MI.getNumOperands() < 6)
+            continue;
+          if (!MI.getOperand(0).isReg() || !MI.getOperand(0).getReg().isVirtual())
+            continue;
+          if (!MI.getOperand(1).isReg() ||
+              MI.getOperand(1).getReg() != LGGPU::P0)
+            continue;
+          if (!MI.getOperand(2).isReg() ||
+              !MI.getOperand(2).getReg().isVirtual() ||
+              MI.getOperand(2).getSubReg() != 0)
+            continue;
+          if (!MI.getOperand(3).isReg() || MI.getOperand(3).getSubReg() != 0)
+            continue;
+          if (!MI.getOperand(4).isImm() || !MI.getOperand(5).isImm())
+            continue;
+          Register Dst = MI.getOperand(0).getReg();
+          if (!MRI.hasOneDef(Dst) || MRI.use_nodbg_empty(Dst))
+            continue;
+          auto Cnt = resolveConstImm(MI.getOperand(3).getReg());
+          if (!Cnt || *Cnt < 0 || *Cnt >= 32)
+            continue;
+          bool OnlySub0 = true;
+          for (const MachineOperand &UseMO : MRI.use_nodbg_operands(Dst)) {
+            if (!UseMO.isReg() || UseMO.getSubReg() != llvm::sub0) {
+              OnlySub0 = false;
+              break;
+            }
+          }
+          if (OnlySub0)
+            SllCandidates.push_back(&MI);
+        }
+      }
+
+      for (MachineInstr *MI : SllCandidates) {
+        Register Dst = MI->getOperand(0).getReg();
+        Register SrcPair = MI->getOperand(2).getReg();
+        Register CntReg = MI->getOperand(3).getReg();
+        Register SrcLo = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+        Register DirectLo;
+        unsigned DirectLoSub = 0;
+        MachineInstr *SrcDef =
+            SrcPair.isVirtual() && MRI.hasOneDef(SrcPair)
+                ? MRI.getVRegDef(SrcPair)
+                : nullptr;
+        if (SrcDef && SrcDef->isRegSequence()) {
+          // Look straight through REG_SEQUENCE(lo, sub0, hi, sub1) so SrcPair
+          // loses its last use and the dead high-word zero copy can be deleted.
+          for (unsigned I = 1; I + 1 < SrcDef->getNumOperands(); I += 2) {
+            if (SrcDef->getOperand(I + 1).isImm() &&
+                SrcDef->getOperand(I + 1).getImm() == llvm::sub0 &&
+                SrcDef->getOperand(I).isReg()) {
+              DirectLo = SrcDef->getOperand(I).getReg();
+              DirectLoSub = SrcDef->getOperand(I).getSubReg();
+              break;
+            }
+          }
+        }
+        if (DirectLo.isValid()) {
+          MRI.clearKillFlags(DirectLo);
+          BuildMI(*MI->getParent(), MI, MI->getDebugLoc(),
+                  TII->get(TargetOpcode::COPY), SrcLo)
+              .addReg(DirectLo, 0, DirectLoSub);
+        } else {
+          BuildMI(*MI->getParent(), MI, MI->getDebugLoc(),
+                  TII->get(TargetOpcode::COPY), SrcLo)
+              .addReg(SrcPair, 0, llvm::sub0);
+        }
+        Register DstLo = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+        BuildMI(*MI->getParent(), MI, MI->getDebugLoc(),
+                TII->get(LGGPU::V_SLL_B32), DstLo)
+            .addReg(MI->getOperand(1).getReg())
+            .addReg(SrcLo)
+            .addReg(CntReg)
+            .addImm(MI->getOperand(4).getImm())
+            .addImm(MI->getOperand(5).getImm());
+        SmallVector<MachineOperand *, 8> Uses;
+        for (MachineOperand &UseMO : MRI.use_nodbg_operands(Dst))
+          Uses.push_back(&UseMO);
+        for (MachineOperand *UseMO : Uses) {
+          UseMO->setReg(DstLo);
+          UseMO->setSubReg(0);
+        }
+        MI->eraseFromParent();
+        if (SrcDef && SrcDef->isRegSequence() && MRI.use_nodbg_empty(SrcPair))
+          SrcDef->eraseFromParent();
+        Changed = true;
+      }
+
+      // Fold V_SLL_B32(V_SLL_B32(x, c1), c2) -> V_SLL_B32(x, c1 + c2) when
+      // 0 <= c1, c2 and c1 + c2 < 32 (cleans up chains left by narrowing).
+      auto peelCopy = [&](Register R) -> Register {
+        for (unsigned Depth = 0; Depth < 4; ++Depth) {
+          if (!R.isVirtual() || !MRI.hasOneDef(R))
+            return R;
+          const MachineInstr *Def = MRI.getVRegDef(R);
+          if (Def && Def->isCopy() && Def->getOperand(1).isReg() &&
+              Def->getOperand(1).getSubReg() == 0) {
+            R = Def->getOperand(1).getReg();
+            continue;
+          }
+          return R;
+        }
+        return R;
+      };
+      for (MachineBasicBlock &MBB : MF) {
+        for (MachineInstr &MI : llvm::make_early_inc_range(MBB)) {
+          if (MI.getOpcode() != LGGPU::V_SLL_B32 || MI.getNumOperands() < 6)
+            continue;
+          if (!MI.getOperand(1).isReg() ||
+              MI.getOperand(1).getReg() != LGGPU::P0)
+            continue;
+          if (!MI.getOperand(2).isReg() || MI.getOperand(2).getSubReg() != 0)
+            continue;
+          if (!MI.getOperand(3).isReg() || MI.getOperand(3).getSubReg() != 0)
+            continue;
+          auto C2 = resolveConstImm(MI.getOperand(3).getReg());
+          if (!C2 || *C2 < 0 || *C2 >= 32)
+            continue;
+          Register In1 = peelCopy(MI.getOperand(2).getReg());
+          if (!In1.isVirtual() || !MRI.hasOneDef(In1))
+            continue;
+          MachineInstr *Def1 = MRI.getVRegDef(In1);
+          if (!Def1 || Def1->getOpcode() != LGGPU::V_SLL_B32 ||
+              Def1->getNumOperands() < 6)
+            continue;
+          if (!Def1->getOperand(1).isReg() ||
+              Def1->getOperand(1).getReg() != LGGPU::P0)
+            continue;
+          if (!Def1->getOperand(2).isReg() ||
+              Def1->getOperand(2).getSubReg() != 0)
+            continue;
+          if (!Def1->getOperand(3).isReg() ||
+              Def1->getOperand(3).getSubReg() != 0)
+            continue;
+          auto C1 = resolveConstImm(Def1->getOperand(3).getReg());
+          if (!C1 || *C1 < 0 || *C1 >= 32 || *C1 + *C2 >= 32)
+            continue;
+          // Ensure Def1 dominates MI: simplest safe check is same MBB and Def1
+          // appears before MI.
+          if (Def1->getParent() != &MBB)
+            continue;
+          Register NewCnt = MRI.createVirtualRegister(&LGGPU::SGPRRegClass);
+          BuildMI(MBB, MI, MI.getDebugLoc(), TII->get(LGGPU::S_MOV_IMM_B32),
+                  NewCnt)
+              .addImm(*C1 + *C2);
+          Register OrigSrc = Def1->getOperand(2).getReg();
+          MRI.clearKillFlags(OrigSrc);
+          Register OrigVal = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+          BuildMI(MBB, MI, MI.getDebugLoc(), TII->get(TargetOpcode::COPY),
+                  OrigVal)
+              .addReg(OrigSrc);
+          MI.getOperand(2).setReg(OrigVal);
+          MI.getOperand(3).setReg(NewCnt);
+          Changed = true;
+        }
+      }
+    }
+
+    if (!PromoteConstToSGPR)
+      return Changed;
+
+    SmallVector<MachineInstr *, 16> Candidates;
+    for (MachineBasicBlock &MBB : MF) {
+      for (MachineInstr &MI : MBB) {
+        if (MI.getOpcode() != LGGPU::V_MOV_IMM_B32 || MI.getNumOperands() < 3)
+          continue;
+        if (!MI.getOperand(0).isReg() || !MI.getOperand(0).getReg().isVirtual())
+          continue;
+        if (!MI.getOperand(1).isReg() ||
+            MI.getOperand(1).getReg() != LGGPU::P0 ||
+            !MI.getOperand(2).isImm())
+          continue;
+        Register Dst = MI.getOperand(0).getReg();
+        if (!MRI.hasOneDef(Dst) ||
+            MRI.getRegClass(Dst) != &LGGPU::VGPRRegClass ||
+            MRI.use_nodbg_empty(Dst))
+          continue;
+        bool AllSafe = true;
+        bool AllAddcZero = (MI.getOperand(2).getImm() == 0);
+        for (const MachineOperand &UseMO : MRI.use_nodbg_operands(Dst)) {
+          bool AddcSlot = false;
+          if (!isSafeUse(MRI, UseMO, Dst, AddcSlot)) {
+            AllSafe = false;
+            break;
+          }
+          if (!AddcSlot)
+            AllAddcZero = false;
+        }
+        if (AllSafe)
+          Candidates.push_back(&MI);
+        (void)AllAddcZero;
+      }
+    }
+
+    for (MachineInstr *MI : Candidates) {
+      Register Dst = MI->getOperand(0).getReg();
+      int64_t Imm = MI->getOperand(2).getImm();
+      // Re-verify no earlier rewrite placed a second SGPR on a shared user.
+      bool AllSafe = true;
+      bool AllAddcZero = (Imm == 0);
+      for (const MachineOperand &UseMO : MRI.use_nodbg_operands(Dst)) {
+        bool AddcSlot = false;
+        if (!isSafeUse(MRI, UseMO, Dst, AddcSlot)) {
+          AllSafe = false;
+          break;
+        }
+        if (!AddcSlot)
+          AllAddcZero = false;
+      }
+      if (!AllSafe)
+        continue;
+      if (AllAddcZero) {
+        MRI.replaceRegWith(Dst, LGGPU::ZERO);
+        MI->eraseFromParent();
+      } else {
+        // Also replace any V_ADDC_U32 op3 uses directly with ZERO when Imm==0.
+        if (Imm == 0) {
+          SmallVector<MachineOperand *, 8> ZeroUses;
+          for (MachineOperand &UseMO : MRI.use_nodbg_operands(Dst)) {
+            const MachineInstr *UseMI = UseMO.getParent();
+            if (UseMI->getOpcode() == LGGPU::V_ADDC_U32 &&
+                UseMI->getOperandNo(&UseMO) == 3)
+              ZeroUses.push_back(&UseMO);
+          }
+          for (MachineOperand *UseMO : ZeroUses)
+            UseMO->setReg(LGGPU::ZERO);
+        }
+        if (MRI.use_nodbg_empty(Dst)) {
+          MI->eraseFromParent();
+        } else {
+          Register SReg = MRI.createVirtualRegister(&LGGPU::SGPRRegClass);
+          BuildMI(*MI->getParent(), MI, MI->getDebugLoc(),
+                  TII->get(LGGPU::S_MOV_IMM_B32), SReg)
+              .addImm(Imm);
+          MRI.replaceRegWith(Dst, SReg);
+          MI->eraseFromParent();
+        }
+      }
+      Changed = true;
+    }
+
+    // Also forward COPY / V_MOV_B32 from virtual SGPR (or SGPR64 subreg,
+    // including 2-hop COPYs through VGPR64) into VGPR when every use is a
+    // safe AnyRegOp slot (at most one SGPR read per VALU op).
+    auto resolveScalarSrc = [&](Register &Src, unsigned &SrcSub) -> bool {
+      for (unsigned Depth = 0; Depth < 4; ++Depth) {
+        if (!Src.isVirtual())
+          return false;
+        const TargetRegisterClass *RC = MRI.getRegClass(Src);
+        if (SrcSub == 0 && RC == &LGGPU::SGPRRegClass)
+          return true;
+        if (SrcSub != 0 && RC == &LGGPU::SGPR64RegClass)
+          return true;
+        if (!MRI.hasOneDef(Src))
+          return false;
+        const MachineInstr *DefMI = MRI.getVRegDef(Src);
+        if (!DefMI || DefMI->getOpcode() != TargetOpcode::COPY ||
+            DefMI->getNumOperands() < 2 || !DefMI->getOperand(1).isReg())
+          return false;
+        if (DefMI->getOperand(0).getSubReg())
+          return false;
+        unsigned NextSub = DefMI->getOperand(1).getSubReg();
+        if (NextSub != 0 && SrcSub != 0)
+          return false;
+        Src = DefMI->getOperand(1).getReg();
+        if (NextSub != 0)
+          SrcSub = NextSub;
+      }
+      return false;
+    };
+    struct ScalarCopyCand {
+      MachineInstr *MI;
+      Register Src;
+      unsigned SrcSub;
+    };
+    SmallVector<ScalarCopyCand, 16> ScalarCopies;
+    for (MachineBasicBlock &MBB : MF) {
+      for (MachineInstr &MI : MBB) {
+        Register Dst, Src;
+        unsigned SrcSub = 0;
+        if (MI.getOpcode() == TargetOpcode::COPY && MI.getNumOperands() >= 2) {
+          if (!MI.getOperand(0).isReg() || !MI.getOperand(1).isReg())
+            continue;
+          Dst = MI.getOperand(0).getReg();
+          Src = MI.getOperand(1).getReg();
+          SrcSub = MI.getOperand(1).getSubReg();
+          if (MI.getOperand(0).getSubReg())
+            continue;
+        } else if (MI.getOpcode() == LGGPU::V_MOV_B32 &&
+                   MI.getNumOperands() >= 3) {
+          if (!MI.getOperand(0).isReg() || !MI.getOperand(1).isReg() ||
+              !MI.getOperand(2).isReg())
+            continue;
+          if (MI.getOperand(1).getReg() != LGGPU::P0 ||
+              MI.getOperand(0).getSubReg())
+            continue;
+          Dst = MI.getOperand(0).getReg();
+          Src = MI.getOperand(2).getReg();
+          SrcSub = MI.getOperand(2).getSubReg();
+        } else {
+          continue;
+        }
+        if (!Dst.isVirtual())
+          continue;
+        if (!MRI.hasOneDef(Dst) ||
+            MRI.getRegClass(Dst) != &LGGPU::VGPRRegClass ||
+            MRI.use_nodbg_empty(Dst))
+          continue;
+        if (!resolveScalarSrc(Src, SrcSub))
+          continue;
+        bool AllSafe = true;
+        for (const MachineOperand &UseMO : MRI.use_nodbg_operands(Dst)) {
+          bool AddcSlot = false;
+          if (!isSafeUse(MRI, UseMO, Dst, AddcSlot)) {
+            AllSafe = false;
+            break;
+          }
+        }
+        if (AllSafe)
+          ScalarCopies.push_back({&MI, Src, SrcSub});
+      }
+    }
+    for (const ScalarCopyCand &C : ScalarCopies) {
+      MachineInstr *MI = C.MI;
+      Register Dst = MI->getOperand(0).getReg();
+      Register Src = C.Src;
+      unsigned SrcSub = C.SrcSub;
+      bool AllSafe = true;
+      for (const MachineOperand &UseMO : MRI.use_nodbg_operands(Dst)) {
+        bool AddcSlot = false;
+        if (!isSafeUse(MRI, UseMO, Dst, AddcSlot)) {
+          AllSafe = false;
+          break;
+        }
+      }
+      if (!AllSafe)
+        continue;
+      if (SrcSub == 0) {
+        MRI.replaceRegWith(Dst, Src);
+      } else {
+        SmallVector<MachineOperand *, 8> Uses;
+        for (MachineOperand &UseMO : MRI.use_nodbg_operands(Dst))
+          Uses.push_back(&UseMO);
+        for (MachineOperand *UseMO : Uses) {
+          UseMO->setReg(Src);
+          UseMO->setSubReg(SrcSub);
+          if (UseMO->isKill())
+            UseMO->setIsKill(false);
+        }
+      }
+      MI->eraseFromParent();
+      Changed = true;
+    }
+    return Changed;
+  }
+};
+
+} // namespace
+
+char LGGPUPromoteConstToSGPR::ID = 0;
+INITIALIZE_PASS(LGGPUPromoteConstToSGPR, "lggpu-promote-const-to-sgpr",
+                "Promote V_MOV_IMM_B32 constants used in AnyRegOp operands to SGPRs",
+                false, false)
+
+FunctionPass *llvm::createLGGPUPromoteConstToSGPRPass() {
+  return new LGGPUPromoteConstToSGPR();
+}

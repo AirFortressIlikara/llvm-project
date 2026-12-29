@@ -42,6 +42,8 @@ let TargetPrefix = "lggpu" in {
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
   def int_lggpu_buffer_descriptor : Intrinsic<[llvm_v4i32_ty], [llvm_i64_ty],
       [IntrNoMem, IntrConvergent, IntrWillReturn]>;
+  def int_lggpu_pack_i64 : DefaultAttrsIntrinsic<[llvm_i64_ty],
+      [llvm_i32_ty, llvm_i32_ty], [IntrNoMem, IntrSpeculatable]>;
   // Fixed float layouts only: channels is an immediate 1, 2, 3 or 4.
   // C1/C2 have an 8-byte extent; C3/C4 have 16. Address is read from first lane.
   def int_lggpu_buffer_descriptor_f32 : Intrinsic<[llvm_v4i32_ty],

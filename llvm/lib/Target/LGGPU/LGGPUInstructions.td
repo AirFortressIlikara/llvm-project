@@ -41,6 +41,11 @@ def simm32 : Operand<i32> {
 def LGGPURetGlue : SDNode<"LGGPUISD::RET_GLUE", SDTNone,
                           [SDNPHasChain, SDNPOptInGlue, SDNPVariadic]>;
 
+def LGGPUPackI64 : SDNode<"LGGPUISD::PACK_I64",
+                          SDTypeProfile<1, 2, [SDTCisVT<0, i64>,
+                                               SDTCisVT<1, i32>,
+                                               SDTCisVT<2, i32>]>>;
+
 // The compiler-only mask setter lowers to one native S_MOV_IMM_B32 P0.
 // A physical definition and chain order the following state observation;
 // modelling it as an unrelated scalar temporary would hide the P0 change.

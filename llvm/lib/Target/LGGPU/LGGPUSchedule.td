@@ -17,9 +17,13 @@
 // Store instructions are pinned to occupancy 1 on purpose (see the generator).
 //===----------------------------------------------------------------------===//
 
-// One issue pipe.  Occupancy is expressed with NumMicroOps rather than a per-pipe cycle count,
-// because what was measured is how long an instruction holds issue, not which unit it uses.
+// Split execution pipes modelled on AMDGPU's VALU / LDS(SM) / VMEM separation
+// so the scheduler knows shared-memory and flat-vector memory requests can
+// overlap ALU/FMA/MMA issue instead of stalling a single shared pipe.
+// Occupancy is still expressed with NumMicroOps from work/bench/isa.tsv.
 def LGIssuePipe : ProcResource<1>;
+def LGSMPipe    : ProcResource<1>;
+def LGVMPipe    : ProcResource<1>;
 
 def WriteLG1_1 : SchedWriteRes<[LGIssuePipe]> {
   let SchedModel = LGGPUSchedModel;
@@ -168,24 +172,65 @@ def WriteLG42_42 : SchedWriteRes<[LGIssuePipe]> {
 
 def : InstRW<[WriteLG1_1], (instrs V_CMP_GE_U16, V_CMP_GT_I16, V_CMP_IMM_EQ_F32, V_CMP_IMM_EQ_I16, V_CMP_IMM_EQ_I32, V_CMP_IMM_EQ_U16, V_CMP_IMM_F_F32, V_CMP_IMM_F_I16, V_CMP_IMM_F_I32, V_CMP_IMM_F_U16, V_CMP_IMM_F_U32, V_CMP_IMM_GE_F32, V_CMP_IMM_GE_I16, V_CMP_IMM_GE_U16, V_CMP_IMM_GE_U32, V_CMP_IMM_GT_I32, V_CMP_IMM_GT_U32, V_CMP_IMM_LE_F32, V_CMP_IMM_LE_I16, V_CMP_IMM_LE_I32, V_CMP_IMM_LE_U16, V_CMP_IMM_LE_U32, V_CMP_IMM_LG_I16, V_CMP_IMM_LG_U16, V_CMP_IMM_LT_I16, V_CMP_IMM_LT_I32, V_CMP_IMM_NGT_F32, V_CMP_IMM_U_F32)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG2_2], (instrs V_CMP_IMM_EQ_U32)> { let SchedModel = LGGPUSchedModel; }
-def : InstRW<[WriteLG3_3], (instrs LOAD_SM_B32, LOAD_SM_B64, LOAD_SM_I16, LOAD_SM_I8, LOAD_SM_U16)> { let SchedModel = LGGPUSchedModel; }
-def : InstRW<[WriteLG4_1], (instrs STORE_SM_B32)> { let SchedModel = LGGPUSchedModel; }
+def WriteLGSM3_3 : SchedWriteRes<[LGSMPipe]> {
+  let SchedModel = LGGPUSchedModel;
+  let Latency = 3;
+  let NumMicroOps = 3;
+}
+def WriteLGSM4_1 : SchedWriteRes<[LGSMPipe]> {
+  let SchedModel = LGGPUSchedModel;
+  let Latency = 4;
+  let NumMicroOps = 1;
+}
+def WriteLGSM6_1 : SchedWriteRes<[LGSMPipe]> {
+  let SchedModel = LGGPUSchedModel;
+  let Latency = 6;
+  let NumMicroOps = 1;
+}
+def WriteLGSM32_1 : SchedWriteRes<[LGSMPipe]> {
+  let SchedModel = LGGPUSchedModel;
+  let Latency = 32;
+  let NumMicroOps = 1;
+}
+def WriteLGVM6_6 : SchedWriteRes<[LGVMPipe]> {
+  let SchedModel = LGGPUSchedModel;
+  let Latency = 6;
+  let NumMicroOps = 6;
+}
+def WriteLGVM11_1 : SchedWriteRes<[LGVMPipe]> {
+  let SchedModel = LGGPUSchedModel;
+  let Latency = 11;
+  let NumMicroOps = 1;
+}
+def WriteLGVM13_1 : SchedWriteRes<[LGVMPipe]> {
+  let SchedModel = LGGPUSchedModel;
+  let Latency = 13;
+  let NumMicroOps = 1;
+}
+def WriteLGVM27_1 : SchedWriteRes<[LGVMPipe]> {
+  let SchedModel = LGGPUSchedModel;
+  let Latency = 27;
+  let NumMicroOps = 1;
+}
+
+def : InstRW<[WriteLGSM3_3], (instrs LOAD_SM_B32, LOAD_SM_B64, LOAD_SM_I16, LOAD_SM_I8, LOAD_SM_U16)> { let SchedModel = LGGPUSchedModel; }
+def : InstRW<[WriteLGSM4_1], (instrs STORE_SM_B32)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG4_4], (instrs ATOMIC_SM_DEC_U32, ATOMIC_SM_INC_U32, S_ABSDIFF_I32, S_ABSDIFF_IMM_I32, S_ABSDIFF_IMM_U32, S_ABSDIFF_U32, S_ABS_I32, S_ADDC_IMM_U32, S_ADDC_U32, S_ADD_I32, S_ADD_IMM_I32, S_ADD_IMM_U32, S_ADD_U32, S_ANDN1_B32, S_ANDN1_IMM_B32, S_ANDN2_B32, S_ANDN2_IMM_B32, S_AND_B32, S_AND_IMM_B32, S_BCNT_0_B32, S_BCNT_1_B32, S_BFE_I32, S_BFE_U32, S_BFM_B32, S_BFREV_B32, S_BITSET0_B32, S_BITSET1_B32, S_CLB_B32, S_CLO_B32, S_CLZ_B32, S_CTO_B32, S_CTZ_B32, S_INEG_I32, S_MAX_I32, S_MAX_IMM_I32, S_MAX_IMM_U32, S_MAX_U32, S_MIN_I32, S_MIN_IMM_I32, S_MIN_IMM_U32, S_MIN_U32, S_MOV_B32, S_MUL_HI_I32, S_MUL_HI_IMM_I32, S_MUL_HI_IMM_U32, S_MUL_HI_U32, S_MUL_I32, S_MUL_IMM_I32, S_MUL_IMM_U32, S_MUL_U32, S_NAND_B32, S_NAND_IMM_B32, S_NOR_B32, S_NOR_IMM_B32, S_NOT_B32, S_ORN1_B32, S_ORN1_IMM_B32, S_ORN2_B32, S_ORN2_IMM_B32, S_OR_B32, S_OR_IMM_B32, S_QUADMASK_B32, S_ROTRREV_IMM_B32, S_ROTR_B32, S_SELECT_B32, S_SEXT_I32_I16, S_SEXT_I32_I8, S_SLLREV_IMM_B32, S_SLL_B32, S_SRAREV_IMM_B32, S_SRA_B32, S_SRLREV_IMM_B32, S_SRL_B32, S_SUBBREV_IMM_U32, S_SUBB_IMM_U32, S_SUBB_U32, S_SUBREV_IMM_I32, S_SUBREV_IMM_U32, S_SUB_I32, S_SUB_IMM_I32, S_SUB_IMM_U32, S_SUB_U32, S_WQM_B32, S_XNOR_IMM_B32, S_XOR_B32, S_XOR_IMM_B32)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG5_1], (instrs S_MOVINDEX_B32)> { let SchedModel = LGGPUSchedModel; }
-def : InstRW<[WriteLG6_1], (instrs STORE_SM_B64)> { let SchedModel = LGGPUSchedModel; }
-def : InstRW<[WriteLG6_6], (instrs LOAD_V_FLAT_B128, LOAD_V_FLAT_B32, LOAD_V_FLAT_B64, LOAD_V_FLAT_B96, LOAD_V_FLAT_I16, LOAD_V_FLAT_I8, LOAD_V_FLAT_U16, LOAD_V_FLAT_U8)> { let SchedModel = LGGPUSchedModel; }
+def : InstRW<[WriteLGSM6_1], (instrs STORE_SM_B64)> { let SchedModel = LGGPUSchedModel; }
+def : InstRW<[WriteLGVM6_6], (instrs LOAD_V_FLAT_B128, LOAD_V_FLAT_B32, LOAD_V_FLAT_B64, LOAD_V_FLAT_B96, LOAD_V_FLAT_I16, LOAD_V_FLAT_I8, LOAD_V_FLAT_U16, LOAD_V_FLAT_U8)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG7_1], (instrs V_BFE_I32, V_CLB_U32, V_CTZ_U32, V_FCVT_I32RPI_F32, V_MUL24_U32, V_PACK_I16_I32, V_PACK_UNORM16_F32, V_SEXT_I32_I16, V_SLLREV_IMM_B32)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG7_2], (instrs V_ABSDIFF_IMM_U32)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG8_1], (instrs V_ABS_F32, V_ABS_I32, V_ADDC_U32, V_ADD_IMM_U32, V_AND_B32, V_AND_IMM_B32, V_BCNT0_U32, V_BCNT1_U32, V_BFE_U32, V_BFI_B32, V_BFM_B32, V_BFREV_B32, V_BITALIGN_B32, V_BYTEALIGN_B32, V_BYTEPERM_B32, V_CEIL_F32, V_CLO_U32, V_CLZ_U32, V_CMP_EQ_F16, V_CMP_EQ_F32, V_CMP_EQ_I16, V_CMP_EQ_I32, V_CMP_EQ_U16, V_CMP_EQ_U32, V_CMP_F_F32, V_CMP_F_I16, V_CMP_F_I32, V_CMP_F_U16, V_CMP_F_U32, V_CMP_GE_F32, V_CMP_GE_I16, V_CMP_GE_I32, V_CMP_GT_F16, V_CMP_GT_F32, V_CMP_GT_U32, V_CMP_LE_I32, V_CMP_LT_I32, V_COPYSIGN_F32, V_COPYSIGN_IMM_F32, V_CTO_U32, V_CUBEFACE_F32, V_CUBEMA_F32, V_CUBES_F32, V_CUBET_F32, V_DP4A_U8_U8_I32, V_EMIT2, V_FCVT_F16_F32, V_FCVT_F32OFF_I4, V_FCVT_F32_F16, V_FCVT_F32_F64, V_FCVT_F32_I32, V_FCVT_F32_U32, V_FCVT_F32_U80, V_FCVT_F32_U83, V_FCVT_I32FLR_F32, V_FCVT_I32_F32, V_FCVT_U32_F32, V_FCVT_U32_F64, V_FLOOR_F32, V_FRACT_F32, V_FREXP_EXP_I32_F32, V_FREXP_EXP_I32_F64, V_FREXP_MANT_F32, V_INEG_I32, V_INTERP_MOV_B32, V_LDEXP_F32, V_LDEXP_IMM_F32, V_MAD24_I32, V_MAD24_U32, V_MAD_I32, V_MAD_U32, V_MAX3_F32, V_MAX3_I32, V_MAX3_U32, V_MAX_F32, V_MAX_I32, V_MAX_IMM_F32, V_MAX_IMM_I32, V_MAX_IMM_U32, V_MAX_U32, V_MBCNT_U32, V_MED3_F32, V_MED3_I32, V_MED3_U32, V_MIN3_F32, V_MIN3_I32, V_MIN3_U32, V_MIN_F32, V_MIN_I32, V_MIN_IMM_F32, V_MIN_IMM_I32, V_MIN_IMM_U32, V_MIN_U32, V_MOV_B32, V_MUL24_HI_I32, V_MUL24_HI_IMM_I32, V_MUL24_HI_IMM_U32, V_MUL24_HI_U32, V_MUL24_I32, V_MUL24_IMM_I32, V_MUL24_IMM_U32, V_MUL_HI_I32, V_MUL_HI_IMM_I32, V_MUL_HI_IMM_U32, V_MUL_HI_U32, V_MUL_I32, V_MUL_IMM_I32, V_MUL_IMM_U32, V_MUL_U32, V_NOT_B32, V_OR_B32, V_OR_IMM_B32, V_PACK_I8_I32, V_PACK_IMM_F16RTZ_F32, V_PACK_IMM_I16_I32, V_PACK_IMM_SNORM16_F32, V_PACK_IMM_U16_U32, V_PACK_IMM_UNORM16_F32, V_PACK_SNORM16_F32, V_PACK_U16_U32, V_PACK_U8_F32, V_PACK_U8_U32, V_RNDNE_F32, V_ROTRREV_IMM_B32, V_ROTR_B32, V_S2V_B32, V_SELECT_B32, V_SEXT_I32_I8, V_SLL_B32, V_SRAREV_IMM_B32, V_SRA_B32, V_SRLREV_IMM_B32, V_SRL_B32, V_SUBBREV_U32, V_SUBB_U32, V_SUBREV_IMM_F32, V_SUBREV_IMM_U32, V_SUB_IMM_U32, V_TRUNC_F32, V_XNOR_B32, V_XNOR_IMM_B32, V_XOR_B32, V_XOR_IMM_B32)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG8_2], (instrs V_ABSDIFF_I32, V_ABSDIFF_IMM_I32, V_ABSDIFF_U32, V_ADD_I32, V_ADD_U32, V_SUBREV_U32, V_SUB_I32, V_SUB_U32)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG9_1], (instrs V_ADD_F32, V_ADD_IMM_F32, V_FMA_F32, V_FMA_LEGACY_F32, V_INTERP_1_F32, V_INTERP_2_F32, V_MAC_F32, V_MAC_IMM_F32, V_MUL_F32, V_MUL_IMM_F32, V_MUL_LEGACY_F32, V_MUL_LEGACY_IMM_F32, V_SUBREV_F32, V_SUB_F32, V_SUB_IMM_F32)> { let SchedModel = LGGPUSchedModel; }
-def : InstRW<[WriteLG11_1], (instrs STORE_V_FLAT_B16, STORE_V_FLAT_B32, STORE_V_FLAT_B8)> { let SchedModel = LGGPUSchedModel; }
-def : InstRW<[WriteLG13_1], (instrs STORE_V_FLAT_B64)> { let SchedModel = LGGPUSchedModel; }
+def : InstRW<[WriteLGVM11_1], (instrs STORE_V_FLAT_B16, STORE_V_FLAT_B32, STORE_V_FLAT_B8)> { let SchedModel = LGGPUSchedModel; }
+def : InstRW<[WriteLGVM13_1], (instrs STORE_V_FLAT_B64)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG19_7], (instrs V_COS_F32, V_EXP2_F32, V_LOG2_F32, V_RCP_F32, V_SQRT_F32)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG20_7], (instrs V_RSQ_F32, V_SIN_F32)> { let SchedModel = LGGPUSchedModel; }
-def : InstRW<[WriteLG27_1], (instrs STORE_V_FLAT_B128, STORE_V_FLAT_B96)> { let SchedModel = LGGPUSchedModel; }
+def : InstRW<[WriteLGVM27_1], (instrs STORE_V_FLAT_B128, STORE_V_FLAT_B96)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG31_31], (instrs ATOMIC_SM_DEC_U64, ATOMIC_SM_INC_U64)> { let SchedModel = LGGPUSchedModel; }
-def : InstRW<[WriteLG32_1], (instrs STORE_SM_B16, STORE_SM_B8)> { let SchedModel = LGGPUSchedModel; }
+def : InstRW<[WriteLGSM32_1], (instrs STORE_SM_B16, STORE_SM_B8)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG36_36], (instrs ATOMIC_SM_ADD_U32, ATOMIC_SM_SUB_U32, ATOMIC_V_FLAT_ADD_I32, ATOMIC_V_FLAT_AND_B32, ATOMIC_V_FLAT_CMPSWAP_B32, ATOMIC_V_FLAT_DEC_U32, ATOMIC_V_FLAT_INC_U32, ATOMIC_V_FLAT_MAX_I32, ATOMIC_V_FLAT_MAX_U32, ATOMIC_V_FLAT_MIN_I32, ATOMIC_V_FLAT_MIN_U32, ATOMIC_V_FLAT_OR_B32, ATOMIC_V_FLAT_SUB_I32)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG37_37], (instrs ATOMIC_SM_AND_B32, ATOMIC_SM_MAX_I32, ATOMIC_SM_MAX_U32, ATOMIC_SM_MIN_I32, ATOMIC_SM_MIN_U32, ATOMIC_SM_OR_B32, ATOMIC_SM_SWAP_B32)> { let SchedModel = LGGPUSchedModel; }
 def : InstRW<[WriteLG41_41], (instrs ATOMIC_SM_ADD_U64, ATOMIC_SM_CMPSWAP_EQ_U32)> { let SchedModel = LGGPUSchedModel; }

@@ -264,14 +264,9 @@ bool LGGPUDAGToDAGISel::selectScalarCompare(SDNode *N, SDValue LHS, SDValue RHS,
                                  CC == ISD::SETEQ))
         return true;
     }
-    // The (and (srl W, I), 1) shape cannot be recognized here: by the time this
-    // matcher runs the shift is already a selected S_SRL_B32 machine node
-    // (`-debug-only=isel` shows `V_AND_IMM_B32 (S_SRL_B32 w, i), 1`), so
-    // neither the ISD::SHL form above nor an ISD::SRL form can match.  Wiring
-    // the native s_bitcmp0/1 rows for the read.first.lane shape therefore needs
-    // a combine before selection, not another branch in the selector; without
-    // it test/Phase2/i32_scalar_bitcmp0.ll keeps taking the ten-instruction
-    // vector path.
+    // Note: DAGCombine turns `(w & (1 << i)) == 0` into
+    // `zext(xor(trunc(srl w, i) to i1, 1))`; LGGPUISelDAGConvert matches that
+    // form directly to reach s_bitcmp0_b32 / s_bitcmp1_b32.
   }
   auto *Literal = dyn_cast<ConstantSDNode>(RHS);
   if (N->getValueType(0) != MVT::i32 || LHS.getValueType() != MVT::i32 ||

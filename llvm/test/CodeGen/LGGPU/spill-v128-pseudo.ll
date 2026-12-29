@@ -2,6 +2,19 @@
 ; RUN:     -lggpu-allow-dynamic-mma-window -lggpu-opencl-native \
 ; RUN:     -lggpu-opencl-kernarg-base=0x700010800 \
 ; RUN:     -lggpu-opencl-private-base=0x770000000 < %s -o - | FileCheck %s
+; RUN: llc -mtriple=lggpu -mcpu=lg200 -lggpu-occupancy=1 -verify-machineinstrs \
+; RUN:     -lggpu-allow-dynamic-mma-window -lggpu-opencl-native \
+; RUN:     -lggpu-opencl-kernarg-base=0x700010800 \
+; RUN:     -lggpu-opencl-private-base=0x770000000 < %s -o /dev/null
+; RUN: llc -mtriple=lggpu -mcpu=lg200 -lggpu-machine-sched -verify-machineinstrs \
+; RUN:     -lggpu-allow-dynamic-mma-window -lggpu-opencl-native \
+; RUN:     -lggpu-opencl-kernarg-base=0x700010800 \
+; RUN:     -lggpu-occupancy=1 -lggpu-opencl-private-base=0x770000000 < %s -o /dev/null
+; RUN: not llc -mtriple=lggpu -mcpu=lg200 -lggpu-occupancy=4 -verify-machineinstrs \
+; RUN:     -lggpu-allow-dynamic-mma-window -lggpu-opencl-native \
+; RUN:     -lggpu-opencl-kernarg-base=0x700010800 \
+; RUN:     -lggpu-opencl-private-base=0x770000000 < %s -o /dev/null 2>&1 \
+; RUN:     | FileCheck %s --check-prefix=OCC4
 ;
 ; The only 16-byte register class in this backend is the MMA operand tuple, and a
 ; tuple spill used to be two sub-register definitions of the same virtual
@@ -89,3 +102,4 @@ entry:
 ; CHECK: load_sm_b64
 ; CHECK: load_sm_b64
 ; CHECK: v_mma_323216
+; OCC4: LLVM ERROR: LGGPU: spill_v128_mma needs 192 VGPRs, the occupancy budget allows 64

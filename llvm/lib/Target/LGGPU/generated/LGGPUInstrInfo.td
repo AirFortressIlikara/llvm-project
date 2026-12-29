@@ -1008,42 +1008,42 @@ def LOAD_V_BUFF_U8 : LGGPUInst<"load_v_buff_u8"> {
   let InOperandList = (ins PREDOp:$pj2, SGPR128Op:$rj8x4, AnyRegOp:$rk8, i32imm:$uo12, i32imm:$offen1, i32imm:$idxen1, i32imm:$bl11, i32imm:$bl21);
 }
 def LOAD_V_FLAT_B128 : LGGPUInst<"load_v_flat_b128"> {
-  let mayLoad = 1;
+  let mayLoad = 1;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR128Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def LOAD_V_FLAT_B32 : LGGPUInst<"load_v_flat_b32"> {
-  let mayLoad = 1;
+  let mayLoad = 1;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def LOAD_V_FLAT_B64 : LGGPUInst<"load_v_flat_b64"> {
-  let mayLoad = 1;
+  let mayLoad = 1;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def LOAD_V_FLAT_B96 : LGGPUInst<"load_v_flat_b96"> {
-  let mayLoad = 1;
+  let mayLoad = 1;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR96Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def LOAD_V_FLAT_I16 : LGGPUInst<"load_v_flat_i16"> {
-  let mayLoad = 1;
+  let mayLoad = 1;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def LOAD_V_FLAT_I8 : LGGPUInst<"load_v_flat_i8"> {
-  let mayLoad = 1;
+  let mayLoad = 1;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def LOAD_V_FLAT_U16 : LGGPUInst<"load_v_flat_u16"> {
-  let mayLoad = 1;
+  let mayLoad = 1;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def LOAD_V_FLAT_U8 : LGGPUInst<"load_v_flat_u8"> {
-  let mayLoad = 1;
+  let mayLoad = 1;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8x2, SGPRPredOp:$rk8x2, i32imm:$bl11, i32imm:$bl21);
 }
@@ -1098,117 +1098,140 @@ def RFE : LGGPUInst<"rfe"> {
 }
 def S_ABS_I32 : LGGPUInst<"s_abs_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_ABSDIFF_I32 : LGGPUInst<"s_absdiff_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_ABSDIFF_IMM_I32 : LGGPUInst<"s_absdiff_imm_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_ABSDIFF_IMM_U32 : LGGPUInst<"s_absdiff_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_ABSDIFF_U32 : LGGPUInst<"s_absdiff_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_ADD_I32 : LGGPUInst<"s_add_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_ADD_IMM_I32 : LGGPUInst<"s_add_imm_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_ADD_IMM_U32 : LGGPUInst<"s_add_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_ADD_U32 : LGGPUInst<"s_add_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_ADDC_IMM_U32 : LGGPUInst<"s_addc_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let Uses = [SCC];
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_ADDC_U32 : LGGPUInst<"s_addc_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let Uses = [SCC];
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8, AnyRegOp:$ra8);
 }
 def S_AND_B32 : LGGPUInst<"s_and_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs PREDOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_AND_IMM_B32 : LGGPUInst<"s_and_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_ANDN1_B32 : LGGPUInst<"s_andn1_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_ANDN1_IMM_B32 : LGGPUInst<"s_andn1_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_ANDN2_B32 : LGGPUInst<"s_andn2_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_ANDN2_IMM_B32 : LGGPUInst<"s_andn2_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_BCNT_0_B32 : LGGPUInst<"s_bcnt_0_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_BCNT_1_B32 : LGGPUInst<"s_bcnt_1_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_BFE_I32 : LGGPUInst<"s_bfe_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8, AnyRegOp:$ra8);
 }
 def S_BFE_U32 : LGGPUInst<"s_bfe_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8, AnyRegOp:$ra8);
 }
 def S_BFM_B32 : LGGPUInst<"s_bfm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_BFREV_B32 : LGGPUInst<"s_bfrev_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
@@ -1230,12 +1253,14 @@ def S_BITCMPREV1_IMM_B32 : LGGPUInst<"s_bitcmprev1_imm_b32"> {
 }
 def S_BITSET0_B32 : LGGPUInst<"s_bitset0_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, SGPRPredOp:$base);
   let Constraints = "$rd8 = $base";
 }
 def S_BITSET1_B32 : LGGPUInst<"s_bitset1_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, SGPRPredOp:$base);
   let Constraints = "$rd8 = $base";
@@ -1243,16 +1268,19 @@ def S_BITSET1_B32 : LGGPUInst<"s_bitset1_b32"> {
 def S_CLAUSE : LGGPUInst<"s_clause">;
 def S_CLB_B32 : LGGPUInst<"s_clb_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_CLO_B32 : LGGPUInst<"s_clo_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_CLZ_B32 : LGGPUInst<"s_clz_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
@@ -1383,66 +1411,79 @@ def S_CMP_NE_U64 : LGGPUInst<"s_cmp_ne_u64"> {
 }
 def S_CTO_B32 : LGGPUInst<"s_cto_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_CTZ_B32 : LGGPUInst<"s_ctz_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_INEG_I32 : LGGPUInst<"s_ineg_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_MAX_I32 : LGGPUInst<"s_max_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_MAX_IMM_I32 : LGGPUInst<"s_max_imm_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_MAX_IMM_U32 : LGGPUInst<"s_max_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_MAX_U32 : LGGPUInst<"s_max_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_MIN_I32 : LGGPUInst<"s_min_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_MIN_IMM_I32 : LGGPUInst<"s_min_imm_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_MIN_IMM_U32 : LGGPUInst<"s_min_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_MIN_U32 : LGGPUInst<"s_min_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_MOV_B32 : LGGPUInst<"s_mov_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_MOV_IMM_B32 : LGGPUInst<"s_mov_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins i32imm:$ij32);
 }
@@ -1452,229 +1493,274 @@ def S_MOVINDEX_B32 : LGGPUInst<"s_movindex_b32"> {
 }
 def S_MUL_HI_I32 : LGGPUInst<"s_mul_hi_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_MUL_HI_IMM_I32 : LGGPUInst<"s_mul_hi_imm_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_MUL_HI_IMM_U32 : LGGPUInst<"s_mul_hi_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_MUL_HI_U32 : LGGPUInst<"s_mul_hi_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_MUL_I32 : LGGPUInst<"s_mul_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_MUL_IMM_I32 : LGGPUInst<"s_mul_imm_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_MUL_IMM_U32 : LGGPUInst<"s_mul_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_MUL_U32 : LGGPUInst<"s_mul_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_NAND_B32 : LGGPUInst<"s_nand_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_NAND_IMM_B32 : LGGPUInst<"s_nand_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_NOR_B32 : LGGPUInst<"s_nor_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_NOR_IMM_B32 : LGGPUInst<"s_nor_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_NOT_B32 : LGGPUInst<"s_not_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_OR_B32 : LGGPUInst<"s_or_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_OR_IMM_B32 : LGGPUInst<"s_or_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_ORN1_B32 : LGGPUInst<"s_orn1_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_ORN1_IMM_B32 : LGGPUInst<"s_orn1_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_ORN2_B32 : LGGPUInst<"s_orn2_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_ORN2_IMM_B32 : LGGPUInst<"s_orn2_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_QUADMASK_B32 : LGGPUInst<"s_quadmask_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_ROTR_B32 : LGGPUInst<"s_rotr_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_ROTRREV_IMM_B32 : LGGPUInst<"s_rotrrev_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_SELECT_B32 : LGGPUInst<"s_select_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8, ScalarCondOp:$ra8);
 }
 def S_SEXT_I32_I16 : LGGPUInst<"s_sext_i32_i16"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_SEXT_I32_I8 : LGGPUInst<"s_sext_i32_i8"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_SLL_B32 : LGGPUInst<"s_sll_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_SLLREV_IMM_B32 : LGGPUInst<"s_sllrev_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_SRA_B32 : LGGPUInst<"s_sra_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_SRAREV_IMM_B32 : LGGPUInst<"s_srarev_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_SRL_B32 : LGGPUInst<"s_srl_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_SRLREV_IMM_B32 : LGGPUInst<"s_srlrev_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_SUB_I32 : LGGPUInst<"s_sub_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_SUB_IMM_I32 : LGGPUInst<"s_sub_imm_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_SUB_IMM_U32 : LGGPUInst<"s_sub_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_SUB_U32 : LGGPUInst<"s_sub_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_SUBB_IMM_U32 : LGGPUInst<"s_subb_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let Uses = [SCC];
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_SUBB_U32 : LGGPUInst<"s_subb_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let Uses = [SCC];
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8, AnyRegOp:$ra8);
 }
 def S_SUBBREV_IMM_U32 : LGGPUInst<"s_subbrev_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let Uses = [SCC];
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_SUBREV_IMM_I32 : LGGPUInst<"s_subrev_imm_i32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_SUBREV_IMM_U32 : LGGPUInst<"s_subrev_imm_u32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_WQM_B32 : LGGPUInst<"s_wqm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8);
 }
 def S_XNOR_B32 : LGGPUInst<"s_xnor_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_XNOR_IMM_B32 : LGGPUInst<"s_xnor_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
 def S_XOR_B32 : LGGPUInst<"s_xor_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins AnyRegOp:$gj8, AnyRegOp:$rk8);
 }
 def S_XOR_IMM_B32 : LGGPUInst<"s_xor_imm_b32"> {
   let Defs = [SCC];
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$ik32);
 }
@@ -1986,32 +2072,32 @@ def STORE_V_BUFF_FMTINST_C4 : LGGPUInst<"store_v_buff_fmtinst_c4"> {
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, SGPROp:$rk8x4, VGPROp:$ra8, i32imm:$uo12, i32imm:$offen1, i32imm:$idxen1, i32imm:$bl11, i32imm:$bl21);
 }
 def STORE_V_FLAT_B128 : LGGPUInst<"store_v_flat_b128"> {
-  let mayStore = 1;
+  let mayStore = 1;  let mayLoad = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs );
   let InOperandList = (ins PREDOp:$pj2, VGPR128Op:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def STORE_V_FLAT_B16 : LGGPUInst<"store_v_flat_b16"> {
-  let mayStore = 1;
+  let mayStore = 1;  let mayLoad = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs );
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def STORE_V_FLAT_B32 : LGGPUInst<"store_v_flat_b32"> {
-  let mayStore = 1;
+  let mayStore = 1;  let mayLoad = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs );
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def STORE_V_FLAT_B64 : LGGPUInst<"store_v_flat_b64"> {
-  let mayStore = 1;
+  let mayStore = 1;  let mayLoad = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs );
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def STORE_V_FLAT_B8 : LGGPUInst<"store_v_flat_b8"> {
-  let mayStore = 1;
+  let mayStore = 1;  let mayLoad = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs );
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
 }
 def STORE_V_FLAT_B96 : LGGPUInst<"store_v_flat_b96"> {
-  let mayStore = 1;
+  let mayStore = 1;  let mayLoad = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs );
   let InOperandList = (ins PREDOp:$pj2, VGPR96Op:$vj8, VGPR64Op:$vk8x2, SGPRPredOp:$ra8x2, i32imm:$bl11, i32imm:$bl21);
 }
@@ -2040,98 +2126,122 @@ def TRAP : LGGPUInst<"trap"> {
   let InOperandList = (ins SGPRPredOp:$rj8, i32imm:$x0_32);
 }
 def V_ABS_F32 : LGGPUInst<"v_abs_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ABS_I32 : LGGPUInst<"v_abs_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ABSDIFF_I32 : LGGPUInst<"v_absdiff_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, VCCBaseOp:$rd8, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ABSDIFF_IMM_I32 : LGGPUInst<"v_absdiff_imm_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_ABSDIFF_IMM_U32 : LGGPUInst<"v_absdiff_imm_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_ABSDIFF_U32 : LGGPUInst<"v_absdiff_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, VCCBaseOp:$rd8, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ADD_F32 : LGGPUInst<"v_add_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ADD_F64 : LGGPUInst<"v_add_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ADD_I32 : LGGPUInst<"v_add_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, VCCBaseOp:$rd8, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ADD_IMM_F32 : LGGPUInst<"v_add_imm_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_ADD_IMM_I32 : LGGPUInst<"v_add_imm_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_ADD_IMM_U32 : LGGPUInst<"v_add_imm_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_ADD_U32 : LGGPUInst<"v_add_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8, VCCBaseOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ADDC_U32 : LGGPUInst<"v_addc_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, VCCBaseOp:$rd8, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_AND_B32 : LGGPUInst<"v_and_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_AND_IMM_B32 : LGGPUInst<"v_and_imm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_BCNT0_U32 : LGGPUInst<"v_bcnt0_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_BCNT1_U32 : LGGPUInst<"v_bcnt1_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_BFE_I32 : LGGPUInst<"v_bfe_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_BFE_U32 : LGGPUInst<"v_bfe_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_BFI_B32 : LGGPUInst<"v_bfi_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_BFM_B32 : LGGPUInst<"v_bfm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_BFREV_B32 : LGGPUInst<"v_bfrev_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_BITALIGN_B32 : LGGPUInst<"v_bitalign_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -2142,702 +2252,877 @@ def V_BPERM_SM_B32 : LGGPUInst<"v_bperm_sm_b32"> {
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8);
 }
 def V_BYTEALIGN_B32 : LGGPUInst<"v_bytealign_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_BYTEPERM_B32 : LGGPUInst<"v_byteperm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CEIL_F32 : LGGPUInst<"v_ceil_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CEIL_F64 : LGGPUInst<"v_ceil_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CLB_U32 : LGGPUInst<"v_clb_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CLO_U32 : LGGPUInst<"v_clo_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CLZ_U32 : LGGPUInst<"v_clz_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_EQ_F16 : LGGPUInst<"v_cmp_eq_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_EQ_F32 : LGGPUInst<"v_cmp_eq_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_EQ_F64 : LGGPUInst<"v_cmp_eq_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_EQ_I16 : LGGPUInst<"v_cmp_eq_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_EQ_I32 : LGGPUInst<"v_cmp_eq_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_EQ_I64 : LGGPUInst<"v_cmp_eq_i64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_EQ_U16 : LGGPUInst<"v_cmp_eq_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_EQ_U32 : LGGPUInst<"v_cmp_eq_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_EQ_U64 : LGGPUInst<"v_cmp_eq_u64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_F_F16 : LGGPUInst<"v_cmp_f_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_F_F32 : LGGPUInst<"v_cmp_f_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_F_F64 : LGGPUInst<"v_cmp_f_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_F_I16 : LGGPUInst<"v_cmp_f_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_F_I32 : LGGPUInst<"v_cmp_f_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_F_I64 : LGGPUInst<"v_cmp_f_i64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_F_U16 : LGGPUInst<"v_cmp_f_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_F_U32 : LGGPUInst<"v_cmp_f_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_F_U64 : LGGPUInst<"v_cmp_f_u64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GE_F16 : LGGPUInst<"v_cmp_ge_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GE_F32 : LGGPUInst<"v_cmp_ge_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GE_F64 : LGGPUInst<"v_cmp_ge_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GE_I16 : LGGPUInst<"v_cmp_ge_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GE_I32 : LGGPUInst<"v_cmp_ge_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GE_I64 : LGGPUInst<"v_cmp_ge_i64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GE_U16 : LGGPUInst<"v_cmp_ge_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GE_U32 : LGGPUInst<"v_cmp_ge_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GE_U64 : LGGPUInst<"v_cmp_ge_u64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GT_F16 : LGGPUInst<"v_cmp_gt_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GT_F32 : LGGPUInst<"v_cmp_gt_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GT_F64 : LGGPUInst<"v_cmp_gt_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GT_I16 : LGGPUInst<"v_cmp_gt_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GT_I32 : LGGPUInst<"v_cmp_gt_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GT_I64 : LGGPUInst<"v_cmp_gt_i64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GT_U16 : LGGPUInst<"v_cmp_gt_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GT_U32 : LGGPUInst<"v_cmp_gt_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_GT_U64 : LGGPUInst<"v_cmp_gt_u64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_IMM_EQ_F16 : LGGPUInst<"v_cmp_imm_eq_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_EQ_F32 : LGGPUInst<"v_cmp_imm_eq_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_EQ_I16 : LGGPUInst<"v_cmp_imm_eq_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_EQ_I32 : LGGPUInst<"v_cmp_imm_eq_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_EQ_U16 : LGGPUInst<"v_cmp_imm_eq_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_EQ_U32 : LGGPUInst<"v_cmp_imm_eq_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_F_F16 : LGGPUInst<"v_cmp_imm_f_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_F_F32 : LGGPUInst<"v_cmp_imm_f_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_F_I16 : LGGPUInst<"v_cmp_imm_f_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_F_I32 : LGGPUInst<"v_cmp_imm_f_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_F_U16 : LGGPUInst<"v_cmp_imm_f_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_F_U32 : LGGPUInst<"v_cmp_imm_f_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GE_F16 : LGGPUInst<"v_cmp_imm_ge_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GE_F32 : LGGPUInst<"v_cmp_imm_ge_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GE_I16 : LGGPUInst<"v_cmp_imm_ge_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GE_I32 : LGGPUInst<"v_cmp_imm_ge_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GE_U16 : LGGPUInst<"v_cmp_imm_ge_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GE_U32 : LGGPUInst<"v_cmp_imm_ge_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GT_F16 : LGGPUInst<"v_cmp_imm_gt_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GT_F32 : LGGPUInst<"v_cmp_imm_gt_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GT_I16 : LGGPUInst<"v_cmp_imm_gt_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GT_I32 : LGGPUInst<"v_cmp_imm_gt_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GT_U16 : LGGPUInst<"v_cmp_imm_gt_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_GT_U32 : LGGPUInst<"v_cmp_imm_gt_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LE_F16 : LGGPUInst<"v_cmp_imm_le_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LE_F32 : LGGPUInst<"v_cmp_imm_le_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LE_I16 : LGGPUInst<"v_cmp_imm_le_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LE_I32 : LGGPUInst<"v_cmp_imm_le_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LE_U16 : LGGPUInst<"v_cmp_imm_le_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LE_U32 : LGGPUInst<"v_cmp_imm_le_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LG_F16 : LGGPUInst<"v_cmp_imm_lg_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LG_F32 : LGGPUInst<"v_cmp_imm_lg_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LG_I16 : LGGPUInst<"v_cmp_imm_lg_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LG_I32 : LGGPUInst<"v_cmp_imm_lg_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LG_U16 : LGGPUInst<"v_cmp_imm_lg_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LG_U32 : LGGPUInst<"v_cmp_imm_lg_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LT_F16 : LGGPUInst<"v_cmp_imm_lt_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LT_F32 : LGGPUInst<"v_cmp_imm_lt_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LT_I16 : LGGPUInst<"v_cmp_imm_lt_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LT_I32 : LGGPUInst<"v_cmp_imm_lt_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LT_U16 : LGGPUInst<"v_cmp_imm_lt_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_LT_U32 : LGGPUInst<"v_cmp_imm_lt_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NEQ_F16 : LGGPUInst<"v_cmp_imm_neq_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NEQ_F32 : LGGPUInst<"v_cmp_imm_neq_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NGE_F16 : LGGPUInst<"v_cmp_imm_nge_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NGE_F32 : LGGPUInst<"v_cmp_imm_nge_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NGT_F16 : LGGPUInst<"v_cmp_imm_ngt_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NGT_F32 : LGGPUInst<"v_cmp_imm_ngt_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NLE_F16 : LGGPUInst<"v_cmp_imm_nle_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NLE_F32 : LGGPUInst<"v_cmp_imm_nle_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NLG_F16 : LGGPUInst<"v_cmp_imm_nlg_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NLG_F32 : LGGPUInst<"v_cmp_imm_nlg_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NLT_F16 : LGGPUInst<"v_cmp_imm_nlt_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_NLT_F32 : LGGPUInst<"v_cmp_imm_nlt_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_O_F16 : LGGPUInst<"v_cmp_imm_o_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_O_F32 : LGGPUInst<"v_cmp_imm_o_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_TRU_F16 : LGGPUInst<"v_cmp_imm_tru_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_TRU_F32 : LGGPUInst<"v_cmp_imm_tru_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_TRU_I16 : LGGPUInst<"v_cmp_imm_tru_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_TRU_I32 : LGGPUInst<"v_cmp_imm_tru_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_TRU_U16 : LGGPUInst<"v_cmp_imm_tru_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_TRU_U32 : LGGPUInst<"v_cmp_imm_tru_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_U_F16 : LGGPUInst<"v_cmp_imm_u_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_IMM_U_F32 : LGGPUInst<"v_cmp_imm_u_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_CMP_LE_F16 : LGGPUInst<"v_cmp_le_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LE_F32 : LGGPUInst<"v_cmp_le_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LE_F64 : LGGPUInst<"v_cmp_le_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LE_I16 : LGGPUInst<"v_cmp_le_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LE_I32 : LGGPUInst<"v_cmp_le_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LE_I64 : LGGPUInst<"v_cmp_le_i64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LE_U16 : LGGPUInst<"v_cmp_le_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LE_U32 : LGGPUInst<"v_cmp_le_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LE_U64 : LGGPUInst<"v_cmp_le_u64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LG_F16 : LGGPUInst<"v_cmp_lg_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LG_F32 : LGGPUInst<"v_cmp_lg_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LG_F64 : LGGPUInst<"v_cmp_lg_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LG_I16 : LGGPUInst<"v_cmp_lg_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LG_I32 : LGGPUInst<"v_cmp_lg_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LG_I64 : LGGPUInst<"v_cmp_lg_i64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LG_U16 : LGGPUInst<"v_cmp_lg_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LG_U32 : LGGPUInst<"v_cmp_lg_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LG_U64 : LGGPUInst<"v_cmp_lg_u64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LT_F16 : LGGPUInst<"v_cmp_lt_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LT_F32 : LGGPUInst<"v_cmp_lt_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LT_F64 : LGGPUInst<"v_cmp_lt_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LT_I16 : LGGPUInst<"v_cmp_lt_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LT_I32 : LGGPUInst<"v_cmp_lt_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LT_I64 : LGGPUInst<"v_cmp_lt_i64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LT_U16 : LGGPUInst<"v_cmp_lt_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LT_U32 : LGGPUInst<"v_cmp_lt_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_LT_U64 : LGGPUInst<"v_cmp_lt_u64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NEQ_F16 : LGGPUInst<"v_cmp_neq_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NEQ_F32 : LGGPUInst<"v_cmp_neq_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NEQ_F64 : LGGPUInst<"v_cmp_neq_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NGE_F16 : LGGPUInst<"v_cmp_nge_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NGE_F32 : LGGPUInst<"v_cmp_nge_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NGE_F64 : LGGPUInst<"v_cmp_nge_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NGT_F16 : LGGPUInst<"v_cmp_ngt_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NGT_F32 : LGGPUInst<"v_cmp_ngt_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NGT_F64 : LGGPUInst<"v_cmp_ngt_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NLE_F16 : LGGPUInst<"v_cmp_nle_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NLE_F32 : LGGPUInst<"v_cmp_nle_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NLE_F64 : LGGPUInst<"v_cmp_nle_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NLG_F16 : LGGPUInst<"v_cmp_nlg_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NLG_F32 : LGGPUInst<"v_cmp_nlg_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NLG_F64 : LGGPUInst<"v_cmp_nlg_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NLT_F16 : LGGPUInst<"v_cmp_nlt_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NLT_F32 : LGGPUInst<"v_cmp_nlt_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_NLT_F64 : LGGPUInst<"v_cmp_nlt_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_O_F16 : LGGPUInst<"v_cmp_o_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_O_F32 : LGGPUInst<"v_cmp_o_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_O_F64 : LGGPUInst<"v_cmp_o_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_TRU_F16 : LGGPUInst<"v_cmp_tru_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_TRU_F32 : LGGPUInst<"v_cmp_tru_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_TRU_F64 : LGGPUInst<"v_cmp_tru_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_TRU_I16 : LGGPUInst<"v_cmp_tru_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_TRU_I32 : LGGPUInst<"v_cmp_tru_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_TRU_I64 : LGGPUInst<"v_cmp_tru_i64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_TRU_U16 : LGGPUInst<"v_cmp_tru_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_TRU_U32 : LGGPUInst<"v_cmp_tru_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_TRU_U64 : LGGPUInst<"v_cmp_tru_u64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_U_F16 : LGGPUInst<"v_cmp_u_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_U_F32 : LGGPUInst<"v_cmp_u_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMP_U_F64 : LGGPUInst<"v_cmp_u_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMPCLASS_F16 : LGGPUInst<"v_cmpclass_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMPCLASS_F32 : LGGPUInst<"v_cmpclass_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CMPCLASS_F64 : LGGPUInst<"v_cmpclass_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs SGPRPredOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_COPYSIGN_F32 : LGGPUInst<"v_copysign_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_COPYSIGN_IMM_F32 : LGGPUInst<"v_copysign_imm_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_COS_F32 : LGGPUInst<"v_cos_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CTO_U32 : LGGPUInst<"v_cto_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_CTZ_U32 : LGGPUInst<"v_ctz_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -2858,18 +3143,22 @@ def V_CUBET_F32 : LGGPUInst<"v_cubet_f32"> {
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_DP4A_I8_I8_I32 : LGGPUInst<"v_dp4a_i8_i8_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_DP4A_I8_U8_I32 : LGGPUInst<"v_dp4a_i8_u8_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_DP4A_U8_I8_I32 : LGGPUInst<"v_dp4a_u8_i8_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_DP4A_U8_U8_I32 : LGGPUInst<"v_dp4a_u8_u8_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -2882,98 +3171,122 @@ def V_EMIT3 : LGGPUInst<"v_emit3"> {
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_EXP2_F32 : LGGPUInst<"v_exp2_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F16_F32 : LGGPUInst<"v_fcvt_f16_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F16_I16 : LGGPUInst<"v_fcvt_f16_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F16_U16 : LGGPUInst<"v_fcvt_f16_u16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F32_F16 : LGGPUInst<"v_fcvt_f32_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F32_F64 : LGGPUInst<"v_fcvt_f32_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F32_I32 : LGGPUInst<"v_fcvt_f32_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F32_U32 : LGGPUInst<"v_fcvt_f32_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F32_U80 : LGGPUInst<"v_fcvt_f32_u80"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F32_U81 : LGGPUInst<"v_fcvt_f32_u81"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F32_U82 : LGGPUInst<"v_fcvt_f32_u82"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F32_U83 : LGGPUInst<"v_fcvt_f32_u83"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F32OFF_I4 : LGGPUInst<"v_fcvt_f32off_i4"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F64_F32 : LGGPUInst<"v_fcvt_f64_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F64_I32 : LGGPUInst<"v_fcvt_f64_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_F64_U32 : LGGPUInst<"v_fcvt_f64_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_I16_F16 : LGGPUInst<"v_fcvt_i16_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_I32_F32 : LGGPUInst<"v_fcvt_i32_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_I32_F64 : LGGPUInst<"v_fcvt_i32_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_I32FLR_F32 : LGGPUInst<"v_fcvt_i32flr_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_I32RPI_F32 : LGGPUInst<"v_fcvt_i32rpi_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_U16_F16 : LGGPUInst<"v_fcvt_u16_f16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_U32_F32 : LGGPUInst<"v_fcvt_u32_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FCVT_U32_F64 : LGGPUInst<"v_fcvt_u32_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -2983,50 +3296,62 @@ def V_FIRSTV2S_B32 : LGGPUInst<"v_firstv2s_b32"> {
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FLOOR_F32 : LGGPUInst<"v_floor_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FLOOR_F64 : LGGPUInst<"v_floor_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FMA_F32 : LGGPUInst<"v_fma_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FMA_F64 : LGGPUInst<"v_fma_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, VGPR64Op:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FMA_LEGACY_F32 : LGGPUInst<"v_fma_legacy_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FRACT_F32 : LGGPUInst<"v_fract_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FRACT_F64 : LGGPUInst<"v_fract_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FREXP_EXP_I32_F32 : LGGPUInst<"v_frexp_exp_i32_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FREXP_EXP_I32_F64 : LGGPUInst<"v_frexp_exp_i32_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FREXP_MANT_F32 : LGGPUInst<"v_frexp_mant_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_FREXP_MANT_F64 : LGGPUInst<"v_frexp_mant_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_INEG_I32 : LGGPUInst<"v_ineg_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -3043,84 +3368,104 @@ def V_INTERP_MOV_B32 : LGGPUInst<"v_interp_mov_b32"> {
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_LDEXP_F32 : LGGPUInst<"v_ldexp_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_LDEXP_F64 : LGGPUInst<"v_ldexp_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_LDEXP_IMM_F32 : LGGPUInst<"v_ldexp_imm_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_LOG2_F32 : LGGPUInst<"v_log2_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAC_F32 : LGGPUInst<"v_mac_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1, VGPROp:$acc);
   let Constraints = "$vd8 = $acc";
 }
 def V_MAC_IMM_F32 : LGGPUInst<"v_mac_imm_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32, VGPROp:$acc);
   let Constraints = "$vd8 = $acc";
 }
 def V_MAD24_I32 : LGGPUInst<"v_mad24_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAD24_U32 : LGGPUInst<"v_mad24_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAD_I32 : LGGPUInst<"v_mad_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAD_U32 : LGGPUInst<"v_mad_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAX3_F32 : LGGPUInst<"v_max3_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAX3_I32 : LGGPUInst<"v_max3_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAX3_U32 : LGGPUInst<"v_max3_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAX_F32 : LGGPUInst<"v_max_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAX_F64 : LGGPUInst<"v_max_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAX_I32 : LGGPUInst<"v_max_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MAX_IMM_F32 : LGGPUInst<"v_max_imm_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MAX_IMM_I32 : LGGPUInst<"v_max_imm_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MAX_IMM_U32 : LGGPUInst<"v_max_imm_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MAX_U32 : LGGPUInst<"v_max_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -3130,54 +3475,67 @@ def V_MBCNT_U32 : LGGPUInst<"v_mbcnt_u32"> {
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MED3_F32 : LGGPUInst<"v_med3_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MED3_I32 : LGGPUInst<"v_med3_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MED3_U32 : LGGPUInst<"v_med3_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MIN3_F32 : LGGPUInst<"v_min3_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MIN3_I32 : LGGPUInst<"v_min3_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MIN3_U32 : LGGPUInst<"v_min3_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MIN_F32 : LGGPUInst<"v_min_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MIN_F64 : LGGPUInst<"v_min_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MIN_I32 : LGGPUInst<"v_min_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MIN_IMM_F32 : LGGPUInst<"v_min_imm_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MIN_IMM_I32 : LGGPUInst<"v_min_imm_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MIN_IMM_U32 : LGGPUInst<"v_min_imm_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MIN_U32 : LGGPUInst<"v_min_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -3218,10 +3576,14 @@ def V_MMA_8816_U8_U8_I32 : LGGPUInst<"v_mma_8816_u8_u8_i32"> {
   let InOperandList = (ins PREDOp:$pj2, VGPR128Op:$gj11, VGPR128Op:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MOV_B32 : LGGPUInst<"v_mov_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
+  let isAsCheapAsAMove = 1;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MOV_IMM_B32 : LGGPUInst<"v_mov_imm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
+  let isReMaterializable = 1;  let isAsCheapAsAMove = 1;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, i32imm:$ij32);
 }
@@ -3230,150 +3592,187 @@ def V_MOVINDEX_B32 : LGGPUInst<"v_movindex_b32"> {
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL24_HI_I32 : LGGPUInst<"v_mul24_hi_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL24_HI_IMM_I32 : LGGPUInst<"v_mul24_hi_imm_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MUL24_HI_IMM_U32 : LGGPUInst<"v_mul24_hi_imm_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MUL24_HI_U32 : LGGPUInst<"v_mul24_hi_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL24_I32 : LGGPUInst<"v_mul24_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL24_IMM_I32 : LGGPUInst<"v_mul24_imm_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MUL24_IMM_U32 : LGGPUInst<"v_mul24_imm_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MUL24_U32 : LGGPUInst<"v_mul24_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL_F32 : LGGPUInst<"v_mul_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL_F64 : LGGPUInst<"v_mul_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, VGPR64Op:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL_HI_I32 : LGGPUInst<"v_mul_hi_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL_HI_IMM_I32 : LGGPUInst<"v_mul_hi_imm_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MUL_HI_IMM_U32 : LGGPUInst<"v_mul_hi_imm_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MUL_HI_U32 : LGGPUInst<"v_mul_hi_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL_I32 : LGGPUInst<"v_mul_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL_IMM_F32 : LGGPUInst<"v_mul_imm_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MUL_IMM_I32 : LGGPUInst<"v_mul_imm_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MUL_IMM_U32 : LGGPUInst<"v_mul_imm_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MUL_LEGACY_F32 : LGGPUInst<"v_mul_legacy_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_MUL_LEGACY_IMM_F32 : LGGPUInst<"v_mul_legacy_imm_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_MUL_U32 : LGGPUInst<"v_mul_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_NOT_B32 : LGGPUInst<"v_not_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_OR_B32 : LGGPUInst<"v_or_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_OR_IMM_B32 : LGGPUInst<"v_or_imm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_PACK_F16RTZ_F32 : LGGPUInst<"v_pack_f16rtz_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_PACK_I16_I32 : LGGPUInst<"v_pack_i16_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_PACK_I8_I32 : LGGPUInst<"v_pack_i8_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_PACK_IMM_F16RTZ_F32 : LGGPUInst<"v_pack_imm_f16rtz_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_PACK_IMM_I16_I32 : LGGPUInst<"v_pack_imm_i16_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_PACK_IMM_SNORM16_F32 : LGGPUInst<"v_pack_imm_snorm16_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_PACK_IMM_U16_U32 : LGGPUInst<"v_pack_imm_u16_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_PACK_IMM_UNORM16_F32 : LGGPUInst<"v_pack_imm_unorm16_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_PACK_SNORM16_F32 : LGGPUInst<"v_pack_snorm16_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_PACK_U16_U32 : LGGPUInst<"v_pack_u16_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_PACK_U8_F32 : LGGPUInst<"v_pack_u8_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_PACK_U8_U32 : LGGPUInst<"v_pack_u8_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_PACK_UNORM16_F32 : LGGPUInst<"v_pack_unorm16_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -3384,34 +3783,42 @@ def V_PERM_SM_B32 : LGGPUInst<"v_perm_sm_b32"> {
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, VGPROp:$vk8);
 }
 def V_RCP_F32 : LGGPUInst<"v_rcp_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_RCP_F64 : LGGPUInst<"v_rcp_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_RNDNE_F32 : LGGPUInst<"v_rndne_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_RNDNE_F64 : LGGPUInst<"v_rndne_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ROTR_B32 : LGGPUInst<"v_rotr_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_ROTRREV_IMM_B32 : LGGPUInst<"v_rotrrev_imm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_RSQ_F32 : LGGPUInst<"v_rsq_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_RSQ_F64 : LGGPUInst<"v_rsq_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -3421,110 +3828,137 @@ def V_S2V_B32 : LGGPUInst<"v_s2v_b32"> {
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SELECT_B32 : LGGPUInst<"v_select_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, AnyRegOp:$ga11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SEXT_I32_I16 : LGGPUInst<"v_sext_i32_i16"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SEXT_I32_I8 : LGGPUInst<"v_sext_i32_i8"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SIN_F32 : LGGPUInst<"v_sin_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SLL_B32 : LGGPUInst<"v_sll_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SLL_B64 : LGGPUInst<"v_sll_b64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SLLREV_IMM_B32 : LGGPUInst<"v_sllrev_imm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_SQRT_F32 : LGGPUInst<"v_sqrt_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SQRT_F64 : LGGPUInst<"v_sqrt_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SRA_B32 : LGGPUInst<"v_sra_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SRA_B64 : LGGPUInst<"v_sra_b64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SRAREV_IMM_B32 : LGGPUInst<"v_srarev_imm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_SRL_B32 : LGGPUInst<"v_srl_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SRL_B64 : LGGPUInst<"v_srl_b64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SRLREV_IMM_B32 : LGGPUInst<"v_srlrev_imm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_SUB_F32 : LGGPUInst<"v_sub_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SUB_I32 : LGGPUInst<"v_sub_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, VCCBaseOp:$rd8, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SUB_IMM_F32 : LGGPUInst<"v_sub_imm_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_SUB_IMM_I32 : LGGPUInst<"v_sub_imm_i32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_SUB_IMM_U32 : LGGPUInst<"v_sub_imm_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_SUB_U32 : LGGPUInst<"v_sub_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8, VCCBaseOp:$rd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SUBB_U32 : LGGPUInst<"v_subb_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, VCCBaseOp:$rd8, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SUBBREV_U32 : LGGPUInst<"v_subbrev_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, VCCBaseOp:$rd8, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SUBREV_F32 : LGGPUInst<"v_subrev_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_SUBREV_IMM_F32 : LGGPUInst<"v_subrev_imm_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_SUBREV_IMM_U32 : LGGPUInst<"v_subrev_imm_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_SUBREV_U32 : LGGPUInst<"v_subrev_u32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, VCCBaseOp:$rd8, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -3535,10 +3969,12 @@ def V_THREADID_U32 : LGGPUInst<"v_threadid_u32"> {
   let InOperandList = (ins PREDOp:$pj2);
 }
 def V_TRUNC_F32 : LGGPUInst<"v_trunc_f32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_TRUNC_F64 : LGGPUInst<"v_trunc_f64"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPR64Op:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPR64Op:$gj11, i32imm:$mod2, i32imm:$clmp1);
 }
@@ -3548,18 +3984,22 @@ def V_V2S_B32 : LGGPUInst<"v_v2s_b32"> {
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_XNOR_B32 : LGGPUInst<"v_xnor_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_XNOR_IMM_B32 : LGGPUInst<"v_xnor_imm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }
 def V_XOR_B32 : LGGPUInst<"v_xor_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, AnyRegOp:$gj11, AnyRegOp:$gk11, i32imm:$mod2, i32imm:$clmp1);
 }
 def V_XOR_IMM_B32 : LGGPUInst<"v_xor_imm_b32"> {
+  let mayLoad = 0;  let mayStore = 0;  let hasSideEffects = 0;
   let OutOperandList = (outs VGPROp:$vd8);
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$ik32);
 }

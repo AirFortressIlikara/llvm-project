@@ -364,8 +364,9 @@ bool LGGPUDAGToDAGISel::selectLoadStore(SDNode *N) {
     MachineSDNode *Res = CurDAG->getMachineNode(Opcode, DL, MVT::Other, Ops);
     CurDAG->setNodeMemRefs(Res, {St->getMemOperand()});
     if (St->getAddressSpace() == 3 ||
-        CurDAG->getMachineFunction().getFunction().hasFnAttribute(
-            "lggpu-opencl-kernarg-base")) {
+        (St->getAddressSpace() == 0 &&
+         CurDAG->getMachineFunction().getFunction().hasFnAttribute(
+             "lggpu-opencl-kernarg-base"))) {
       // Software local storage uses flat stores. Complete them before a
       // following local load can observe this group's writes; this is memory
       // ordering, not a work-group barrier or SIMT reconvergence operation.

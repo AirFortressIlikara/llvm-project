@@ -27,6 +27,8 @@ class LGGPUTargetMachine;
 class LGGPUSubtarget : public LGGPUGenSubtargetInfo {
   bool HasLG200 = false;
   bool HasLG210 = false;
+  bool NeedsConservativeLoadFence = false;
+  bool HasSplitCompletionCheck = false;
 
   LGGPUInstrInfo InstrInfo;
   LGGPURegisterInfo RegInfo;
@@ -55,13 +57,16 @@ public:
   // watchdog.  On every smaller kernel measured so far its output is
   // byte-identical to source order, so nothing is lost by leaving it off.
   //
-  // It goes back on when it can hold the per-wave budget: the rule has to be
-  // "schedule, then keep the schedule only if the region still fits
-  // LGGPUMachineFunctionInfo's VGPRBudget".  AMDGPU's GCNSchedStage is that
-  // mechanism; this backend has no equivalent, and an ordering heuristic that
-  // compares pressure against the register-class limit (256) cannot stand in
-  // for it, because at 256 the allocator has already lost.
+  // LGGPUMaxOccupancySchedStrategy now carries the "schedule, then revert if the finished
+  // region crosses its VGPRBudget / loses a resident wave" check (the shape
+  // of AMDGPU's GCNSchedStage), but the pass remains opt-in until it is
+  // validated on the current kernels; the historical regression in this
+  // comment happened before that guard existed.
   bool enableMachineScheduler() const override;
+
+  // Post-RA machine scheduler (opt-in via -lggpu-postra-sched while evaluated
+  // on current kernels).
+  bool enablePostRAMachineScheduler() const override;
 
   // The selection scheduler asks for instruction itineraries and assigns every
   // node latency 1 when there are none (ScheduleDAGSDNodes.cpp: "if
@@ -107,9 +112,16 @@ public:
   /// VGPRs one SIMD holds.
   unsigned getVGPRsPerSIMD() const { return 256; }
 
+  /// VGPR allocation granularity per wave (4 registers on LG200).
+  unsigned getVGPRAllocGranule() const { return 4; }
+
+  /// Headroom reserved below the VGPR file limit for spill addressing.
+  unsigned getSpillVGPRMargin() const { return 16; }
+
   /// Waves the target wants resident on one SIMD; the per-wave budget is
-  /// VGPRsPerSIMD / this.
-  unsigned getDefaultOccupancy() const { return 2; }
+  /// VGPRsPerSIMD / this.  Defined in the .cpp so -lggpu-occupancy can change
+  /// the default without recompiling the header's users.
+  unsigned getDefaultOccupancy() const;
 
   const LGGPUInstrInfo *getInstrInfo() const override { return &InstrInfo; }
   const LGGPURegisterInfo *getRegisterInfo() const override { return &RegInfo; }
@@ -123,6 +135,10 @@ public:
 
   bool hasLG200() const { return HasLG200; }
   bool hasLG210() const { return HasLG210; }
+  bool needsConservativeLoadFence() const {
+    return NeedsConservativeLoadFence;
+  }
+  bool hasSplitCompletionCheck() const { return HasSplitCompletionCheck; }
 
   const LGGPUTargetMachine &getTargetMachine() const { return TM; }
 

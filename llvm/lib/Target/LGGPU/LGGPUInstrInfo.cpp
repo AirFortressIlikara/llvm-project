@@ -11,7 +11,9 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/Support/CommandLine.h"
 
 #define GET_INSTRINFO_ENUM
 #include "LGGPUGenInstrInfo.inc"
@@ -371,6 +373,19 @@ void LGGPUInstrInfo::storeRegToStackSlot(
     MachineInstr::MIFlag Flags) const {
   checkSpillScope(*MBB.getParent());
   checkSpillWidth(RegisterInfo, RC);
+  // Spill PRED (p1..p3) directly into the reserved high SGPR bank (S94..S101):
+  // 1 cycle, zero SM usage (so kernels without scratch SM stay correct), and
+  // zero completion-check barriers.
+  if (LGGPU::PREDRegClass.hasSubClassEq(RC) && FrameIndex >= 0 &&
+      FrameIndex < 8) {
+    static constexpr unsigned kPredSpillSGPRs[8] = {
+        LGGPU::S94, LGGPU::S95, LGGPU::S96, LGGPU::S97,
+        LGGPU::S98, LGGPU::S99, LGGPU::S100, LGGPU::S101};
+    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::S_MOV_B32),
+            kPredSpillSGPRs[FrameIndex])
+        .addReg(SrcReg, getKillRegState(isKill));
+    return;
+  }
   // A four-word tuple is defined as two pairs (see copyPhysReg), so its store
   // is two b32-pair writes eight bytes apart.  Storing only SrcReg, as this
   // once did, saved the low word and left the other three registers live across
@@ -395,10 +410,33 @@ void LGGPUInstrInfo::storeRegToStackSlot(
                               ? LGGPU::STORE_SM_B64
                               : LGGPU::STORE_SM_B32;
   Register Addr = spillAddress(MBB, MI, FrameIndex, 0, *this);
-  BuildMI(MBB, MI, spillLoc(MBB, MI), get(Opcode))
-      .addReg(LGGPU::P0)
-      .addReg(SrcReg, getKillRegState(isKill))
-      .addReg(Addr);
+  // STORE_SM_B32 only accepts a VGPR source; bounce PRED/SGPR spills through a
+  // temporary VGPR (V_MOV_B32 reads AnyRegOp). Keep SrcReg implicitly used on
+  // STORE_SM_B32 so InlineSpiller's live-segment end on the last emitted store
+  // matches the instruction that actually reads it.
+  Register StoreSrc = SrcReg;
+  bool KillSrc = isKill;
+  bool BouncedScalar = false;
+  if (Opcode == LGGPU::STORE_SM_B32 &&
+      (LGGPU::PREDRegClass.hasSubClassEq(RC) ||
+       LGGPU::SGPRRegClass.hasSubClassEq(RC))) {
+    MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
+    StoreSrc = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::V_MOV_B32), StoreSrc)
+        .addReg(LGGPU::P0)
+        .addReg(SrcReg)
+        .addImm(0)
+        .addImm(0);
+    KillSrc = true;
+    BouncedScalar = true;
+  }
+  MachineInstrBuilder MIB =
+      BuildMI(MBB, MI, spillLoc(MBB, MI), get(Opcode))
+          .addReg(LGGPU::P0)
+          .addReg(StoreSrc, getKillRegState(KillSrc))
+          .addReg(Addr);
+  if (BouncedScalar)
+    MIB.addReg(SrcReg, RegState::Implicit | getKillRegState(isKill));
 }
 
 void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
@@ -409,6 +447,15 @@ void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
                                           MachineInstr::MIFlag Flags) const {
   checkSpillScope(*MBB.getParent());
   checkSpillWidth(RegisterInfo, RC);
+  if (LGGPU::PREDRegClass.hasSubClassEq(RC) && FrameIndex >= 0 &&
+      FrameIndex < 8) {
+    static constexpr unsigned kPredSpillSGPRs[8] = {
+        LGGPU::S94, LGGPU::S95, LGGPU::S96, LGGPU::S97,
+        LGGPU::S98, LGGPU::S99, LGGPU::S100, LGGPU::S101};
+    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::S_MOV_B32), DestReg)
+        .addReg(kPredSpillSGPRs[FrameIndex]);
+    return;
+  }
   // Spill code is inserted *during* register allocation, which is after the
   // pass that puts a completion CHECK in front of every flat-load consumer, so
   // nothing else orders this reload against the store that wrote the slot.
@@ -435,6 +482,25 @@ void LGGPUInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
   const unsigned Opcode = RegisterInfo.getSpillSize(*RC) == 8
                               ? LGGPU::LOAD_SM_B64
                               : LGGPU::LOAD_SM_B32;
+  // LOAD_SM_B32 only defines a VGPR; bounce PRED/SGPR reloads through a
+  // temporary VGPR, wait for the SM read to finish, then move back via
+  // S_MOV_B32 (SGPRPredOp <- AnyRegOp).
+  if (Opcode == LGGPU::LOAD_SM_B32 &&
+      (LGGPU::PREDRegClass.hasSubClassEq(RC) ||
+       LGGPU::SGPRRegClass.hasSubClassEq(RC))) {
+    MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
+    Register Tmp = MRI.createVirtualRegister(&LGGPU::VGPRRegClass);
+    BuildMI(MBB, MI, spillLoc(MBB, MI), get(Opcode), Tmp)
+        .addReg(LGGPU::P0)
+        .addReg(Addr);
+    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::CHECK)).addImm(15);
+    BuildMI(MBB, MI, spillLoc(MBB, MI), get(LGGPU::V_FIRSTV2S_B32), DestReg)
+        .addReg(LGGPU::P0)
+        .addReg(Tmp, RegState::Kill)
+        .addImm(0)
+        .addImm(0);
+    return;
+  }
   BuildMI(MBB, MI, spillLoc(MBB, MI), get(Opcode), DestReg)
       .addReg(LGGPU::P0)
       .addReg(Addr);
@@ -503,9 +569,179 @@ void LGGPUInstrInfo::copyPhysReg(MachineBasicBlock &MBB,
   if (LGGPU::SGPRRegClass.hasSubClassEq(RC) ||
       LGGPU::PREDRegClass.hasSubClassEq(RC) ||
       LGGPU::AnyRegRegClass.hasSubClassEq(RC)) {
+    if (LGGPU::VGPRRegClass.contains(SrcReg)) {
+      BuildMI(MBB, I, DL, get(LGGPU::V_FIRSTV2S_B32), DestReg)
+          .addReg(LGGPU::P0)
+          .addReg(SrcReg, getKillRegState(KillSrc))
+          .addImm(0)
+          .addImm(0);
+      return;
+    }
     BuildMI(MBB, I, DL, get(LGGPU::S_MOV_B32), DestReg)
         .addReg(SrcReg, getKillRegState(KillSrc));
     return;
   }
   llvm_unreachable("unhandled register class in copyPhysReg");
+}
+
+bool LGGPUInstrInfo::isReMaterializableImpl(const MachineInstr &MI) const {
+  if (MI.getOpcode() == LGGPU::V_MOV_IMM_B32)
+    return MI.getNumOperands() >= 3 && MI.getOperand(1).isReg() &&
+           MI.getOperand(1).getReg() == LGGPU::P0 && MI.getOperand(2).isImm();
+  if (MI.getOpcode() == LGGPU::S_MOV_IMM_B32)
+    return MI.getNumOperands() >= 2 && MI.getOperand(1).isImm();
+  return LGGPUGenInstrInfo::isReMaterializableImpl(MI);
+}
+
+static cl::opt<bool> AvoidOuterLoopHoist(
+    "lggpu-avoid-outer-loop-hoist",
+    cl::desc("Do not hoist cheap VGPR-defining instructions out of outer loops "
+             "when they have no uses inside nested sub-loops"),
+    cl::Hidden, cl::init(true));
+
+static cl::opt<unsigned> OuterLoopHoistSubLoopThreshold(
+    "lggpu-outer-loop-hoist-subloop-threshold",
+    cl::desc("Minimum instruction count of a nested sub-loop before "
+             "-lggpu-avoid-outer-loop-hoist suppresses outer-loop hoisting"),
+    cl::Hidden, cl::init(640));
+
+static bool hasLargeSubLoop(const MachineLoop *FromLoop, unsigned Threshold) {
+  for (const MachineLoop *SubLoop : FromLoop->getSubLoops()) {
+    unsigned InstCount = 0;
+    for (const MachineBasicBlock *SubMBB : SubLoop->blocks()) {
+      for (const MachineInstr &SubMI : *SubMBB) {
+        if (SubMI.isDebugInstr() || SubMI.isPosition())
+          continue;
+        if (++InstCount >= Threshold)
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool LGGPUInstrInfo::shouldHoist(const MachineInstr &MI,
+                                 const MachineLoop *FromLoop) const {
+  if (!AvoidOuterLoopHoist || !FromLoop || FromLoop->isInnermost())
+    return true;
+  if (MI.mayLoadOrStore() || MI.hasUnmodeledSideEffects() || MI.isCopyLike())
+    return true;
+  if (!hasLargeSubLoop(FromLoop, OuterLoopHoistSubLoopThreshold))
+    return true;
+  const MachineBasicBlock *MBB = MI.getParent();
+  if (!MBB)
+    return true;
+  // If MI is already inside a nested sub-loop, let MachineLICM decide normally.
+  for (const MachineLoop *SubLoop : FromLoop->getSubLoops())
+    if (SubLoop->contains(MBB))
+      return true;
+  const MachineFunction *MF = MBB->getParent();
+  const MachineRegisterInfo &MRI = MF->getRegInfo();
+  bool DefinesVGPR = false;
+  for (const MachineOperand &MO : MI.defs()) {
+    if (!MO.isReg() || !MO.getReg().isVirtual())
+      continue;
+    const TargetRegisterClass *RC = MRI.getRegClass(MO.getReg());
+    if (LGGPU::VGPRRegClass.hasSubClassEq(RC) ||
+        LGGPU::VGPR64RegClass.hasSubClassEq(RC) ||
+        LGGPU::VGPR128RegClass.hasSubClassEq(RC)) {
+      DefinesVGPR = true;
+      for (const MachineOperand &UseMO : MRI.use_nodbg_operands(MO.getReg())) {
+        const MachineBasicBlock *UseMBB = UseMO.getParent()->getParent();
+        if (!UseMBB)
+          continue;
+        for (const MachineLoop *SubLoop : FromLoop->getSubLoops())
+          if (SubLoop->contains(UseMBB))
+            return true;
+      }
+    }
+  }
+  return !DefinesVGPR;
+}
+
+static unsigned flatMemOpBytes(unsigned Opcode) {
+  switch (Opcode) {
+  case LGGPU::LOAD_V_FLAT_I8:
+  case LGGPU::LOAD_V_FLAT_U8:
+  case LGGPU::STORE_V_FLAT_B8:
+    return 1;
+  case LGGPU::LOAD_V_FLAT_I16:
+  case LGGPU::LOAD_V_FLAT_U16:
+  case LGGPU::STORE_V_FLAT_B16:
+    return 2;
+  case LGGPU::LOAD_V_FLAT_B32:
+  case LGGPU::STORE_V_FLAT_B32:
+    return 4;
+  case LGGPU::LOAD_V_FLAT_B64:
+  case LGGPU::STORE_V_FLAT_B64:
+    return 8;
+  case LGGPU::LOAD_V_FLAT_B96:
+  case LGGPU::STORE_V_FLAT_B96:
+    return 12;
+  case LGGPU::LOAD_V_FLAT_B128:
+  case LGGPU::STORE_V_FLAT_B128:
+    return 16;
+  default:
+    return 0;
+  }
+}
+
+bool LGGPUInstrInfo::getMemOperandsWithOffsetWidth(
+    const MachineInstr &MI, SmallVectorImpl<const MachineOperand *> &BaseOps,
+    int64_t &Offset, bool &OffsetIsScalable, LocationSize &Width,
+    const TargetRegisterInfo *TRI) const {
+  const unsigned Bytes = flatMemOpBytes(MI.getOpcode());
+  if (Bytes == 0 || MI.getNumOperands() < 4 || !MI.getOperand(2).isReg())
+    return false;
+  BaseOps.push_back(&MI.getOperand(2));
+  Offset = 0;
+  OffsetIsScalable = false;
+  Width = LocationSize::precise(Bytes);
+  return true;
+}
+
+bool LGGPUInstrInfo::shouldClusterMemOps(
+    ArrayRef<const MachineOperand *> BaseOps1, int64_t Offset1,
+    bool OffsetIsScalable1, ArrayRef<const MachineOperand *> BaseOps2,
+    int64_t Offset2, bool OffsetIsScalable2, unsigned ClusterSize,
+    unsigned NumBytes) const {
+  if (OffsetIsScalable1 || OffsetIsScalable2 || BaseOps1.size() != 1 ||
+      BaseOps2.size() != 1 || !BaseOps1[0]->isReg() || !BaseOps2[0]->isReg())
+    return false;
+  return BaseOps1[0]->getReg() == BaseOps2[0]->getReg() && ClusterSize <= 4 &&
+         NumBytes <= 64;
+}
+
+unsigned LGGPUInstrInfo::insertBranch(MachineBasicBlock &MBB,
+                                      MachineBasicBlock *TBB,
+                                      MachineBasicBlock *FBB,
+                                      ArrayRef<MachineOperand> Cond,
+                                      const DebugLoc &DL,
+                                      int *BytesAdded) const {
+  assert(TBB && "insertBranch must not be told to insert a fallthrough");
+  assert(!FBB && Cond.empty() &&
+         "LGGPU insertBranch only supports unconditional branches");
+  BuildMI(&MBB, DL, get(LGGPU::B)).addMBB(TBB);
+  if (BytesAdded)
+    *BytesAdded = 8;
+  return 1;
+}
+
+unsigned LGGPUInstrInfo::removeBranch(MachineBasicBlock &MBB,
+                                      int *BytesRemoved) const {
+  unsigned Count = 0;
+  auto I = MBB.end();
+  while (I != MBB.begin()) {
+    --I;
+    if (I->isDebugInstr())
+      continue;
+    if (I->getOpcode() != LGGPU::B)
+      break;
+    I->eraseFromParent();
+    I = MBB.end();
+    ++Count;
+  }
+  if (BytesRemoved)
+    *BytesRemoved = static_cast<int>(Count * 8);
+  return Count;
 }

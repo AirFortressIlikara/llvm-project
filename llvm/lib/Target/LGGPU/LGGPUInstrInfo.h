@@ -63,13 +63,49 @@ public:
     return MI.getDesc().getSize();
   }
 
-  // No branch analysis in phase 2.
+  // Constant materialization is safe to rematerialize when gated by the
+  // function-level execution mask $p0, avoiding holding VGPRs across long
+  // regions or spilling constants to shared memory.
+  bool isReMaterializableImpl(const MachineInstr &MI) const override;
+
+  // Avoid hoisting cheap VGPR-defining instructions out of an outer loop when
+  // none of their uses live inside a nested sub-loop (otherwise their live
+  // ranges stretch across the hot inner loop and can push VGPRs past the
+  // 128-VGPR occupancy cliff).
+  bool shouldHoist(const MachineInstr &MI,
+                   const MachineLoop *FromLoop) const override;
+
+  // Report base pointer and byte width for flat vector loads and stores so
+  // MachineScheduler's load/store clustering mutations can group adjacent
+  // accesses.
+  bool getMemOperandsWithOffsetWidth(
+      const MachineInstr &MI, SmallVectorImpl<const MachineOperand *> &BaseOps,
+      int64_t &Offset, bool &OffsetIsScalable, LocationSize &Width,
+      const TargetRegisterInfo *TRI) const override;
+
+  bool shouldClusterMemOps(ArrayRef<const MachineOperand *> BaseOps1,
+                           int64_t Offset1, bool OffsetIsScalable1,
+                           ArrayRef<const MachineOperand *> BaseOps2,
+                           int64_t Offset2, bool OffsetIsScalable2,
+                           unsigned ClusterSize,
+                           unsigned NumBytes) const override;
+
+  // No conditional branch analysis in phase 2, but BranchFolder's tail-merging
+  // calls insertBranch/removeBranch for unconditional `b <label>` replacements.
   bool analyzeBranch(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,
                      MachineBasicBlock *&FBB,
                      SmallVectorImpl<MachineOperand> &Cond,
                      bool AllowModify) const override {
     return true; // not implemented yet
   }
+
+  unsigned insertBranch(MachineBasicBlock &MBB, MachineBasicBlock *TBB,
+                        MachineBasicBlock *FBB, ArrayRef<MachineOperand> Cond,
+                        const DebugLoc &DL,
+                        int *BytesAdded = nullptr) const override;
+
+  unsigned removeBranch(MachineBasicBlock &MBB,
+                        int *BytesRemoved = nullptr) const override;
 };
 
 } // namespace llvm

@@ -62,6 +62,7 @@ extern cl::opt<bool> LGGPUIfConvertStandalone;
 
 void initializeLGGPUFlatLoadFencePass(PassRegistry &);
 void initializeLGGPULoopLoadHoistPass(PassRegistry &);
+void initializeLGGPUPromoteConstToSGPRPass(PassRegistry &);
 void initializeLGGPUUnmodelledCheckPass(PassRegistry &);
 void initializeLGGPUNarrowIntOpsPass(PassRegistry &);
 void initializeLGGPUNativeGroupLoopPass(PassRegistry &);
@@ -79,6 +80,7 @@ FunctionPass *createLGGPUISelDag(LGGPUTargetMachine &TM);
 
 FunctionPass *createLGGPUFlatLoadFencePass();
 FunctionPass *createLGGPULoopLoadHoistPass();
+FunctionPass *createLGGPUPromoteConstToSGPRPass();
 
 FunctionPass *createLGGPUUnmodelledCheckPass();
 FunctionPass *createLGGPUNarrowIntOpsPass();

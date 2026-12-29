@@ -243,6 +243,10 @@ static unsigned loadClassMask(unsigned Opcode) {
   case LGGPU::LOAD_V_BUFF_B64:
   case LGGPU::LOAD_V_BUFF_B96:
   case LGGPU::LOAD_V_BUFF_B128:
+  case LGGPU::LOAD_V_BUFF_I8:
+  case LGGPU::LOAD_V_BUFF_I16:
+  case LGGPU::LOAD_V_BUFF_U8:
+  case LGGPU::LOAD_V_BUFF_U16:
     return 2; // vm: vector memory
   case LGGPU::LOAD_SM_B32:
   case LGGPU::LOAD_SM_B64:
@@ -250,6 +254,7 @@ static unsigned loadClassMask(unsigned Opcode) {
   case LGGPU::LOAD_SM_I16:
   case LGGPU::LOAD_SM_U8:
   case LGGPU::LOAD_SM_U16:
+  case LGGPU::LOAD_SM_INTERP:
   case LGGPU::LOAD_SM_SWIZZLE_B64:
   case LGGPU::LOAD_SM_MATRIX_X1:
   case LGGPU::LOAD_SM_MATRIX_X2:
@@ -271,6 +276,16 @@ static unsigned loadClassMask(unsigned Opcode) {
   }
 }
 
+/// Union the completion classes of every instruction in a fused wait run.
+/// Looking only at Run.back() drops earlier classes when a run mixes e.g. a
+/// flat vector load (vm=2) and a shared-memory load (sm=8).
+static unsigned runClassMask(ArrayRef<MachineInstr *> Run) {
+  unsigned Mask = 0;
+  for (const MachineInstr *MI : Run)
+    Mask |= loadClassMask(MI->getOpcode());
+  return Mask ? (Mask & 0xf) : 15;
+}
+
 /// Fence each load for its own completion class instead of draining all four.
 /// Off by default: a narrow mask that does not cover the consumer is a data
 /// race, so this is opt-in until the fp32 kernel has been checked on hardware.
@@ -279,6 +294,16 @@ static llvm::cl::opt<bool> FlatFenceSiteMask(
     llvm::cl::desc(
         "Fence a load for its own completion class instead of all four"),
     llvm::cl::Hidden, llvm::cl::init(false));
+
+/// Track VM (flat vector) and SM (shared memory) loads in separate scoreboard
+/// sets so a consumer reading only SM results emits `check sm` without draining
+/// in-flight VM loads (and vice versa), modelled on AMDGPU's split vmcnt /
+/// lgkmcnt counters in SIInsertWaitcnts.
+static llvm::cl::opt<bool> FlatFenceSplitClass(
+    "lggpu-flat-fence-split-class",
+    llvm::cl::desc(
+        "Track VM and SM loads separately and emit per-class CHECK waits"),
+    llvm::cl::Hidden, llvm::cl::init(true));
 
 static unsigned classifyFunctionMask(const MachineFunction &MF) {
   bool SawLoad = false;
@@ -403,6 +428,104 @@ public:
     return false;
   }
 
+  static bool runSplitClassScoreboard(MachineFunction &MF,
+                                      const TargetInstrInfo *TII,
+                                      const TargetRegisterInfo *TRI) {
+    bool Changed = false;
+    for (MachineBasicBlock &MBB : MF) {
+      SmallVector<Register, 16> PendingVM, PendingSM, PendingOther;
+      auto hitMask = [&](const MachineInstr &MI) -> unsigned {
+        unsigned Mask = 0;
+        for (const MachineOperand &MO : MI.uses()) {
+          if (!MO.isReg() || !MO.getReg().isValid())
+            continue;
+          const Register R = MO.getReg();
+          for (Register P : PendingVM)
+            if (TRI->regsOverlap(P, R))
+              Mask |= 2;
+          for (Register P : PendingSM)
+            if (TRI->regsOverlap(P, R))
+              Mask |= 8;
+          for (Register P : PendingOther)
+            if (TRI->regsOverlap(P, R))
+              Mask |= 15;
+        }
+        return Mask;
+      };
+      auto emitWait = [&](MachineBasicBlock::iterator Pos, unsigned Mask,
+                          const DebugLoc &DL) {
+        if (!Mask)
+          return;
+        BuildMI(MBB, Pos, DL, TII->get(LGGPU::CHECK)).addImm(Mask & 0xf);
+        Changed = true;
+        if (Mask == 15) {
+          PendingVM.clear();
+          PendingSM.clear();
+          PendingOther.clear();
+        } else {
+          if (Mask & 2)
+            PendingVM.clear();
+          if (Mask & 8)
+            PendingSM.clear();
+        }
+      };
+
+      for (auto It = MBB.begin(); It != MBB.end(); ++It) {
+        MachineInstr &MI = *It;
+        if (MI.isDebugInstr() || MI.isPseudo())
+          continue;
+        if (MI.getOpcode() == LGGPU::CHECK) {
+          const unsigned M = checkMask(MI);
+          if (M & 2)
+            PendingVM.clear();
+          if (M & 8)
+            PendingSM.clear();
+          if (M == 15)
+            PendingOther.clear();
+          continue;
+        }
+        if (MI.isBarrier() || MI.isCall() || MI.isTerminator()) {
+          unsigned Mask = 0;
+          if (!PendingVM.empty())
+            Mask |= 2;
+          if (!PendingSM.empty())
+            Mask |= 8;
+          if (!PendingOther.empty())
+            Mask = 15;
+          emitWait(It, Mask, MI.getDebugLoc());
+          continue;
+        }
+        unsigned Hit = hitMask(MI);
+        if (Hit)
+          emitWait(It, Hit, MI.getDebugLoc());
+        // Record new pending reads.
+        if (needsCompletionCheck(MI)) {
+          const unsigned Cls =
+              isMMACompletionPoint(MI) ? 15 : loadClassMask(MI.getOpcode());
+          auto &Bucket = (Cls == 2)   ? PendingVM
+                         : (Cls == 8) ? PendingSM
+                                      : PendingOther;
+          for (const MachineOperand &MO : MI.defs())
+            if (MO.isReg() && MO.getReg().isValid())
+              Bucket.push_back(MO.getReg());
+        }
+      }
+      unsigned TailMask = 0;
+      if (!PendingVM.empty())
+        TailMask |= 2;
+      if (!PendingSM.empty())
+        TailMask |= 8;
+      if (!PendingOther.empty())
+        TailMask = 15;
+      if (TailMask) {
+        auto Pos = MBB.getFirstTerminator();
+        emitWait(Pos, TailMask,
+                 Pos != MBB.end() ? Pos->getDebugLoc() : DebugLoc());
+      }
+    }
+    return Changed;
+  }
+
   bool runOnMachineFunction(MachineFunction &MF) override {
     LLVM_DEBUG({
       dbgs() << "fence-pass: " << MF.getName() << " blocks=" << MF.size()
@@ -423,6 +546,8 @@ public:
         MF.getSubtarget<LGGPUSubtarget>().getInstrInfo();
     const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
     const unsigned FunctionMask = classifyFunctionMask(MF);
+    if (FlatFenceSplitClass)
+      return runSplitClassScoreboard(MF, TII, TRI);
     bool Changed = false;
     for (MachineBasicBlock &MBB : MF) {
       for (auto It = MBB.begin(); It != MBB.end();) {
@@ -474,7 +599,7 @@ public:
         }
         const unsigned FenceMask =
             FlatFenceSiteMask
-                ? loadClassMask(Last->getOpcode())
+                ? runClassMask(Run)
                 : (FlatFenceAutoMask
                        ? FunctionMask
                        : (FlatFenceMask & 0xf ? FlatFenceMask & 0xf : 15));

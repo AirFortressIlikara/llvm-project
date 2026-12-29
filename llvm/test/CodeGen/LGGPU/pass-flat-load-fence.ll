@@ -1,6 +1,6 @@
-; RUN: llc -mtriple=lggpu < %s -o - | FileCheck %s --check-prefix=ALL
-; RUN: llc -mtriple=lggpu -lggpu-flat-fence-mask=1 < %s -o - | FileCheck %s --check-prefix=MASK1
-; RUN: llc -mtriple=lggpu -lggpu-flat-fence-site-mask < %s -o - | FileCheck %s --check-prefix=SITE
+; RUN: llc -mtriple=lggpu -lggpu-flat-fence-split-class=false < %s -o - | FileCheck %s --check-prefix=ALL
+; RUN: llc -mtriple=lggpu -lggpu-flat-fence-split-class=false -lggpu-flat-fence-mask=1 < %s -o - | FileCheck %s --check-prefix=MASK1
+; RUN: llc -mtriple=lggpu -lggpu-flat-fence-split-class=false -lggpu-flat-fence-site-mask < %s -o - | FileCheck %s --check-prefix=SITE
 ;
 ; LGGPUFlatLoadFence had no test.  It is the one untested pass the corpus does
 ; exercise (it fires on 47 of the first 60 Phase2 kernels), so what was missing is

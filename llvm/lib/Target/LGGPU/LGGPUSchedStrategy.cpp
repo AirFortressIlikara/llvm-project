@@ -11,12 +11,45 @@
 #include "LGGPUMachineFunctionInfo.h"
 #include "LGGPURegisterInfo.h"
 #include "LGGPUSubtarget.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/CodeGen/LiveIntervals.h"
 #include "llvm/CodeGen/RegisterPressure.h"
+#include "llvm/CodeGen/ScheduleDAGMutation.h"
+#include "llvm/Support/CommandLine.h"
+
+#define GET_INSTRINFO_ENUM
+#include "LGGPUGenInstrInfo.inc"
 
 using namespace llvm;
 
 #define DEBUG_TYPE "machine-scheduler"
+
+static cl::opt<bool> EnableIGroupLP(
+    "lggpu-sched-igrouplp", cl::init(true), cl::Hidden,
+    cl::desc("Interleave shared-memory loads with FMA/MMA compute groups via "
+             "acyclic DAG mutation (modelled on AMDGPUIGroupLP)"));
+
+static cl::opt<bool> BatchLoads(
+    "lggpu-sched-batch-loads", cl::init(true), cl::Hidden,
+    cl::desc("Prefer issuing independent loads early while under the VGPR "
+             "budget so completion CHECKs coalesce and latency is hidden"));
+
+/// True when \p SU is a flat/buffer memory load whose latency benefits from
+/// batching ahead of its first consumer.
+static bool isBatchableLoad(const SUnit *SU) {
+  const MachineInstr *MI = SU ? SU->getInstr() : nullptr;
+  return MI && MI->mayLoad() && !MI->mayStore() && !MI->hasUnmodeledSideEffects();
+}
+
+/// True when \p SU directly consumes the result of a batchable load in \p DAG.
+static bool consumesBatchableLoad(const SUnit *SU) {
+  if (!SU)
+    return false;
+  for (const SDep &Pred : SU->Preds)
+    if (Pred.getKind() == SDep::Data && isBatchableLoad(Pred.getSUnit()))
+      return true;
+  return false;
+}
 
 /// Pressure-set index the wave's VGPR usage is reported under.
 ///
@@ -40,7 +73,7 @@ static unsigned vgprPressureSet(const TargetRegisterInfo *TRI) {
 /// than a wave may have does not merely run slower, it loses a resident wave,
 /// and no amount of latency hiding from a shorter schedule makes that back.
 /// Everything after the pressure test is the generic strategy, unchanged.
-bool LGGPUSchedStrategy::tryCandidate(SchedCandidate &Cand,
+bool LGGPUMaxOccupancySchedStrategy::tryCandidate(SchedCandidate &Cand,
                                       SchedCandidate &TryCand,
                                       SchedBoundary *Zone) const {
   // Initialize the candidate if needed.
@@ -65,19 +98,62 @@ bool LGGPUSchedStrategy::tryCandidate(SchedCandidate &Cand,
   // is const.  Hence a region-level gate rather than a per-node one.  Without a
   // budget to consult, the pressure-first order is kept, which is the behaviour
   // this strategy had before the machine function info existed.
-  const auto *MFI = DAG->MF.getInfo<LGGPUMachineFunctionInfo>();
-  bool AtBudget = true;
-  if (MFI) {
-    const unsigned PSet = vgprPressureSet(TRI);
-    const std::vector<unsigned> &MaxP = DAG->getRegPressure().MaxSetPressure;
-    if (PSet != ~0u && PSet < MaxP.size())
-      AtBudget = MaxP[PSet] >= MFI->getVGPRBudget();
-  }
+  if (DAG->isTrackingPressure()) {
+    // Always avoid exceeding the VGPR pressure-set limit (which
+    // LGGPURegisterInfo caps to MFI->getVGPRBudget()).  Gating this on the
+    // region's initial peak allowed a low-pressure region to hoist loads
+    // straight past the budget before the excess check even turned on.
+    if (tryPressure(TryCand.RPDelta.Excess, Cand.RPDelta.Excess, TryCand, Cand,
+                    RegExcess, TRI, DAG->MF))
+      return TryCand.Reason != NoCand;
 
-  if (AtBudget && DAG->isTrackingPressure() &&
-      tryPressure(TryCand.RPDelta.Excess, Cand.RPDelta.Excess, TryCand, Cand,
-                  RegExcess, TRI, DAG->MF))
-    return TryCand.Reason != NoCand;
+    // When the region is already at or above its per-wave budget, keep
+    // critical-max pressure ahead of latency heuristics to reduce spilling
+    // and avoid pointless reverts.
+    const auto *MFI = DAG->MF.getInfo<LGGPUMachineFunctionInfo>();
+    bool AtBudget = false;
+    if (MFI) {
+      const unsigned PSet = vgprPressureSet(TRI);
+      const std::vector<unsigned> &MaxP = DAG->getRegPressure().MaxSetPressure;
+      if (PSet != ~0u && PSet < MaxP.size())
+        AtBudget = MaxP[PSet] >= MFI->getVGPRBudget();
+    }
+    if (AtBudget &&
+        tryPressure(TryCand.RPDelta.CriticalMax, Cand.RPDelta.CriticalMax,
+                    TryCand, Cand, RegCritical, TRI, DAG->MF))
+      return TryCand.Reason != NoCand;
+
+    // While register pressure is still below the occupancy budget, cluster
+    // independent loads ahead of load consumers in both scheduling zones.
+    // On LG200 the completion CHECK pass places a wait before the first
+    // consumer of pending loads; generic bottom-up scheduling interleaves
+    // load/use pairs and multiplies CHECK waits (e.g. 22 -> 194 on pruw7lpw).
+    // Any region pushed past the VGPR line or adding CHECKs is reverted by
+    // LGGPUScheduleDAGMILive::shouldRevert().
+    if (BatchLoads && AllowBatchLoads && !AtBudget && Zone) {
+      const bool TryIsLoad = isBatchableLoad(TryCand.SU);
+      const bool CandIsLoad = isBatchableLoad(Cand.SU);
+      if (TryIsLoad != CandIsLoad) {
+        const bool PreferTry = Zone->isTop() ? TryIsLoad : !TryIsLoad;
+        if (PreferTry) {
+          TryCand.Reason = NodeOrder;
+          return true;
+        }
+        return false;
+      }
+
+      const bool TryUsesLoad = consumesBatchableLoad(TryCand.SU);
+      const bool CandUsesLoad = consumesBatchableLoad(Cand.SU);
+      if (TryUsesLoad != CandUsesLoad) {
+        const bool PreferTry = Zone->isTop() ? !TryUsesLoad : TryUsesLoad;
+        if (PreferTry) {
+          TryCand.Reason = NodeOrder;
+          return true;
+        }
+        return false;
+      }
+    }
+  }
 
   return GenericScheduler::tryCandidate(Cand, TryCand, Zone);
 }
@@ -104,58 +180,117 @@ LGGPUScheduleDAGMILive::peakVGPR(const IntervalPressure &Pressure) const {
   return Pressure.MaxSetPressure[PSet];
 }
 
-unsigned LGGPUScheduleDAGMILive::measurePeak() {
-  // The peak of the region *before* scheduling, which is what ScheduleDAGMILive
-  // computes while building the DAG
-  // ("Register pressure for the entire scheduling region before scheduling",
-  // MachineScheduler.h).  For the 112-block int8 kernel this reads 25 -- the
-  // source order keeps a load next to its use, so very few values are ever live
-  // at once -- against 209 after the generic scheduler has hoisted the loads
-  // across the region.
-  return peakVGPR(getRegPressure());
+LGGPUScheduleDAGMILive::RegionMetrics
+LGGPUScheduleDAGMILive::measureRegion() const {
+  RegionMetrics M;
+  if (RegionBegin == RegionEnd)
+    return M;
+  // Walk the current region order directly with a fresh tracker instead of
+  // reading getRegPressure() (which has not been rebuilt for this region when
+  // called before ScheduleDAGMILive::schedule(), so it reports the *previous*
+  // region's pressure) or max(getBotPressure(), getTopPressure()) (which can
+  // miss the combined peak where bottom-up and top-down scheduling meet).
+  IntervalPressure Pressure;
+  RegPressureTracker Tracker(Pressure);
+  Tracker.init(&MF, RegClassInfo, LIS, BB, LiveRegionEnd, ShouldTrackLaneMasks,
+               /*TrackUntiedDefs=*/true);
+  // Stop cleanly at RegionBegin without receding past the start of the region.
+  while (Tracker.getPos() != RegionBegin) {
+    Tracker.recede();
+    if (Tracker.getPos() == BB->begin())
+      break;
+  }
+  Tracker.closeRegion();
+  M.PeakVGPR = peakVGPR(Pressure);
+
+  // Estimate how many completion CHECK waits LGGPUFlatLoadFence (late mode)
+  // will emit for pending loads in this region order: each CHECK drains all
+  // currently pending loads when their first consumer appears.
+  SmallSet<Register, 32> PendingLoads;
+  for (auto I = RegionBegin; I != RegionEnd; ++I) {
+    if (I->isDebugInstr() || I->isPseudo())
+      continue;
+    bool Drained = false;
+    if (!PendingLoads.empty()) {
+      for (const MachineOperand &MO : I->uses()) {
+        if (!MO.isReg() || !MO.getReg().isValid())
+          continue;
+        const Register R = MO.getReg();
+        for (Register P : PendingLoads) {
+          if (TRI->regsOverlap(P, R)) {
+            ++M.EstChecks;
+            PendingLoads.clear();
+            Drained = true;
+            break;
+          }
+        }
+        if (Drained)
+          break;
+      }
+    }
+    if (I->mayLoad() && !I->mayStore()) {
+      for (const MachineOperand &MO : I->defs()) {
+        if (MO.isReg() && MO.getReg().isValid())
+          PendingLoads.insert(MO.getReg());
+      }
+    }
+  }
+  return M;
 }
 
-bool LGGPUScheduleDAGMILive::shouldRevert(unsigned Before,
-                                          unsigned After) const {
+bool LGGPUScheduleDAGMILive::shouldRevert(const RegionMetrics &Before,
+                                          const RegionMetrics &After) const {
   // No measurement, no decision: leave the schedule alone rather than guess.
-  if (Before == 0 || After == 0)
-    return false;
-  // A schedule that does not raise the region's peak costs nothing, whatever
-  // order it chose.
-  if (After <= Before)
+  if (After.PeakVGPR == 0)
     return false;
 
-  const unsigned NumVGPRs = LGGPU::VGPRRegClass.getNumRegs();
+  const auto &ST = MF.getSubtarget<LGGPUSubtarget>();
+  const unsigned NumVGPRs = ST.getVGPRsPerSIMD();
+  const unsigned Margin = ST.getSpillVGPRMargin();
   // The allocator needs registers of its own to address the spills it creates.
   // The line sits a fixed margin below the register class, and the margin is
   // the one that separates the shipping kernel (215 VGPR, no spilling) from the
   // same kernel scheduled without a check (256 VGPR, twenty-five spill
   // instructions).
-  const unsigned Line = NumVGPRs > 16 ? NumVGPRs - 16 : NumVGPRs;
-  if (After > Line)
+  const unsigned Line = NumVGPRs > Margin ? NumVGPRs - Margin : NumVGPRs;
+  // Always keep a schedule that pulls a spilling/over-limit region back below
+  // the safe VGPR line (e.g. 3940ys6g: 256 VGPR / 40 spills -> 224 / 0).
+  if (Before.PeakVGPR > Line && After.PeakVGPR <= Line)
+    return false;
+  if (After.PeakVGPR > Line && After.PeakVGPR > Before.PeakVGPR)
     return true;
+
+  // Reject a schedule that explodes completion CHECK waits unless it rescued
+  // an over-limit/spilling region above (handled by the early return above).
+  // Trading 7 VGPRs inside the same occupancy band for +173 CHECKs (pruw7lpw
+  // stage2: 16 -> 189) is catastrophic on LG200.
+  if (After.EstChecks > Before.EstChecks)
+    return true;
+
+  // Reject a schedule that raises VGPR pressure without reducing CHECK waits.
+  if (After.PeakVGPR > Before.PeakVGPR && After.EstChecks >= Before.EstChecks)
+    return true;
+
+  // A schedule that does not raise the region's peak and does not add CHECK
+  // waits is free to keep.
+  if (After.PeakVGPR <= Before.PeakVGPR)
+    return false;
 
   // The rest is AMDGPU's rule (GCNSchedStage::shouldRevertScheduling,
   // GCNSchedStrategy.cpp:1667): a schedule that drops the region below the
   // occupancy the machine function is being compiled for is not worth its
-  // shorter critical path. The target occupancy comes from
-  // LGGPUMachineFunctionInfo, not from the register class -- the class says how
-  // many registers exist (256), the machine function says how many the chip
-  // wants to keep resident (two waves here, so 128 per wave).  Those are
-  // different numbers and only the second one is a decision.
+  // shorter critical path.
   const auto *MFI = MF.getInfo<LGGPUMachineFunctionInfo>();
   const unsigned TargetWaves = MFI ? MFI->getOccupancy() : 1;
+  const unsigned GranuleStep = ST.getVGPRAllocGranule();
 
-  // Allocation granularity is 4 registers; below that the count does not change
-  // how many waves fit.  Waves are counted against the register file, then
-  // capped at the target: a region that fits two waves is as good as one that
-  // fits nine, because the machine will not keep nine.
-  auto Waves = [NumVGPRs](unsigned Used) {
-    const unsigned Granule = (Used + 3) & ~3u;
+  auto Waves = [NumVGPRs, GranuleStep](unsigned Used) {
+    const unsigned Mask = GranuleStep - 1;
+    const unsigned Granule = (Used + Mask) & ~Mask;
     return Granule ? NumVGPRs / Granule : NumVGPRs;
   };
-  const unsigned WavesBefore = std::min(TargetWaves, Waves(Before));
-  const unsigned WavesAfter = std::min(TargetWaves, Waves(After));
+  const unsigned WavesBefore = std::min(TargetWaves, Waves(Before.PeakVGPR));
+  const unsigned WavesAfter = std::min(TargetWaves, Waves(After.PeakVGPR));
   return WavesAfter < WavesBefore;
 }
 
@@ -170,6 +305,9 @@ void LGGPUScheduleDAGMILive::revertTo(MachineInstr *) {
   // (GCNSchedStrategy.cpp:1778-1830); the debug-value reshuffling at the end of
   // that function is not reproduced here because this target's kernels carry no
   // DBG_VALUE instructions in the region.
+  if (SavedOrder.empty())
+    return;
+  bool UpdatedBegin = false;
   RegionEnd = RegionBegin;
   for (MachineInstr *MI : SavedOrder) {
     if (MI->isDebugInstr())
@@ -178,10 +316,18 @@ void LGGPUScheduleDAGMILive::revertTo(MachineInstr *) {
       BB->splice(RegionEnd, BB, MI);
       LIS->handleMove(*MI, true);
     }
-    // Reset read-undef flags; adjustLaneLiveness/detectDeadDefs put back the
-    // ones that are real.
-    for (auto &Op : MI->all_defs())
-      Op.setIsUndef(false);
+    if (!UpdatedBegin) {
+      RegionBegin = MI->getIterator();
+      UpdatedBegin = true;
+    }
+    // Reset read-undef flags only when lane-mask tracking will recompute them
+    // via adjustLaneLiveness(); otherwise clearing undef strips subreg
+    // read-undef markers (e.g. `%368.sub0 = ...`) and fails verification with
+    // "No live segment at use".
+    if (ShouldTrackLaneMasks) {
+      for (auto &Op : MI->all_defs())
+        Op.setIsUndef(false);
+    }
     RegisterOperands RegOpers;
     RegOpers.collect(*MI, *TRI, MRI, ShouldTrackLaneMasks, false);
     if (ShouldTrackLaneMasks) {
@@ -190,8 +336,7 @@ void LGGPUScheduleDAGMILive::revertTo(MachineInstr *) {
     } else {
       RegOpers.detectDeadDefs(*MI, *LIS);
     }
-    RegionEnd = MI->getIterator();
-    ++RegionEnd;
+    RegionEnd = std::next(MI->getIterator());
   }
 }
 
@@ -201,20 +346,20 @@ void LGGPUScheduleDAGMILive::schedule() {
            << isTrackingPressure()
            << " region=" << std::distance(begin(), end())
            << " pset=" << vgprPressureSet(TRI) << "\n";
-    const auto &MaxP = getRegPressure().MaxSetPressure;
-    errs() << "  region MaxSetPressure:";
-    for (unsigned I = 0; I < MaxP.size(); ++I)
-      if (MaxP[I])
-        errs() << " [" << I << ":" << TRI->getRegPressureSetName(I) << "="
-               << MaxP[I] << "]";
-    errs() << "\n";
   }
   if (!isTrackingPressure()) {
     ScheduleDAGMILive::schedule();
     return;
   }
 
-  const unsigned Before = measurePeak();
+  auto *Strat = EnableTwoStage
+                    ? static_cast<LGGPUMaxOccupancySchedStrategy *>(
+                          SchedImpl.get())
+                    : nullptr;
+  if (Strat)
+    Strat->setAllowBatchLoads(true);
+
+  const RegionMetrics Before = measureRegion();
 
   // Record what to go back to.
   SavedOrder.clear();
@@ -223,28 +368,213 @@ void LGGPUScheduleDAGMILive::schedule() {
 
   ScheduleDAGMILive::schedule();
 
-  // A bottom-up schedule accumulates the pressure it creates in BotPressure and
-  // a top-down one in TopPressure; the larger of the two is what the allocator
-  // will see.
-  const unsigned After =
-      std::max(peakVGPR(getBotPressure()), peakVGPR(getTopPressure()));
+  const RegionMetrics After1 = measureRegion();
+  const bool Revert1 = shouldRevert(Before, After1);
 
   if (::getenv("LGGPU_SCHED_STAGE_TRACE")) {
-    errs() << "LGGPU stage: saved=" << SavedOrder.size() << " before=" << Before
-           << " after=" << After << " revert=" << shouldRevert(Before, After)
-           << "\n";
-    const auto &MaxP = getBotPressure().MaxSetPressure;
-    for (unsigned I = 0; I < MaxP.size(); ++I) {
-      const unsigned Limit = RegClassInfo->getRegPressureSetLimit(I);
-      if (MaxP[I])
-        errs() << "   after set [" << I << ":" << TRI->getRegPressureSetName(I)
-               << "]=" << MaxP[I] << " limit=" << Limit
-               << (MaxP[I] > Limit ? "  OVER" : "") << "\n";
+    errs() << "LGGPU stage: saved=" << SavedOrder.size()
+           << " before=" << Before.PeakVGPR << " after=" << After1.PeakVGPR
+           << " chk=" << Before.EstChecks << "->" << After1.EstChecks
+           << " revert=" << Revert1 << "\n";
+  }
+
+  if (!Revert1)
+    return;
+
+  revertTo(nullptr);
+
+  // Stage 2 (modelled on AMDGPU's multi-stage GCNSchedStage fallback): if
+  // load-batching spiked pressure or added CHECK waits, retry once with pure
+  // pressure-first scheduling before giving up and keeping source order.
+  if (BatchLoads && Strat) {
+    Strat->setAllowBatchLoads(false);
+    // Reset the DAG's region pointers and SUnit state before scheduling the
+    // reverted region a second time.
+    const unsigned NumInstrs =
+        static_cast<unsigned>(std::distance(RegionBegin, RegionEnd));
+    enterRegion(BB, RegionBegin, RegionEnd, NumInstrs);
+    ScheduleDAGMILive::schedule();
+    const RegionMetrics After2 = measureRegion();
+    const bool Revert2 = shouldRevert(Before, After2);
+    Strat->setAllowBatchLoads(true);
+
+    if (::getenv("LGGPU_SCHED_STAGE_TRACE")) {
+      errs() << "LGGPU stage2: saved=" << SavedOrder.size()
+             << " before=" << Before.PeakVGPR << " after=" << After2.PeakVGPR
+             << " chk=" << Before.EstChecks << "->" << After2.EstChecks
+             << " revert=" << Revert2 << "\n";
+    }
+
+    if (!Revert2) {
+      SavedOrder.clear();
+      return;
+    }
+    revertTo(nullptr);
+  }
+  SavedOrder.clear();
+}
+
+namespace {
+class LGGPUIGroupLPMutation final : public ScheduleDAGMutation {
+  static bool isSMRead(const SUnit &SU) {
+    const MachineInstr *MI = SU.getInstr();
+    if (!MI || !MI->mayLoad() || MI->mayStore())
+      return false;
+    switch (MI->getOpcode()) {
+    case LGGPU::LOAD_SM_B32:
+    case LGGPU::LOAD_SM_B64:
+    case LGGPU::LOAD_SM_I8:
+    case LGGPU::LOAD_SM_I16:
+    case LGGPU::LOAD_SM_U8:
+    case LGGPU::LOAD_SM_U16:
+    case LGGPU::LOAD_SM_SWIZZLE_B64:
+    case LGGPU::LOAD_SM_MATRIX_X1:
+    case LGGPU::LOAD_SM_MATRIX_X2:
+    case LGGPU::LOAD_SM_MATRIX_X4:
+      return true;
+    default:
+      return false;
     }
   }
 
-  if (!shouldRevert(Before, After))
-    return;
-  revertTo(nullptr);
-  SavedOrder.clear();
+  static bool isMatrixOrFMA(const SUnit &SU) {
+    const MachineInstr *MI = SU.getInstr();
+    if (!MI)
+      return false;
+    switch (MI->getOpcode()) {
+    case LGGPU::V_FMA_F32:
+    case LGGPU::V_FMA_LEGACY_F32:
+    case LGGPU::V_MAC_F32:
+    case LGGPU::V_MAC_IMM_F32:
+    case LGGPU::MMA323216_I8_I8_ACC:
+    case LGGPU::MMA323216_I8_U8_ACC:
+    case LGGPU::MMA323216_U8_I8_ACC:
+    case LGGPU::MMA323216_U8_U8_ACC:
+    case LGGPU::V_MMA_8816_I8_I8_I32:
+    case LGGPU::V_MMA_8816_I8_U8_I32:
+    case LGGPU::V_MMA_8816_U8_I8_I32:
+    case LGGPU::V_MMA_8816_U8_U8_I32:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+public:
+  void apply(ScheduleDAGInstrs *DAG) override {
+    if (!EnableIGroupLP)
+      return;
+    SmallVector<SUnit *, 32> SMReads, Computes;
+    for (SUnit &SU : DAG->SUnits) {
+      if (isSMRead(SU))
+        SMReads.push_back(&SU);
+      else if (isMatrixOrFMA(SU))
+        Computes.push_back(&SU);
+    }
+    if (SMReads.size() < 2 || Computes.size() < 4)
+      return;
+
+    // Interleave one SM read after every 4 compute instructions using
+    // acyclic weak artificial edges (safe against cycles via Topo check).
+    constexpr unsigned GroupStride = 4;
+    for (size_t I = 0; I < SMReads.size(); ++I) {
+      const size_t ComputeIdx = (I + 1) * GroupStride - 1;
+      if (ComputeIdx >= Computes.size())
+        break;
+      SUnit *C = Computes[ComputeIdx];
+      SUnit *R = SMReads[I];
+      if (C != R && DAG->canAddEdge(R, C))
+        DAG->addEdge(R, SDep(C, SDep::Artificial));
+    }
+  }
+};
+} // namespace
+
+std::unique_ptr<ScheduleDAGMutation> llvm::createLGGPUIGroupLPMutation() {
+  return std::make_unique<LGGPUIGroupLPMutation>();
+}
+
+namespace {
+class LGGPUBarrierLatencyMutation final : public ScheduleDAGMutation {
+public:
+  void apply(ScheduleDAGInstrs *DAG) override {
+    for (SUnit &SU : DAG->SUnits) {
+      const MachineInstr *MI = SU.getInstr();
+      if (!MI || !MI->isBarrier())
+        continue;
+      // Mirror AMDGPUBarrierLatencyDAGMutation: give incoming memory/control
+      // edges to a barrier extra latency so preceding stores/loads are issued
+      // earlier instead of bunching up right before the rendezvous.
+      for (SDep &Pred : SU.Preds) {
+        if (Pred.getKind() == SDep::Data || Pred.isCtrl())
+          Pred.setLatency(std::max<unsigned>(Pred.getLatency(), 40));
+      }
+    }
+  }
+};
+} // namespace
+
+std::unique_ptr<ScheduleDAGMutation> llvm::createLGGPUBarrierLatencyMutation() {
+  return std::make_unique<LGGPUBarrierLatencyMutation>();
+}
+
+bool LGGPUMaxILPSchedStrategy::tryCandidate(SchedCandidate &Cand,
+                                            SchedCandidate &TryCand,
+                                            SchedBoundary *Zone) const {
+  if (!Cand.isValid()) {
+    TryCand.Reason = NodeOrder;
+    return true;
+  }
+  return GenericScheduler::tryCandidate(Cand, TryCand, Zone);
+}
+
+bool LGGPUMaxMemClauseSchedStrategy::tryCandidate(SchedCandidate &Cand,
+                                                  SchedCandidate &TryCand,
+                                                  SchedBoundary *Zone) const {
+  if (!Cand.isValid()) {
+    TryCand.Reason = NodeOrder;
+    return true;
+  }
+  if (Zone) {
+    const bool TryIsLoad = isBatchableLoad(TryCand.SU);
+    const bool CandIsLoad = isBatchableLoad(Cand.SU);
+    if (TryIsLoad != CandIsLoad) {
+      if (Zone->isTop() ? TryIsLoad : !TryIsLoad) {
+        TryCand.Reason = NodeOrder;
+        return true;
+      }
+      return false;
+    }
+    const bool TryUsesLoad = consumesBatchableLoad(TryCand.SU);
+    const bool CandUsesLoad = consumesBatchableLoad(Cand.SU);
+    if (TryUsesLoad != CandUsesLoad) {
+      if (Zone->isTop() ? !TryUsesLoad : TryUsesLoad) {
+        TryCand.Reason = NodeOrder;
+        return true;
+      }
+      return false;
+    }
+  }
+  return GenericScheduler::tryCandidate(Cand, TryCand, Zone);
+}
+
+bool LGGPUMinRegSchedStrategy::tryCandidate(SchedCandidate &Cand,
+                                            SchedCandidate &TryCand,
+                                            SchedBoundary *Zone) const {
+  if (!Cand.isValid()) {
+    TryCand.Reason = NodeOrder;
+    return true;
+  }
+  if (DAG->isTrackingPressure()) {
+    if (tryPressure(TryCand.RPDelta.Excess, Cand.RPDelta.Excess, TryCand, Cand,
+                    RegExcess, TRI, DAG->MF))
+      return TryCand.Reason != NoCand;
+    if (tryPressure(TryCand.RPDelta.CriticalMax, Cand.RPDelta.CriticalMax,
+                    TryCand, Cand, RegCritical, TRI, DAG->MF))
+      return TryCand.Reason != NoCand;
+    if (tryPressure(TryCand.RPDelta.CurrentMax, Cand.RPDelta.CurrentMax,
+                    TryCand, Cand, RegMax, TRI, DAG->MF))
+      return TryCand.Reason != NoCand;
+  }
+  return GenericScheduler::tryCandidate(Cand, TryCand, Zone);
 }

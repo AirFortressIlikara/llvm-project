@@ -54,8 +54,18 @@ BitVector LGGPURegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // times a stride.  Our images declare about twenty-five scalars, i.e.
   // everything from s0 up was fair game for the allocator, so s13 was being
   // used as scratch and read back as zero. Reserving the low preloaded range
-  // keeps those values intact so getsgpr can see them.
-  for (unsigned Reg : {LGGPU::S12, LGGPU::S13, LGGPU::S14, LGGPU::S15}) {
+  // keeps those values intact so getsgpr can see them (s11 is the 1-D
+  // workgroup id used by wg=256 kernels).
+  for (unsigned Reg :
+       {LGGPU::S11, LGGPU::S12, LGGPU::S13, LGGPU::S14, LGGPU::S15}) {
+    Reserved.set(Reg);
+    markSuperRegs(Reserved, Reg);
+  }
+  // Reserve a small bank of high SGPRs (<= S101, below inline constants) for
+  // fast, memory-free PRED (p1..p3) spill slots so kernels that temporarily
+  // need >3 predicates never bounce lane masks through shared memory.
+  for (unsigned Reg : {LGGPU::S94, LGGPU::S95, LGGPU::S96, LGGPU::S97,
+                       LGGPU::S98, LGGPU::S99, LGGPU::S100, LGGPU::S101}) {
     Reserved.set(Reg);
     markSuperRegs(Reserved, Reg);
   }

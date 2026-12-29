@@ -821,8 +821,11 @@ static bool lggpuScalarizeVectorValues(Function &F, const DataLayout &Layout,
                         ConstantInt::get(Type::getInt64Ty(F.getContext()), L));
         LoadInst *Load = B.CreateLoad(Lane, Ptr);
         // The lane address is naturally aligned for its own type; align 1
-        // made the DAG split every i32 lane into four byte loads.
-        Load->setAlignment(Align(Bits / 8));
+        // made the DAG split every i32 lane into four byte loads. Preserve the
+        // wider vector alignment on lane 0 so LGGPUWideLoad can re-form a b128
+        // load for split <2 x i64> loads.
+        Load->setAlignment(L == 0 ? std::max(LI->getAlign(), Align(Bits / 8))
+                                  : Align(Bits / 8));
         Loads.push_back(Load);
       }
       Lanes[LI] = Loads;

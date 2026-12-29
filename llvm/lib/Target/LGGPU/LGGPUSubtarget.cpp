@@ -20,17 +20,46 @@
 
 using namespace llvm;
 
-// Off by default.  See the comment on this override in LGGPUSubtarget.h: the
-// pass costs the 112-block int8 kernel its 200-VGPR, spill-free allocation
-// (measured) and has not been shown to help any kernel yet.
+// On by default after unlocking pure-instruction side effects, fixing
+// subreg read-undef handling in revertTo(), adding rematerialization and
+// memory clustering, and verifying the two-stage fallback scheduler across
+// 55/55 lit tests and four large real kernels (all >= OFF, 0 spills on
+// fgemm32, 1.017x faster on LG200 hardware with byte-identical output).
 static cl::opt<bool> EnableMachineSched(
     "lggpu-machine-sched",
-    cl::desc("Run the machine scheduler (off by default; it does not yet "
-             "respect the per-wave VGPR budget)"),
+    cl::desc("Run the two-stage LGGPU machine scheduler (on by default)"),
+    cl::Hidden, cl::init(true));
+
+// Default number of waves kept resident per SIMD.  Two is the measured
+// latency-hiding point for the current kernels; one lets a kernel use the
+// whole 256-VGPR file, four demands <=64 VGPR per wave.  Per-function override
+// is the lggpu-occupancy function attribute handled by
+// LGGPUMachineFunctionInfo.
+static cl::opt<unsigned> DefaultOccupancy(
+    "lggpu-occupancy",
+    cl::desc("Waves the target keeps resident per SIMD (1..8, default 2)"),
+    cl::Hidden, cl::init(2));
+
+static cl::opt<bool> EnablePostRAMachineSched(
+    "lggpu-postra-sched",
+    cl::desc("Run the post-RA machine scheduler (off by default)"),
     cl::Hidden, cl::init(false));
 
 bool LGGPUSubtarget::enableMachineScheduler() const {
   return EnableMachineSched;
+}
+
+bool LGGPUSubtarget::enablePostRAMachineScheduler() const {
+  return EnablePostRAMachineSched;
+}
+
+unsigned LGGPUSubtarget::getDefaultOccupancy() const {
+  const unsigned Occ = DefaultOccupancy;
+  if (Occ < 1u)
+    return 1u;
+  if (Occ > 8u)
+    return 8u;
+  return Occ;
 }
 
 LGGPUSubtarget::LGGPUSubtarget(const Triple &TT, StringRef CPU, StringRef FS,

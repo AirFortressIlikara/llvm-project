@@ -410,6 +410,43 @@ SDValue LGGPUDAGToDAGISel::readFirstLaneI64(SDValue Address, const SDLoc &DL) {
 // first operand of REG_SEQUENCE is the destination register class (not a
 // value) -- InstrEmitter::EmitRegSequence reads it with
 // getConstantOperandVal(0).
+static cl::opt<bool> ScalarAddrImm(
+    "lggpu-scalar-addr-imm", cl::init(true), cl::Hidden,
+    cl::desc("Materialize constant i64 add/sub right-hand operands in SGPRs "
+             "to reduce VGPR pressure"));
+
+static std::optional<uint32_t> extractConstI32(SDValue V) {
+  if (auto *C = dyn_cast<ConstantSDNode>(V))
+    return uint32_t(C->getZExtValue());
+  if (V.isMachineOpcode() && V.getMachineOpcode() == LGGPU::V_MOV_IMM_B32 &&
+      V.getNumOperands() >= 2) {
+    if (auto *C = dyn_cast<ConstantSDNode>(V.getOperand(1)))
+      return uint32_t(C->getZExtValue());
+  }
+  if (V.isMachineOpcode() && V.getMachineOpcode() == LGGPU::S_MOV_IMM_B32 &&
+      V.getNumOperands() >= 1) {
+    if (auto *C = dyn_cast<ConstantSDNode>(V.getOperand(0)))
+      return uint32_t(C->getZExtValue());
+  }
+  return std::nullopt;
+}
+
+static std::optional<std::pair<uint32_t, uint32_t>>
+extractConstI64(SDValue V) {
+  if (auto *C = dyn_cast<ConstantSDNode>(V)) {
+    uint64_t Val = C->getZExtValue();
+    return std::make_pair(uint32_t(Val), uint32_t(Val >> 32));
+  }
+  if (V.isMachineOpcode() && V.getMachineOpcode() == TargetOpcode::REG_SEQUENCE &&
+      V.getNumOperands() == 5) {
+    auto Lo = extractConstI32(V.getOperand(1));
+    auto Hi = extractConstI32(V.getOperand(3));
+    if (Lo && Hi)
+      return std::make_pair(*Lo, *Hi);
+  }
+  return std::nullopt;
+}
+
 void LGGPUDAGToDAGISel::selectI64AddSub(SDNode *N) {
   SDLoc DL(N);
   const bool IsAdd = N->getOpcode() == ISD::ADD;
@@ -424,12 +461,6 @@ void LGGPUDAGToDAGISel::selectI64AddSub(SDNode *N) {
   SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
   SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
   SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
-
-  // Low half: two results -- 0 is the sum, 1 is the carry it leaves behind.
-  SDValue LoOps[] = {Pred, LLo, RLo, Mod2, Clmp1};
-  SDVTList LoVTs = CurDAG->getVTList(MVT::i32, MVT::i32);
-  SDNode *Lo = CurDAG->getMachineNode(
-      IsAdd ? LGGPU::V_ADD_U32 : LGGPU::V_SUB_U32, DL, LoVTs, LoOps);
 
   // Carry-free fast path for the GEMM addressing shape `base + (i32 idx)`.
   //
@@ -450,15 +481,74 @@ void LGGPUDAGToDAGISel::selectI64AddSub(SDNode *N) {
   const bool CarryFree = IsAdd && LGGPUAssumeNoHighCarry;
 
   if (CarryFree) {
+    SDValue LoSum;
+    SDValue KeptHi = LHi;
+    if (auto ConstRHS = extractConstI64(RHS);
+        ConstRHS && ConstRHS->second == 0) {
+      SDValue ImmOps[] = {
+          Pred, LLo, CurDAG->getTargetConstant(ConstRHS->first, DL, MVT::i32)};
+      LoSum = SDValue(
+          CurDAG->getMachineNode(LGGPU::V_ADD_IMM_U32, DL, MVT::i32, ImmOps),
+          0);
+      KeptHi = LHi;
+    } else if (auto ConstLHS = extractConstI64(LHS);
+               ConstLHS && ConstLHS->second == 0) {
+      // Commuted `const_offset + base_ptr`: keep the pointer's high word.
+      SDValue ImmOps[] = {
+          Pred, RLo, CurDAG->getTargetConstant(ConstLHS->first, DL, MVT::i32)};
+      LoSum = SDValue(
+          CurDAG->getMachineNode(LGGPU::V_ADD_IMM_U32, DL, MVT::i32, ImmOps),
+          0);
+      KeptHi = RHi;
+    } else {
+      SDValue LoOps[] = {Pred, LLo, RLo, Mod2, Clmp1};
+      SDVTList LoVTs = CurDAG->getVTList(MVT::i32, MVT::i32);
+      SDNode *Lo = CurDAG->getMachineNode(LGGPU::V_ADD_U32, DL, LoVTs, LoOps);
+      LoSum = SDValue(Lo, 0);
+      // Never drop a non-zero RHS high word when the LHS high word is known 0.
+      if (auto LHiConst = extractConstI32(LHi); LHiConst && *LHiConst == 0)
+        KeptHi = RHi;
+    }
     SDValue SeqOps[] = {
-        CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
-        SDValue(Lo, 0), CurDAG->getTargetConstant(sub0, DL, MVT::i32), LHi,
+        CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32), LoSum,
+        CurDAG->getTargetConstant(sub0, DL, MVT::i32), KeptHi,
         CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
     SDNode *Pair = CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
                                           MVT::i64, SeqOps);
     ReplaceNode(N, Pair);
     return;
   }
+
+  if (ScalarAddrImm) {
+    if (auto ConstRHS = extractConstI64(RHS)) {
+      SDNode *LoMov = CurDAG->getMachineNode(
+          LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
+          CurDAG->getTargetConstant(ConstRHS->first, DL, MVT::i32));
+      RLo = SDValue(
+          CurDAG->getMachineNode(
+              TargetOpcode::COPY_TO_REGCLASS, DL, MVT::i32, SDValue(LoMov, 0),
+              CurDAG->getTargetConstant(LGGPU::SGPRRegClassID, DL, MVT::i32)),
+          0);
+      if (ConstRHS->second == 0) {
+        RHi = CurDAG->getRegister(LGGPU::ZERO, MVT::i32);
+      } else {
+        SDNode *HiMov = CurDAG->getMachineNode(
+            LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
+            CurDAG->getTargetConstant(ConstRHS->second, DL, MVT::i32));
+        RHi = SDValue(
+            CurDAG->getMachineNode(
+                TargetOpcode::COPY_TO_REGCLASS, DL, MVT::i32, SDValue(HiMov, 0),
+                CurDAG->getTargetConstant(LGGPU::SGPRRegClassID, DL, MVT::i32)),
+            0);
+      }
+    }
+  }
+
+  // Low half: two results -- 0 is the sum, 1 is the carry it leaves behind.
+  SDValue LoOps[] = {Pred, LLo, RLo, Mod2, Clmp1};
+  SDVTList LoVTs = CurDAG->getVTList(MVT::i32, MVT::i32);
+  SDNode *Lo = CurDAG->getMachineNode(
+      IsAdd ? LGGPU::V_ADD_U32 : LGGPU::V_SUB_U32, DL, LoVTs, LoOps);
 
   SDValue Carry(Lo, 1);
 
@@ -515,12 +605,64 @@ void LGGPUDAGToDAGISel::selectI64Mul(SDNode *N) {
   ReplaceNode(
       N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL, MVT::i64, Ops));
 }
+static bool isConstZeroI32(SDValue V) {
+  if (auto *C = dyn_cast<ConstantSDNode>(V))
+    return C->isZero();
+  if (auto Val = extractConstI32(V))
+    return *Val == 0;
+  return false;
+}
+
+static bool matchZExtI32(SDValue V, SDValue &Out) {
+  if (V.getOpcode() == ISD::ZERO_EXTEND &&
+      V.getOperand(0).getValueType() == MVT::i32) {
+    Out = V.getOperand(0);
+    return true;
+  }
+  if (V.isMachineOpcode() && V.getMachineOpcode() == TargetOpcode::REG_SEQUENCE &&
+      V.getNumOperands() == 5 && isConstZeroI32(V.getOperand(3))) {
+    Out = V.getOperand(1);
+    return true;
+  }
+  return false;
+}
+
+static bool matchShlZExtI32By32(SDValue V, SDValue &Out) {
+  if (V.getOpcode() == ISD::SHL) {
+    if (auto Sh = extractConstI32(V.getOperand(1)); Sh && *Sh == 32)
+      return matchZExtI32(V.getOperand(0), Out);
+  }
+  if (V.isMachineOpcode() && V.getMachineOpcode() == LGGPU::V_SLL_B64 &&
+      V.getNumOperands() >= 3) {
+    if (auto Sh = extractConstI32(V.getOperand(2)); Sh && *Sh == 32)
+      return matchZExtI32(V.getOperand(1), Out);
+  }
+  return false;
+}
+
 void LGGPUDAGToDAGISel::selectI64Bitwise(SDNode *N) {
   SDLoc DL(N);
   unsigned Opcode = binOpToOpcode(N->getOpcode());
   assert(Opcode && "i64 bitwise operation needs a 32-bit opcode");
   SDValue LHS = N->getOperand(0);
   SDValue RHS = N->getOperand(1);
+
+  // Fold `(zext i32 lo) | (zext i32 hi << 32)` (in either order) straight into
+  // a VGPR64 pair, avoiding v_sll_b64 + two v_or_b32 instructions.
+  if (N->getOpcode() == ISD::OR) {
+    SDValue Lo, Hi;
+    if ((matchZExtI32(LHS, Lo) && matchShlZExtI32By32(RHS, Hi)) ||
+        (matchZExtI32(RHS, Lo) && matchShlZExtI32By32(LHS, Hi))) {
+      SDValue SeqOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32), Lo,
+          CurDAG->getTargetConstant(sub0, DL, MVT::i32), Hi,
+          CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                            MVT::i64, SeqOps));
+      return;
+    }
+  }
+
   SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
   SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
   SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
@@ -692,6 +834,29 @@ bool LGGPUDAGToDAGISel::selectExtendTrunc(SDNode *N) {
       ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
                                             MVT::i64, PairOps));
       return true;
+    }
+    if (N->getOpcode() == ISD::ZERO_EXTEND &&
+        N->getValueType(0) == MVT::i32 && Source.getValueType() == MVT::i1) {
+      // Match DAGCombine's canonical bit-test lowering:
+      //   zext(xor(trunc(srl w, i) to i1, 1)) -> s_bitcmp0_b32
+      //   zext(trunc(srl w, i) to i1)         -> s_bitcmp1_b32
+      SDValue Bit = Source;
+      bool Clear = false;
+      if (Source.getOpcode() == ISD::XOR && Source.getNumOperands() == 2) {
+        if (auto *AllOnes = dyn_cast<ConstantSDNode>(Source.getOperand(1));
+            AllOnes && AllOnes->isAllOnes()) {
+          Bit = Source.getOperand(0);
+          Clear = true;
+        }
+      }
+      if (Bit.getOpcode() == ISD::TRUNCATE &&
+          Bit.getOperand(0).getValueType() == MVT::i32) {
+        SDValue Sh = Bit.getOperand(0);
+        if (Sh.getOpcode() == ISD::SRL &&
+            selectScalarBitCompare(N, Sh.getOperand(0), Sh.getOperand(1),
+                                   Clear))
+          return true;
+      }
     }
     if (N->getOpcode() == ISD::ZERO_EXTEND &&
         Source.getValueType() == MVT::i1 &&
@@ -1024,15 +1189,22 @@ bool LGGPUDAGToDAGISel::selectExtendTrunc(SDNode *N) {
       ReplaceNode(N, CurDAG->getMachineNode(Opcode, SDLoc(N), MVT::i32, Ops));
       return true;
     }
-    if (Shift.getOpcode() == ISD::SRA && Shift.getNode()->hasOneUse() &&
-        Width > 0 && Width < 32) {
-      // Signed BFE shifts arithmetically before extending the extracted
-      // field.  Match SRA, never SRL: they differ when offset+width exceeds
-      // 32 and the input is negative.  Ordinary i8/i16 extensions below keep
-      // their established rows when there is no shift to absorb.
-      selectBFE(N, LGGPU::V_BFE_I32, Shift.getOperand(0), Shift.getOperand(1),
-                Width);
-      return true;
+    if (Shift.getNode()->hasOneUse() && Width > 0 && Width < 32) {
+      bool MatchSRL = false;
+      if (Shift.getOpcode() == ISD::SRL) {
+        if (auto *Off = dyn_cast<ConstantSDNode>(Shift.getOperand(1)))
+          MatchSRL = Off->getZExtValue() <= 32u - Width;
+      }
+      if (Shift.getOpcode() == ISD::SRA || MatchSRL) {
+        // Signed BFE shifts arithmetically before extending the extracted
+        // field.  SRL agrees bit-for-bit with SRA whenever offset + width
+        // does not exceed 32 (all extracted bits lie inside the original word).
+        // Ordinary i8/i16 extensions below keep their established rows when
+        // there is no shift to absorb.
+        selectBFE(N, LGGPU::V_BFE_I32, Shift.getOperand(0), Shift.getOperand(1),
+                  Width);
+        return true;
+      }
     }
     unsigned Opcode = Narrow == MVT::i8    ? LGGPU::V_SEXT_I32_I8
                       : Narrow == MVT::i16 ? LGGPU::V_SEXT_I32_I16

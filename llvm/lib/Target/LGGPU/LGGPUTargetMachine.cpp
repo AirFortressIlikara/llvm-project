@@ -29,6 +29,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeLGGPUTarget() {
   RegisterTargetMachine<LGGPUTargetMachine> X(getTheLGGPUTarget());
   initializeLGGPUFlatLoadFencePass(*PassRegistry::getPassRegistry());
   initializeLGGPULoopLoadHoistPass(*PassRegistry::getPassRegistry());
+  initializeLGGPUPromoteConstToSGPRPass(*PassRegistry::getPassRegistry());
   initializeLGGPUUnmodelledCheckPass(*PassRegistry::getPassRegistry());
   initializeLGGPUNarrowIntOpsPass(*PassRegistry::getPassRegistry());
   initializeLGGPUNativeGroupLoopPass(*PassRegistry::getPassRegistry());
@@ -99,14 +100,36 @@ MachineFunctionInfo *LGGPUTargetMachine::createMachineFunctionInfo(
 //
 // 2026-11-13: this used to return nullptr unless the function carried
 // lggpu-sched-strategy="occ", which meant that turning the pass on gave the
-// *generic* strategy and left LGGPUSchedStrategy -- the only one with the
+// *generic* strategy and left LGGPUMaxOccupancySchedStrategy -- the only one with the
 // revert stage -- unreached. The strategy is now the target's default for every
 // function whose pass runs; the attribute remains as the explicit way to ask
 // for it, and is thereby redundant, but removing a knob that documents itself
 // costs more than keeping it.
 ScheduleDAGInstrs *
 LGGPUTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
-  return new LGGPUScheduleDAGMILive(C, std::make_unique<LGGPUSchedStrategy>(C));
+  auto *DAG =
+      new LGGPUScheduleDAGMILive(
+          C, std::make_unique<LGGPUMaxOccupancySchedStrategy>(C),
+          /*EnableTwoStage=*/true);
+  // Match AMDGPU's clustering mutations so independent loads/stores targeting
+  // adjacent offsets stay grouped for coalescing and combined CHECK waits.
+  DAG->addMutation(createLoadClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createStoreClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createLGGPUIGroupLPMutation());
+  DAG->addMutation(createLGGPUBarrierLatencyMutation());
+  return DAG;
+}
+
+ScheduleDAGInstrs *
+LGGPUTargetMachine::createPostMachineScheduler(MachineSchedContext *C) const {
+  auto *DAG =
+      new ScheduleDAGMI(C, std::make_unique<PostGenericScheduler>(C),
+                        /*RemoveKillFlags=*/true);
+  DAG->addMutation(createLoadClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createStoreClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createLGGPUIGroupLPMutation());
+  DAG->addMutation(createLGGPUBarrierLatencyMutation());
+  return DAG;
 }
 
 namespace {
@@ -121,6 +144,7 @@ public:
 
   bool addInstSelector() override;
   void addIRPasses() override;
+  void addPreRegAlloc() override;
   void addPreEmitPass() override;
 };
 } // namespace
@@ -192,6 +216,11 @@ void LGGPUPassConfig::addIRPasses() {
   addPass(createLGGPUDot4Pass());
 }
 
+void LGGPUPassConfig::addPreRegAlloc() {
+  addPass(createLGGPUPromoteConstToSGPRPass());
+  TargetPassConfig::addPreRegAlloc();
+}
+
 void LGGPUPassConfig::addPreEmitPass() {
   TargetPassConfig::addPreEmitPass();
   // Hoisting runs *after* the fence pass on purpose: the load and the CHECK
@@ -212,10 +241,61 @@ void LGGPUPassConfig::addPreEmitPass() {
 // Selected with -misched=lggpu-occ; the default remains the target's own
 // choice, so nothing changes unless asked for.
 static ScheduleDAGInstrs *createLGGPUSchedStrategy(MachineSchedContext *C) {
-  return new LGGPUScheduleDAGMILive(C, std::make_unique<LGGPUSchedStrategy>(C));
+  auto *DAG =
+      new LGGPUScheduleDAGMILive(
+          C, std::make_unique<LGGPUMaxOccupancySchedStrategy>(C),
+          /*EnableTwoStage=*/true);
+  DAG->addMutation(createLoadClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createStoreClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createLGGPUIGroupLPMutation());
+  DAG->addMutation(createLGGPUBarrierLatencyMutation());
+  return DAG;
+}
+
+static ScheduleDAGInstrs *createLGGPUMaxILPSchedStrategy(MachineSchedContext *C) {
+  auto *DAG = new LGGPUScheduleDAGMILive(
+      C, std::make_unique<LGGPUMaxILPSchedStrategy>(C));
+  DAG->addMutation(createLoadClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createStoreClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createLGGPUIGroupLPMutation());
+  DAG->addMutation(createLGGPUBarrierLatencyMutation());
+  return DAG;
+}
+
+static ScheduleDAGInstrs *
+createLGGPUMaxMemClauseSchedStrategy(MachineSchedContext *C) {
+  auto *DAG = new LGGPUScheduleDAGMILive(
+      C, std::make_unique<LGGPUMaxMemClauseSchedStrategy>(C));
+  DAG->addMutation(createLoadClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createStoreClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createLGGPUBarrierLatencyMutation());
+  return DAG;
+}
+
+static ScheduleDAGInstrs *createLGGPUMinRegSchedStrategy(MachineSchedContext *C) {
+  auto *DAG = new LGGPUScheduleDAGMILive(
+      C, std::make_unique<LGGPUMinRegSchedStrategy>(C));
+  DAG->addMutation(createLoadClusterDAGMutation(DAG->TII, DAG->TRI));
+  DAG->addMutation(createStoreClusterDAGMutation(DAG->TII, DAG->TRI));
+  return DAG;
 }
 
 static MachineSchedRegistry
     LGGPUSchedRegistry("lggpu-occ",
-                       "LGGPU scheduler: register excess outranks latency",
+                       "LGGPU scheduler: occupancy + two-stage load batching",
                        createLGGPUSchedStrategy);
+
+static MachineSchedRegistry
+    LGGPUMaxILPSchedRegistry("lggpu-ilp",
+                             "LGGPU scheduler: ILP / latency-first",
+                             createLGGPUMaxILPSchedStrategy);
+
+static MachineSchedRegistry
+    LGGPUMaxMemClauseSchedRegistry("lggpu-mem-clause",
+                                   "LGGPU scheduler: maximize memory clauses",
+                                   createLGGPUMaxMemClauseSchedStrategy);
+
+static MachineSchedRegistry
+    LGGPUMinRegSchedRegistry("lggpu-min-reg",
+                             "LGGPU scheduler: minimum register pressure",
+                             createLGGPUMinRegSchedStrategy);

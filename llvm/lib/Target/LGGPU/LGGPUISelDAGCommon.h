@@ -23,6 +23,7 @@
 
 #include "LGGPU.h"
 #include "llvm/CodeGen/SelectionDAGNodes.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
 
 // The generated enums have no include guard of their own, so this header is the
@@ -82,8 +83,46 @@ inline unsigned mmaWindowBase(Intrinsic::ID ID) {
 // This explicit lane-read result is uniform and lives in the scalar domain.
 // Recognize both DAG forms because selection may already have visited a child.
 inline bool isFirstLaneValue(SDValue Value) {
-  if (Value.isMachineOpcode())
-    return Value.getMachineOpcode() == LGGPU::V_FIRSTV2S_B32;
+  if (Value.isMachineOpcode()) {
+    switch (Value.getMachineOpcode()) {
+    case TargetOpcode::EXTRACT_SUBREG:
+      return isFirstLaneValue(Value.getOperand(0));
+    case LGGPU::V_FIRSTV2S_B32:
+    case LGGPU::LOAD_S_FLAT_W1:
+    case LGGPU::LOAD_S_FLAT_W2:
+    case LGGPU::LOAD_S_BUFF_W1:
+    case LGGPU::LOAD_S_BUFF_W2:
+    case LGGPU::S_MOV_IMM_B32:
+    case LGGPU::S_MOV_B32:
+    case LGGPU::S_ADD_U32:
+    case LGGPU::S_ADD_I32:
+    case LGGPU::S_ADD_IMM_U32:
+    case LGGPU::S_ADD_IMM_I32:
+    case LGGPU::S_SUB_U32:
+    case LGGPU::S_SUB_I32:
+    case LGGPU::S_SUB_IMM_U32:
+    case LGGPU::S_SUB_IMM_I32:
+    case LGGPU::S_MUL_U32:
+    case LGGPU::S_MUL_I32:
+    case LGGPU::S_MUL_IMM_U32:
+    case LGGPU::S_MUL_IMM_I32:
+    case LGGPU::S_MUL_HI_U32:
+    case LGGPU::S_MUL_HI_I32:
+    case LGGPU::S_OR_B32:
+    case LGGPU::S_XOR_B32:
+    case LGGPU::S_SLL_B32:
+    case LGGPU::S_SRL_B32:
+    case LGGPU::S_SRA_B32:
+    case LGGPU::S_ROTR_B32:
+    case LGGPU::S_MIN_I32:
+    case LGGPU::S_MAX_I32:
+    case LGGPU::S_MIN_U32:
+    case LGGPU::S_MAX_U32:
+      return true;
+    default:
+      return false;
+    }
+  }
   if (Value.getOpcode() != ISD::INTRINSIC_WO_CHAIN)
     return false;
   auto *ID = dyn_cast<ConstantSDNode>(Value.getOperand(0));

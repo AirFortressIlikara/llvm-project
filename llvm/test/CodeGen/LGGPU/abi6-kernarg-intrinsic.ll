@@ -18,7 +18,7 @@
 ;      not once per loop iteration.
 declare i32 @llvm.lggpu.opencl.geometry(i32 immarg)
 
-define spir_kernel void @abi6_kernarg_intrinsic(ptr addrspace(1) %out, i32 %n) {
+define spir_kernel void @abi6_kernarg_intrinsic(ptr addrspace(1) %out, i32 %n, i32 %m) {
 entry:
   %g = call i32 @llvm.lggpu.opencl.geometry(i32 12)
   %limit = and i32 %g, 7
@@ -29,6 +29,7 @@ body:
   store i32 %g, ptr addrspace(1) %out, align 4
   %slot = getelementptr i32, ptr addrspace(1) %out, i32 %i
   store i32 %n, ptr addrspace(1) %slot, align 4
+  store i32 %m, ptr addrspace(1) %slot, align 4
   %next = add i32 %i, 1
   %done = icmp eq i32 %next, %limit
   br i1 %done, label %exit, label %body
@@ -42,11 +43,12 @@ exit:
 ; CHECK-NOT: 0x700010800
 ; CHECK: v_mov_b32 {{.*}}, s6
 ; CHECK: v_mov_b32 {{.*}}, s7
-; The record offsets, before any block label:
-; CHECK: v_mov_imm_b32 {{.*}}, 0x00000800
-; CHECK: load_v_flat_b64
-; CHECK: v_mov_imm_b32 {{.*}}, 0x00000808
-; CHECK: load_v_flat_b64
+; The record offsets, before any block label (order may vary with scheduling):
+; CHECK-DAG: s_mov_imm_b32 (scc) {{.*}}, 0x00000800
+; CHECK-DAG: load_s_flat_w2
+; CHECK-DAG: s_mov_imm_b32 (scc) {{.*}}, 0x00000808
+; CHECK-DAG: s_mov_imm_b32 (scc) {{.*}}, 0x0000080c
+; CHECK-DAG: load_s_flat_w1
 ; CHECK: LBB
 ; The loop must not re-read the record.
 ; CHECK-NOT: 0x00000800

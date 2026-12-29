@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=lggpu -mcpu=lg200 -verify-machineinstrs -lggpu-opencl-native -lggpu-opencl-kernarg-base=0x700010800 -lggpu-opencl-workspace-base=0x700011000 < %s | FileCheck %s
+; RUN: llc -mtriple=lggpu -mcpu=lg200 -verify-machineinstrs -lggpu-flat-fence-split-class=false -lggpu-opencl-native -lggpu-opencl-kernarg-base=0x700010800 -lggpu-opencl-workspace-base=0x700011000 < %s | FileCheck %s
 ; Experimental native system-scope atomics retain old values, per-lane address
 ; guards and completion waits. Hardware contention is checked by atomic_global.
 declare i32 @llvm.lggpu.thread.id()

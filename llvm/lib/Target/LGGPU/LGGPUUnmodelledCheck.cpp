@@ -1095,6 +1095,7 @@ public:
               Callee->getIntrinsicID() !=
                   Intrinsic::lggpu_read_first_lane_i64 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_read_first_lane &&
+              Callee->getIntrinsicID() != Intrinsic::lggpu_pack_i64 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_legacy_ne_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_legacy_eq_imm_i32 &&
               Callee->getIntrinsicID() != Intrinsic::lggpu_extract_sgpr_word &&

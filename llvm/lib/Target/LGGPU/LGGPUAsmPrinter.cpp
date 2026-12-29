@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 #include "LGGPUAsmPrinter.h"
+#include "LGGPUMachineFunctionInfo.h"
 #include "TargetInfo/LGGPUTargetInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
@@ -32,15 +33,18 @@ using namespace llvm;
 
 char LGGPUAsmPrinter::ID = 0;
 
-// The image contract, not a compiler preference: the loader's
-// `lggpu_native_valid` accepts only `image[7]` in {127, 128}.  A kernel
-// that needs more than this compiles fine and is then refused at submit time,
-// with nothing in the build to say why -- so the refusal is moved here, to the
-// only place that sees the allocation.  The bound is a flag so the gate itself
-// can be tested on a kernel small enough to read.
+// The default bound is the two-wave occupancy budget (256 VGPRs per SIMD /
+// 2 waves = 128), not an unconditional image limit: `lggpu_native_valid`
+// accepts image[7] in 127..256, and -lggpu-occupancy=1 raises the budget to
+// 256.  A kernel that needs more than its budget compiles fine and is then
+// refused at submit time, with nothing in the build to say why -- so the
+// refusal is moved here, to the only place that sees the allocation.  The flag
+// still overrides the derived budget so the gate itself can be tested on a
+// kernel small enough to read.
 static cl::opt<unsigned> MaxVGPRs(
-    "lggpu-max-vgprs", cl::init(128), cl::Hidden,
-    cl::desc("Refuse a function whose allocation needs more VGPRs than this"));
+    "lggpu-max-vgprs", cl::init(0), cl::Hidden,
+    cl::desc("Refuse a function whose allocation needs more VGPRs than this "
+             "(0 = use the current occupancy's per-wave VGPR budget)"));
 
 // Highest VGPR word any instruction reads or writes, plus one: the count the
 // image header reports.  A pair or quad is counted through its word aliases,
@@ -76,10 +80,17 @@ static unsigned highestVGPR(const MachineFunction &MF) {
 // emitted from ISel (RET_GLUE -> CHECK + EXIT).
 void LGGPUAsmPrinter::emitFunctionBodyStart() {
   const unsigned Needed = highestVGPR(*MF);
-  if (Needed > MaxVGPRs)
+  unsigned Limit = MaxVGPRs;
+  if (Limit == 0u) {
+    const auto *MFI = MF->getInfo<LGGPUMachineFunctionInfo>();
+    Limit = MFI ? MFI->getVGPRBudget() : 128u;
+  }
+  if (Limit > 256u)
+    Limit = 256u;
+  if (Needed > Limit)
     report_fatal_error(
         Twine("LGGPU: ") + MF->getName() + " needs " + Twine(Needed) +
-            " VGPRs, the image contract allows " + Twine(MaxVGPRs) +
+            " VGPRs, the occupancy budget allows " + Twine(Limit) +
             " (reduce the live values or split the kernel)",
         false);
   MCInst Guard;
