@@ -40,9 +40,46 @@ using namespace llvm;
 
 namespace {
 
-// A byte of `Word`: either the signed form ashr(shl(w, 24-8i), 24) or the
-// unsigned form and(lshr(w, 8i), 255).
+// A byte of `Word`:
+//   - signed:   ashr(shl(w, 24-8i), 24) or sext(trunc(lshr(w, 8i)) to i8)
+//   - unsigned: and(lshr(w, 8i), 255), zext(trunc(lshr(w, 8i)) to i8), or
+//               bare lshr(w, 24) (InstCombine drops `& 255` at shift 24).
 bool matchByte(Value *V, Value *&Word, unsigned &Index, bool &Signed) {
+  // Bare `lshr w, 24` is unsigned byte 3.
+  if (auto *SRL = dyn_cast<BinaryOperator>(V)) {
+    if (SRL->getOpcode() == Instruction::LShr)
+      if (auto *C = dyn_cast<ConstantInt>(SRL->getOperand(1)))
+        if (C->getZExtValue() == 24) {
+          Word = SRL->getOperand(0);
+          Index = 3;
+          Signed = false;
+          return true;
+        }
+  }
+  // Signed/unsigned `sext`/`zext (trunc (lshr? w, 8i) to i8)`.
+  if (isa<SExtInst>(V) || isa<ZExtInst>(V)) {
+    auto *Cast = cast<CastInst>(V);
+    if (auto *Tr = dyn_cast<TruncInst>(Cast->getOperand(0))) {
+      if (Tr->getType()->isIntegerTy(8) &&
+          Tr->getOperand(0)->getType()->isIntegerTy(32)) {
+        Value *Src = Tr->getOperand(0);
+        unsigned Idx = 0;
+        if (auto *SRL = dyn_cast<BinaryOperator>(Src)) {
+          if (SRL->getOpcode() == Instruction::LShr ||
+              (isa<SExtInst>(V) && SRL->getOpcode() == Instruction::AShr))
+            if (auto *C = dyn_cast<ConstantInt>(SRL->getOperand(1)))
+              if (C->getZExtValue() <= 24 && C->getZExtValue() % 8 == 0) {
+                Idx = static_cast<unsigned>(C->getZExtValue() / 8);
+                Src = SRL->getOperand(0);
+              }
+        }
+        Word = Src;
+        Index = Idx;
+        Signed = isa<SExtInst>(V);
+        return true;
+      }
+    }
+  }
   if (auto *SRA = dyn_cast<BinaryOperator>(V)) {
     if (SRA->getOpcode() == Instruction::AShr)
       if (auto *C = dyn_cast<ConstantInt>(SRA->getOperand(1)))

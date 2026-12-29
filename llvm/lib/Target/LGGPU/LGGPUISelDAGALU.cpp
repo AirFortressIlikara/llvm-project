@@ -681,7 +681,43 @@ bool LGGPUDAGToDAGISel::selectPackedHalfOr(SDNode *N) {
 // Extracted from selectBinaryALU, where it sat between the MUL24 rows and the
 // accumulate rows; the body is unchanged.
 bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
-  if (N->getOpcode() != ISD::OR || N->getValueType(0) != MVT::i32)
+  if (N->getValueType(0) != MVT::i32)
+    return false;
+  auto emitBFI = [&](SDValue Mask, SDValue TrueVal, SDValue FalseVal) {
+    SDLoc DL(N);
+    SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
+                     Mask,
+                     TrueVal,
+                     FalseVal,
+                     CurDAG->getTargetConstant(0, DL, MVT::i32),
+                     CurDAG->getTargetConstant(0, DL, MVT::i32)};
+    ReplaceNode(N, CurDAG->getMachineNode(LGGPU::V_BFI_B32, DL, MVT::i32, Ops));
+  };
+  // Canonical InstCombine form: b ^ ((a ^ b) & m) -> v_bfi_b32(m, a, b).
+  if (N->getOpcode() == ISD::XOR) {
+    for (int Side = 0; Side < 2; ++Side) {
+      SDValue B = N->getOperand(Side);
+      SDValue And = N->getOperand(1 - Side);
+      if (And.getOpcode() != ISD::AND || !And.getNode()->hasOneUse())
+        continue;
+      for (int ASide = 0; ASide < 2; ++ASide) {
+        SDValue Xor = And.getOperand(ASide);
+        SDValue Mask = And.getOperand(1 - ASide);
+        if (Xor.getOpcode() != ISD::XOR || !Xor.getNode()->hasOneUse())
+          continue;
+        if (Xor.getOperand(0) == B) {
+          emitBFI(Mask, Xor.getOperand(1), B);
+          return true;
+        }
+        if (Xor.getOperand(1) == B) {
+          emitBFI(Mask, Xor.getOperand(0), B);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  if (N->getOpcode() != ISD::OR)
     return false;
   {
     // Bit selection: (a & mask) | (b & ~mask).  BFI's first source is
@@ -731,16 +767,47 @@ bool LGGPUDAGToDAGISel::selectBitSelectALU(SDNode *N) {
       }
       // Keep a normal DAG constant so register materialisation emits the
       // mask move.  BFI has three register sources and no IK32 field.
-      SDValue Ops[] = {
-          CurDAG->getRegister(LGGPU::P0, MVT::i32),
-          CurDAG->getConstant(uint32_t(MaskA->getZExtValue()), DL, MVT::i32),
-          A,
-          B,
-          CurDAG->getTargetConstant(0, DL, MVT::i32),
-          CurDAG->getTargetConstant(0, DL, MVT::i32)};
-      ReplaceNode(N,
-                  CurDAG->getMachineNode(LGGPU::V_BFI_B32, DL, MVT::i32, Ops));
+      emitBFI(CurDAG->getConstant(uint32_t(MaskA->getZExtValue()), DL, MVT::i32),
+              A, B);
       return true;
+    }
+    // Variable-mask form: (a & m) | (b & ~m) -> v_bfi_b32(m, a, b).
+    auto isBitNot = [](SDValue V, SDValue &Inner) {
+      if (V.getOpcode() != ISD::XOR)
+        return false;
+      if (auto *C = dyn_cast<ConstantSDNode>(V.getOperand(1)))
+        if (uint32_t(C->getZExtValue()) == 0xffffffffu) {
+          Inner = V.getOperand(0);
+          return true;
+        }
+      if (auto *C = dyn_cast<ConstantSDNode>(V.getOperand(0)))
+        if (uint32_t(C->getZExtValue()) == 0xffffffffu) {
+          Inner = V.getOperand(1);
+          return true;
+        }
+      return false;
+    };
+    SDValue L = N->getOperand(0), R = N->getOperand(1);
+    if (L.getOpcode() == ISD::AND && L.getNode()->hasOneUse() &&
+        R.getOpcode() == ISD::AND && R.getNode()->hasOneUse()) {
+      for (int Side = 0; Side < 2; ++Side) {
+        SDValue PosAnd = Side == 0 ? L : R;
+        SDValue NegAnd = Side == 0 ? R : L;
+        for (int NS = 0; NS < 2; ++NS) {
+          SDValue M;
+          if (!isBitNot(NegAnd.getOperand(NS), M))
+            continue;
+          SDValue FalseVal = NegAnd.getOperand(1 - NS);
+          if (PosAnd.getOperand(0) == M) {
+            emitBFI(M, PosAnd.getOperand(1), FalseVal);
+            return true;
+          }
+          if (PosAnd.getOperand(1) == M) {
+            emitBFI(M, PosAnd.getOperand(0), FalseVal);
+            return true;
+          }
+        }
+      }
     }
   }
   return false;
@@ -1269,6 +1336,45 @@ bool LGGPUDAGToDAGISel::selectComplementFormsALU(SDNode *N) {
   {
     // A complete i32 mask is bitwise NOT.  Keep this ordinary IR shape
     // distinct from XOR with a general second input.
+    auto isAllOnes = [](SDValue V) {
+      auto *C = dyn_cast<ConstantSDNode>(V);
+      return C && uint32_t(C->getZExtValue()) == 0xffffffffu;
+    };
+    auto isBitNot = [&](SDValue V, SDValue &Inner) {
+      if (V.getOpcode() != ISD::XOR || !V.getNode()->hasOneUse())
+        return false;
+      if (isAllOnes(V.getOperand(1))) {
+        Inner = V.getOperand(0);
+        return true;
+      }
+      if (isAllOnes(V.getOperand(0))) {
+        Inner = V.getOperand(1);
+        return true;
+      }
+      return false;
+    };
+    // (~a) ^ b or a ^ (~b) is identical to ~(a ^ b) -> S_XNOR_B32 / V_XNOR_B32.
+    for (int Side = 0; Side < 2; ++Side) {
+      SDValue A;
+      if (!isBitNot(N->getOperand(Side), A))
+        continue;
+      SDValue B = N->getOperand(1 - Side);
+      if (isAllOnes(B))
+        continue;
+      SDLoc DL(N);
+      if (isFirstLaneValue(A) && isFirstLaneValue(B)) {
+        SDValue ScalarOps[] = {A, B};
+        ReplaceNode(N, CurDAG->getMachineNode(LGGPU::S_XNOR_B32, DL, MVT::i32,
+                                              ScalarOps));
+        return true;
+      }
+      SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), A, B,
+                       CurDAG->getTargetConstant(0, DL, MVT::i32),
+                       CurDAG->getTargetConstant(0, DL, MVT::i32)};
+      ReplaceNode(N,
+                  CurDAG->getMachineNode(LGGPU::V_XNOR_B32, DL, MVT::i32, Ops));
+      return true;
+    }
     auto *Mask = dyn_cast<ConstantSDNode>(N->getOperand(1));
     if (Mask && Mask->getZExtValue() == 0xffffffffu) {
       SDLoc DL(N);
@@ -1721,6 +1827,77 @@ bool LGGPUDAGToDAGISel::selectBFENarrowALU(SDNode *N) {
     }
     return false;
   }
+  if (N->getOpcode() == ISD::SRL) {
+    auto *RightCount = dyn_cast<ConstantSDNode>(N->getOperand(1));
+    if (!RightCount)
+      return false;
+    uint64_t R = RightCount->getZExtValue();
+    SDValue Inner = N->getOperand(0);
+    // (x << L) >> R with 0 < L < R < 32 extracts (32 - R) bits at offset (R - L).
+    if (Inner.getOpcode() == ISD::SHL && Inner.getNode()->hasOneUse()) {
+      auto *LeftCount = dyn_cast<ConstantSDNode>(Inner.getOperand(1));
+      if (LeftCount) {
+        uint64_t L = LeftCount->getZExtValue();
+        if (L > 0 && L < R && R < 32) {
+          SDLoc DL(N);
+          SDValue Val = Inner.getOperand(0);
+          SDValue OffImm = CurDAG->getTargetConstant(R - L, DL, MVT::i32);
+          SDValue OffReg =
+              isFirstLaneValue(Val)
+                  ? SDValue(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL,
+                                                   MVT::i32, OffImm),
+                            0)
+                  : SDValue(CurDAG->getMachineNode(
+                                LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                                CurDAG->getRegister(LGGPU::P0, MVT::i32),
+                                OffImm),
+                            0);
+          selectBFE(N, LGGPU::V_BFE_U32, Val, OffReg, unsigned(32 - R));
+          return true;
+        }
+      }
+    }
+    // (x & (mask << R)) >> R with contiguous low-bit mask extracts width bits
+    // starting at offset R (when R + width < 32; at R + width == 32 the high
+    // bits are already cleared by the right shift itself).
+    if (Inner.getOpcode() == ISD::AND && Inner.getNode()->hasOneUse() &&
+        R > 0 && R < 32) {
+      SDValue Val = Inner.getOperand(0);
+      auto *Mask = dyn_cast<ConstantSDNode>(Inner.getOperand(1));
+      if (!Mask) {
+        Val = Inner.getOperand(1);
+        Mask = dyn_cast<ConstantSDNode>(Inner.getOperand(0));
+      }
+      if (Mask) {
+        uint32_t M = uint32_t(Mask->getZExtValue());
+        uint32_t LowMask = (uint32_t(1) << R) - 1u;
+        uint32_t Shifted = M >> R;
+        if (M && (M & LowMask) == 0 && Shifted != 0 &&
+            (Shifted & (Shifted + 1u)) == 0) {
+          unsigned Width = 0;
+          for (uint32_t Rem = Shifted; Rem; Rem >>= 1)
+            ++Width;
+          if (Width > 0 && Width < 32 && R + Width < 32) {
+            SDLoc DL(N);
+            SDValue OffImm = CurDAG->getTargetConstant(R, DL, MVT::i32);
+            SDValue OffReg =
+                isFirstLaneValue(Val)
+                    ? SDValue(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL,
+                                                     MVT::i32, OffImm),
+                              0)
+                    : SDValue(CurDAG->getMachineNode(
+                                  LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                                  CurDAG->getRegister(LGGPU::P0, MVT::i32),
+                                  OffImm),
+                              0);
+            selectBFE(N, LGGPU::V_BFE_U32, Val, OffReg, Width);
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
   if (N->getOpcode() == ISD::SRA) {
     // Some widths remain a shift chain instead of SIGN_EXTEND_INREG:
     // ashr(shl(ashr(value,offset),K),K) extends a field of width 32-K.
@@ -1743,6 +1920,56 @@ bool LGGPUDAGToDAGISel::selectBFENarrowALU(SDNode *N) {
           (Shift.getOpcode() == ISD::SRA || MatchSRL)) {
         selectBFE(N, LGGPU::V_BFE_I32, Shift.getOperand(0), Shift.getOperand(1),
                   ExtWidth);
+        return true;
+      }
+      // Plain `ashr(shl(x, K), K)` (sign-extend low (32-K) bits, e.g. i4/i6):
+      // emit `s_mov_imm Width; v_bfe_i32 x, zero, Width` (2 insns, 0 extra
+      // VGPRs vs 3 insns for s_mov_imm + v_sll + v_sra).
+      if (LeftCount &&
+          LeftCount->getZExtValue() == RightCount->getZExtValue() &&
+          ExtWidth > 0 && ExtWidth < 32) {
+        SDLoc DL(N);
+        SDValue WidthReg(
+            CurDAG->getMachineNode(
+                LGGPU::S_MOV_IMM_B32, DL, MVT::i32,
+                CurDAG->getTargetConstant(ExtWidth, DL, MVT::i32)),
+            0);
+        SDValue ZeroReg = CurDAG->getRegister(LGGPU::ZERO, MVT::i32);
+        if (isFirstLaneValue(Shift)) {
+          SDValue Ops[] = {Shift, ZeroReg, WidthReg};
+          ReplaceNode(
+              N, CurDAG->getMachineNode(LGGPU::S_BFE_I32, DL, MVT::i32, Ops));
+        } else {
+          SDValue Ops[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32),
+                           Shift,
+                           ZeroReg,
+                           WidthReg,
+                           CurDAG->getTargetConstant(0, DL, MVT::i32),
+                           CurDAG->getTargetConstant(0, DL, MVT::i32)};
+          ReplaceNode(
+              N, CurDAG->getMachineNode(LGGPU::V_BFE_I32, DL, MVT::i32, Ops));
+        }
+        return true;
+      }
+      // Signed (x << L) >>a R with 0 < L < R < 32 extracts (32 - R) signed
+      // bits starting at offset (R - L).
+      if (LeftCount && LeftCount->getZExtValue() > 0 &&
+          LeftCount->getZExtValue() < RightCount->getZExtValue()) {
+        uint64_t L = LeftCount->getZExtValue();
+        uint64_t R = RightCount->getZExtValue();
+        SDLoc DL(N);
+        SDValue Val = Left.getOperand(0);
+        SDValue OffImm = CurDAG->getTargetConstant(R - L, DL, MVT::i32);
+        SDValue OffReg =
+            isFirstLaneValue(Val)
+                ? SDValue(CurDAG->getMachineNode(LGGPU::S_MOV_IMM_B32, DL,
+                                                 MVT::i32, OffImm),
+                          0)
+                : SDValue(CurDAG->getMachineNode(
+                              LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                              CurDAG->getRegister(LGGPU::P0, MVT::i32), OffImm),
+                          0);
+        selectBFE(N, LGGPU::V_BFE_I32, Val, OffReg, ExtWidth);
         return true;
       }
     }

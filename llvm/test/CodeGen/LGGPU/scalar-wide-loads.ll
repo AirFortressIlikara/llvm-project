@@ -32,6 +32,12 @@ define i32 @flat_w16(i64 %address) {
   %w0 = extractelement <16 x i32> %words, i32 0
   ret i32 %w0
 }
+define i32 @flat_w8_off(i64 %address) {
+  %addr = add i64 %address, 64
+  %words = call <8 x i32> @llvm.lggpu.load.scalar.flat.w8(i64 %addr)
+  %w0 = extractelement <8 x i32> %words, i32 0
+  ret i32 %w0
+}
 ; CHECK-LABEL: buff_w8:
 ; CHECK: load_s_buff_w8
 ; CHECK-LABEL: buff_w16:
@@ -40,3 +46,5 @@ define i32 @flat_w16(i64 %address) {
 ; CHECK: load_s_flat_w8
 ; CHECK-LABEL: flat_w16:
 ; CHECK: load_s_flat_w16
+; CHECK-LABEL: flat_w8_off:
+; CHECK: load_s_flat_w8 {{s[0-9]+-s[0-9]+}}, {{s[0-9]+-s[0-9]+}}, zero, 0x00040

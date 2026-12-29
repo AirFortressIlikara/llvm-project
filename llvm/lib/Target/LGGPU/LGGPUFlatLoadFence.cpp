@@ -260,6 +260,10 @@ static unsigned loadClassMask(unsigned Opcode) {
   case LGGPU::LOAD_SM_MATRIX_X2:
   case LGGPU::LOAD_SM_MATRIX_X4:
     return 8; // sm: shared memory
+  case LGGPU::COPY_SM_FROM_GLOBAL:
+    return 2 | 8; // vm -> sm async copy
+  case LGGPU::COPY_SM_TO_GLOBAL:
+    return 4 | 8; // sm -> vs async copy
   case LGGPU::LOAD_S_FLAT_W1:
   case LGGPU::LOAD_S_FLAT_W2:
   case LGGPU::LOAD_S_FLAT_W4:
@@ -434,8 +438,18 @@ public:
     bool Changed = false;
     for (MachineBasicBlock &MBB : MF) {
       SmallVector<Register, 16> PendingVM, PendingSM, PendingOther;
+      bool PendingCopySM = false; // copy_sm_from_global (vm -> sm)
+      bool PendingCopyVM = false; // copy_sm_to_global   (sm -> vs)
       auto hitMask = [&](const MachineInstr &MI) -> unsigned {
         unsigned Mask = 0;
+        if (PendingCopySM &&
+            (MI.mayLoad() || MI.mayStore() ||
+             MI.getOpcode() == LGGPU::COPY_SM_TO_GLOBAL))
+          Mask |= 2 | 8;
+        if (PendingCopyVM &&
+            (MI.mayLoad() || MI.mayStore() ||
+             MI.getOpcode() == LGGPU::COPY_SM_FROM_GLOBAL))
+          Mask |= 4 | 8;
         for (const MachineOperand &MO : MI.uses()) {
           if (!MO.isReg() || !MO.getReg().isValid())
             continue;
@@ -462,11 +476,17 @@ public:
           PendingVM.clear();
           PendingSM.clear();
           PendingOther.clear();
+          PendingCopySM = false;
+          PendingCopyVM = false;
         } else {
           if (Mask & 2)
             PendingVM.clear();
           if (Mask & 8)
             PendingSM.clear();
+          if ((Mask & (2 | 8)) == (2 | 8))
+            PendingCopySM = false;
+          if ((Mask & (4 | 8)) == (4 | 8))
+            PendingCopyVM = false;
         }
       };
 
@@ -480,6 +500,10 @@ public:
             PendingVM.clear();
           if (M & 8)
             PendingSM.clear();
+          if ((M & (2 | 8)) == (2 | 8))
+            PendingCopySM = false;
+          if ((M & (4 | 8)) == (4 | 8))
+            PendingCopyVM = false;
           if (M == 15)
             PendingOther.clear();
           continue;
@@ -490,6 +514,10 @@ public:
             Mask |= 2;
           if (!PendingSM.empty())
             Mask |= 8;
+          if (PendingCopySM)
+            Mask |= 2 | 8;
+          if (PendingCopyVM)
+            Mask |= 4 | 8;
           if (!PendingOther.empty())
             Mask = 15;
           emitWait(It, Mask, MI.getDebugLoc());
@@ -498,6 +526,15 @@ public:
         unsigned Hit = hitMask(MI);
         if (Hit)
           emitWait(It, Hit, MI.getDebugLoc());
+        // Track async SM <-> global copies (they have no register def).
+        if (MI.getOpcode() == LGGPU::COPY_SM_FROM_GLOBAL) {
+          PendingCopySM = true;
+          continue;
+        }
+        if (MI.getOpcode() == LGGPU::COPY_SM_TO_GLOBAL) {
+          PendingCopyVM = true;
+          continue;
+        }
         // Record new pending reads.
         if (needsCompletionCheck(MI)) {
           const unsigned Cls =
@@ -515,6 +552,10 @@ public:
         TailMask |= 2;
       if (!PendingSM.empty())
         TailMask |= 8;
+      if (PendingCopySM)
+        TailMask |= 2 | 8;
+      if (PendingCopyVM)
+        TailMask |= 4 | 8;
       if (!PendingOther.empty())
         TailMask = 15;
       if (TailMask) {

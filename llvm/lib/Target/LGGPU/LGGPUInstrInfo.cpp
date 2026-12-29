@@ -686,10 +686,38 @@ static unsigned flatMemOpBytes(unsigned Opcode) {
   }
 }
 
+static unsigned scalarFlatLoadBytes(unsigned Opcode) {
+  switch (Opcode) {
+  case LGGPU::LOAD_S_FLAT_W1:
+    return 4;
+  case LGGPU::LOAD_S_FLAT_W2:
+    return 8;
+  case LGGPU::LOAD_S_FLAT_W4:
+    return 16;
+  case LGGPU::LOAD_S_FLAT_W8:
+    return 32;
+  case LGGPU::LOAD_S_FLAT_W16:
+    return 64;
+  default:
+    return 0;
+  }
+}
+
 bool LGGPUInstrInfo::getMemOperandsWithOffsetWidth(
     const MachineInstr &MI, SmallVectorImpl<const MachineOperand *> &BaseOps,
     int64_t &Offset, bool &OffsetIsScalable, LocationSize &Width,
     const TargetRegisterInfo *TRI) const {
+  if (const unsigned SBytes = scalarFlatLoadBytes(MI.getOpcode())) {
+    // Operands: (dst, rj8x2 base pair, rk8/zero, uo20 imm).
+    if (MI.getNumOperands() < 4 || !MI.getOperand(1).isReg() ||
+        !MI.getOperand(3).isImm())
+      return false;
+    BaseOps.push_back(&MI.getOperand(1));
+    Offset = MI.getOperand(3).getImm();
+    OffsetIsScalable = false;
+    Width = LocationSize::precise(SBytes);
+    return true;
+  }
   const unsigned Bytes = flatMemOpBytes(MI.getOpcode());
   if (Bytes == 0 || MI.getNumOperands() < 4 || !MI.getOperand(2).isReg())
     return false;

@@ -632,12 +632,16 @@ def CHECK : LGGPUInst<"check"> {
   let InOperandList = (ins i32imm:$mask);
 }
 def COPY_SM_FROM_GLOBAL : LGGPUInst<"copy_sm_from_global"> {
+  let isConvergent = 1;
+  let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins PREDOp:$pj2);
+  let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$imm8);
 }
 def COPY_SM_TO_GLOBAL : LGGPUInst<"copy_sm_to_global"> {
+  let isConvergent = 1;
+  let mayLoad = 1;  let mayStore = 1;  let hasSideEffects = 1;
   let OutOperandList = (outs );
-  let InOperandList = (ins PREDOp:$pj2);
+  let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$imm8);
 }
 def CZB : LGGPUInst<"czb"> {
   let isBranch = 1;
@@ -883,9 +887,10 @@ def LOAD_SM_MATRIX_X2 : LGGPUInst<"load_sm_matrix_x2"> {
   let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8);
 }
 def LOAD_SM_MATRIX_X4 : LGGPUInst<"load_sm_matrix_x4"> {
+  let isConvergent = 1;
   let mayLoad = 1;
   let OutOperandList = (outs VGPR128Op:$vd8);
-  let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8);
+  let InOperandList = (ins PREDOp:$pj2, VGPROp:$vj8, i32imm:$imm8);
 }
 def LOAD_SM_SWIZZLE_B64 : LGGPUInst<"load_sm_swizzle_b64"> {
   let isConvergent = 1;

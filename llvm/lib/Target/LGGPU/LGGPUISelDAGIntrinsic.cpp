@@ -1042,6 +1042,25 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
     case Intrinsic::lggpu_store_sm_swizzle_i64:
       StoreOpcode = LGGPU::STORE_SM_SWIZZLE_B64;
       break;
+    case Intrinsic::lggpu_copy_sm_from_global:
+    case Intrinsic::lggpu_copy_sm_to_global: {
+      auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(3));
+      if (!Imm || Imm->getZExtValue() > 0xffu)
+        report_fatal_error(
+            "copy_sm imm8 offset must be an integer constant in [0, 255]",
+            false);
+      SDLoc DL(N);
+      unsigned Opc =
+          ID->getZExtValue() == Intrinsic::lggpu_copy_sm_from_global
+              ? LGGPU::COPY_SM_FROM_GLOBAL
+              : LGGPU::COPY_SM_TO_GLOBAL;
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(2),
+          CurDAG->getTargetConstant(Imm->getZExtValue(), DL, MVT::i32),
+          N->getOperand(0)};
+      ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::Other, Ops));
+      return true;
+    }
     case Intrinsic::lggpu_store_sm_i64:
       StoreOpcode = LGGPU::STORE_SM_B64;
       break;
@@ -1053,13 +1072,23 @@ bool LGGPUDAGToDAGISel::selectIntrinsicWithChain(SDNode *N) {
       // The shared path preserves the address word, predicate and chain.
       LoadOpcode = LGGPU::LOAD_SM_MATRIX_X2;
       break;
-    case Intrinsic::lggpu_load_sm_matrix_x4:
-      // Four consecutive planes into one 128-bit tuple.  The destination class
-      // is what makes it selectable at all -- a single VGPR cannot hold v4i32
-      // -- so this case only became expressible once LOAD_SM_MATRIX_X4 declared
-      // VGPR128.
-      LoadOpcode = LGGPU::LOAD_SM_MATRIX_X4;
-      break;
+    case Intrinsic::lggpu_load_sm_matrix_x4: {
+      // Four consecutive planes into one 128-bit tuple with an 8-bit swizzle
+      // immediate in INST_HI[7:0] (verified on LG200 KCD direct: 0x00/0x80
+      // unswizzled, 0x01/0x02/0x04 cyclic 16 B-chunk shift with P = 2*imm8).
+      auto *Imm = dyn_cast<ConstantSDNode>(N->getOperand(3));
+      if (!Imm || Imm->getZExtValue() > 0xffu)
+        return false;
+      SDValue Ops[] = {
+          CurDAG->getRegister(LGGPU::P0, MVT::i32), N->getOperand(2),
+          CurDAG->getTargetConstant(Imm->getZExtValue(), SDLoc(N), MVT::i32),
+          N->getOperand(0)};
+      ReplaceNode(N, CurDAG->getMachineNode(
+                         LGGPU::LOAD_SM_MATRIX_X4, SDLoc(N),
+                         CurDAG->getVTList(N->getValueType(0), MVT::Other),
+                         Ops));
+      return true;
+    }
     case Intrinsic::lggpu_load_sm_matrix_x1:
       // Native address word, not an LLVM pointer. Keep the incoming memory
       // chain and predicate; the completion pass waits before consumers.

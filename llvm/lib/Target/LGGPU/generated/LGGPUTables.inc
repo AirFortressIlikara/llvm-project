@@ -1888,15 +1888,23 @@ static const GenRule kRules100[] = {
 };
 static const GenField kFields101[] = {
   {"PJ2", 0, 0, 16, 2},
+  {"VJ8", 0, 8, 0, 0},
+  {"IMM8", 0, 0, 0, 8},
 };
 static const GenRule kRules101[] = {
   {"PJ2", static_cast<RuleSem>(0), 1, nullptr, false, false},
+  {"VJ8", static_cast<RuleSem>(2), 1, nullptr, false, false},
+  {"IMM8", static_cast<RuleSem>(16), 1, nullptr, false, false},
 };
 static const GenField kFields102[] = {
   {"PJ2", 0, 0, 16, 2},
+  {"VJ8", 0, 8, 0, 0},
+  {"IMM8", 0, 0, 0, 8},
 };
 static const GenRule kRules102[] = {
   {"PJ2", static_cast<RuleSem>(0), 1, nullptr, false, false},
+  {"VJ8", static_cast<RuleSem>(2), 1, nullptr, false, false},
+  {"IMM8", static_cast<RuleSem>(16), 1, nullptr, false, false},
 };
 static const GenField kFields103[] = {
   {"GJ8", 0, 0, 0, 8},
@@ -2855,12 +2863,14 @@ static const GenRule kRules153[] = {
 static const GenField kFields154[] = {
   {"VJ8", 16, 8, 0, 0},
   {"VD8x4", 24, 8, 0, 0},
+  {"IMM8", 0, 0, 0, 8},
   {"PJ2", 0, 0, 16, 2},
 };
 static const GenRule kRules154[] = {
   {"PJ2", static_cast<RuleSem>(0), 1, nullptr, false, false},
   {"VD8", static_cast<RuleSem>(1), 4, nullptr, true, false},
   {"VJ8", static_cast<RuleSem>(2), 1, nullptr, false, false},
+  {"IMM8", static_cast<RuleSem>(16), 1, nullptr, false, false},
 };
 static const GenField kFields155[] = {
   {"VJ8", 16, 8, 0, 0},
@@ -12058,8 +12068,8 @@ static const GenRow kGenRows[] = {
   {"barrier", "", "", 0, 0u, 1076822016u, 0u, 4034854912u, 0u, 1076822016u, kFields98, 0, kRules98, 0},
   {"cb", "", "", 0, 0u, 1076297728u, 0u, 4034854912u, 0u, 1076297728u, kFields99, 2, kRules99, 2},
   {"check", "", "", 2, 0u, 1077018624u, 0u, 4034854912u, 15u, 1077018624u, kFields100, 3, kRules100, 0},
-  {"copy_sm_from_global", "", "", 0, 0u, 550502400u, 0u, 3220963328u, 0u, 550502400u, kFields101, 1, kRules101, 1},
-  {"copy_sm_to_global", "", "", 0, 0u, 550764544u, 0u, 3220963328u, 0u, 550764544u, kFields102, 1, kRules102, 1},
+  {"copy_sm_from_global", "", "", 0, 0u, 550502400u, 0u, 3220963328u, 0u, 550502400u, kFields101, 3, kRules101, 3},
+  {"copy_sm_to_global", "", "", 0, 0u, 550764544u, 0u, 3220963328u, 0u, 550764544u, kFields102, 3, kRules102, 3},
   {"czb", "", "", 0, 0u, 1077149696u, 0u, 3497984000u, 0u, 1077149696u, kFields103, 2, kRules103, 2},
   {"exit", "", "", 1, 0u, 1076756480u, 0u, 4034854912u, 0u, 1076756480u, kFields104, 0, kRules104, 0},
   {"flag", "", "", 0, 0u, 1076953088u, 0u, 3497984000u, 0u, 1076953088u, kFields105, 3, kRules105, 3},
@@ -12111,7 +12121,7 @@ static const GenRow kGenRows[] = {
   {"load_sm_interp", "", "", 0, 0u, 549453824u, 0u, 3220963328u, 589824u, 549453824u, kFields151, 4, kRules151, 4},
   {"load_sm_matrix_x1", "", "", 0, 0u, 549715968u, 0u, 4294705152u, 0u, 549715968u, kFields152, 3, kRules152, 3},
   {"load_sm_matrix_x2", "", "", 0, 0u, 549978112u, 0u, 4294705152u, 0u, 549978112u, kFields153, 3, kRules153, 3},
-  {"load_sm_matrix_x4", "", "", 0, 0u, 550240256u, 0u, 4294705152u, 0u, 550240256u, kFields154, 3, kRules154, 3},
+  {"load_sm_matrix_x4", "", "", 0, 0u, 550240256u, 0u, 4294705152u, 0u, 550240256u, kFields154, 4, kRules154, 4},
   {"load_sm_swizzle_b64", "", "", 0, 0u, 551288832u, 0u, 4294705152u, 0u, 551288832u, kFields155, 3, kRules155, 3},
   {"load_sm_u16", "", "", 0, 0u, 545783808u, 0u, 3220963328u, 0u, 545783808u, kFields156, 4, kRules156, 3},
   {"load_sm_u8", "", "", 0, 0u, 545259520u, 0u, 3220963328u, 0u, 545259520u, kFields157, 4, kRules157, 3},
@@ -12747,7 +12757,7 @@ static const GenVariant kGenVariants[] = {
   {"lg200.load_sm_interp.000", "load_sm_interp", "load_sm_interp p0, v0, s9, 0x00", 589824u, 549453824u},
   {"lg200.load_sm_matrix_x1.000", "load_sm_matrix_x1", "load_sm_matrix_x1 p0, v0, v0", 0u, 549715968u},
   {"lg200.load_sm_matrix_x2.000", "load_sm_matrix_x2", "load_sm_matrix_x2 p0, v0-v1, v0", 0u, 549978112u},
-  {"lg200.load_sm_matrix_x4.000", "load_sm_matrix_x4", "load_sm_matrix_x4 p0, v0-v3, v0", 0u, 550240256u},
+  {"lg200.load_sm_matrix_x4.000", "load_sm_matrix_x4", "load_sm_matrix_x4 p0, v0-v3, v0, 0x00", 0u, 550240256u},
   {"lg200.load_sm_swizzle_b64.000", "load_sm_swizzle_b64", "load_sm_swizzle_b64 p0, v0-v1, v0", 0u, 551288832u},
   {"lg200.load_v_buff_b128.000", "load_v_buff_b128", "load_v_buff_b128 p0, v12-v15, v0, s0-s3, zero, 0x000, offen, bl1", 201326694u, 700993536u},
   {"lg200.load_v_buff_b32.000", "load_v_buff_b32", "load_v_buff_b32 p0, v3, v3, s0-s3, zero, 0x000, offen, bl1", 50528358u, 700207104u},

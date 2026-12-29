@@ -49,6 +49,43 @@ define i32 @byte_dot_with_acc(i32 %acc, i32 %A, i32 %B) {
 ; ON-LABEL: byte_dot_with_acc:
 ; ON: v_dp4a_u8_u8_i32
 
+; Clang -O2/-O3 form: sext(trunc(lshr)) x zext(trunc(lshr)) + bare lshr 24.
+define i32 @byte_dot_sext_zext_bare_srl(i32 %acc, i32 %A, i32 %B) {
+  %a0t = trunc i32 %A to i8
+  %a0 = sext i8 %a0t to i32
+  %a1s = lshr i32 %A, 8
+  %a1t = trunc i32 %a1s to i8
+  %a1 = sext i8 %a1t to i32
+  %a2s = lshr i32 %A, 16
+  %a2t = trunc i32 %a2s to i8
+  %a2 = sext i8 %a2t to i32
+  %a3s = ashr i32 %A, 24
+  %a3t = trunc i32 %a3s to i8
+  %a3 = sext i8 %a3t to i32
+  %b0t = trunc i32 %B to i8
+  %b0 = zext i8 %b0t to i32
+  %b1s = lshr i32 %B, 8
+  %b1t = trunc i32 %b1s to i8
+  %b1 = zext i8 %b1t to i32
+  %b2s = lshr i32 %B, 16
+  %b2t = trunc i32 %b2s to i8
+  %b2 = zext i8 %b2t to i32
+  %b3 = lshr i32 %B, 24
+  %p0 = mul nsw i32 %a0, %b0
+  %p1 = mul nsw i32 %a1, %b1
+  %p2 = mul nsw i32 %a2, %b2
+  %p3 = mul nsw i32 %a3, %b3
+  %t0 = add i32 %p0, %p1
+  %t1 = add i32 %t0, %p2
+  %t2 = add i32 %t1, %p3
+  %r = add i32 %acc, %t2
+  ret i32 %r
+}
+; OFF-LABEL: byte_dot_sext_zext_bare_srl:
+; OFF: v_dp4a_i8_u8_i32
+; ON-LABEL: byte_dot_sext_zext_bare_srl:
+; ON: v_dp4a_i8_u8_i32
+
 ; Nibbles 0,2,4,6 of the weight word against bytes 0..3 of the activation word:
 ; one complete low half, so it folds -- but only with the flag.
 define i32 @nibble_dot_low_half(i32 %w, i32 %a) {

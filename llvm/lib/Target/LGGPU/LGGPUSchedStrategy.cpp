@@ -106,7 +106,15 @@ bool LGGPUMaxOccupancySchedStrategy::tryCandidate(SchedCandidate &Cand,
     if (tryPressure(TryCand.RPDelta.Excess, Cand.RPDelta.Excess, TryCand, Cand,
                     RegExcess, TRI, DAG->MF))
       return TryCand.Reason != NoCand;
+  }
 
+  // Bias PhysReg defs/copies (e.g. SCC, VCC, ABI registers) close to their
+  // uses/defs, matching AMDGPU GCNSchedStrategy.
+  if (tryGreater(biasPhysReg(TryCand.SU, TryCand.AtTop),
+                 biasPhysReg(Cand.SU, Cand.AtTop), TryCand, Cand, PhysReg))
+    return TryCand.Reason != NoCand;
+
+  if (DAG->isTrackingPressure()) {
     // When the region is already at or above its per-wave budget, keep
     // critical-max pressure ahead of latency heuristics to reduce spilling
     // and avoid pointless reverts.
@@ -122,6 +130,21 @@ bool LGGPUMaxOccupancySchedStrategy::tryCandidate(SchedCandidate &Cand,
         tryPressure(TryCand.RPDelta.CriticalMax, Cand.RPDelta.CriticalMax,
                     TryCand, Cand, RegCritical, TRI, DAG->MF))
       return TryCand.Reason != NoCand;
+
+    // Honor load/store clusters built by createLoadClusterDAGMutation /
+    // createStoreClusterDAGMutation when under the VGPR budget.
+    if (!AtBudget) {
+      unsigned CandZoneCluster = Cand.AtTop ? TopClusterID : BotClusterID;
+      unsigned TryCandZoneCluster =
+          TryCand.AtTop ? TopClusterID : BotClusterID;
+      bool CandIsClusterSucc =
+          isTheSameCluster(CandZoneCluster, Cand.SU->ParentClusterIdx);
+      bool TryCandIsClusterSucc =
+          isTheSameCluster(TryCandZoneCluster, TryCand.SU->ParentClusterIdx);
+      if (tryGreater(TryCandIsClusterSucc, CandIsClusterSucc, TryCand, Cand,
+                     Cluster))
+        return TryCand.Reason != NoCand;
+    }
 
     // While register pressure is still below the occupancy budget, cluster
     // independent loads ahead of load consumers in both scheduling zones.
@@ -154,6 +177,12 @@ bool LGGPUMaxOccupancySchedStrategy::tryCandidate(SchedCandidate &Cand,
       }
     }
   }
+
+  // Respect weak/artificial ordering edges (e.g. from LGGPUIGroupLPMutation).
+  if (Zone &&
+      tryLess(getWeakLeft(TryCand.SU, TryCand.AtTop),
+              getWeakLeft(Cand.SU, Cand.AtTop), TryCand, Cand, Weak))
+    return TryCand.Reason != NoCand;
 
   return GenericScheduler::tryCandidate(Cand, TryCand, Zone);
 }
@@ -518,6 +547,7 @@ std::unique_ptr<ScheduleDAGMutation> llvm::createLGGPUBarrierLatencyMutation() {
   return std::make_unique<LGGPUBarrierLatencyMutation>();
 }
 
+// Mirrors AMDGPU GCNMaxILPSchedStrategy::tryCandidate (GCNSchedStrategy.cpp:704).
 bool LGGPUMaxILPSchedStrategy::tryCandidate(SchedCandidate &Cand,
                                             SchedCandidate &TryCand,
                                             SchedBoundary *Zone) const {
@@ -525,9 +555,74 @@ bool LGGPUMaxILPSchedStrategy::tryCandidate(SchedCandidate &Cand,
     TryCand.Reason = NodeOrder;
     return true;
   }
-  return GenericScheduler::tryCandidate(Cand, TryCand, Zone);
+
+  // Avoid spilling by exceeding the register limit.
+  if (DAG->isTrackingPressure() &&
+      tryPressure(TryCand.RPDelta.Excess, Cand.RPDelta.Excess, TryCand, Cand,
+                  RegExcess, TRI, DAG->MF))
+    return TryCand.Reason != NoCand;
+
+  // Bias PhysReg defs and copies close to their uses/defs.
+  if (tryGreater(biasPhysReg(TryCand.SU, TryCand.AtTop),
+                 biasPhysReg(Cand.SU, Cand.AtTop), TryCand, Cand, PhysReg))
+    return TryCand.Reason != NoCand;
+
+  bool SameBoundary = Zone != nullptr;
+  if (SameBoundary) {
+    if (tryLess(Zone->getLatencyStallCycles(TryCand.SU),
+                Zone->getLatencyStallCycles(Cand.SU), TryCand, Cand, Stall))
+      return TryCand.Reason != NoCand;
+
+    TryCand.initResourceDelta(DAG, SchedModel);
+    if (tryLess(TryCand.ResDelta.CritResources, Cand.ResDelta.CritResources,
+                TryCand, Cand, ResourceReduce))
+      return TryCand.Reason != NoCand;
+    if (tryGreater(TryCand.ResDelta.DemandedResources,
+                   Cand.ResDelta.DemandedResources, TryCand, Cand,
+                   ResourceDemand))
+      return TryCand.Reason != NoCand;
+
+    if (tryLatency(TryCand, Cand, *Zone))
+      return TryCand.Reason != NoCand;
+
+    if (tryLess(getWeakLeft(TryCand.SU, TryCand.AtTop),
+                getWeakLeft(Cand.SU, Cand.AtTop), TryCand, Cand, Weak))
+      return TryCand.Reason != NoCand;
+  }
+
+  unsigned CandZoneCluster = Cand.AtTop ? TopClusterID : BotClusterID;
+  unsigned TryCandZoneCluster = TryCand.AtTop ? TopClusterID : BotClusterID;
+  bool CandIsClusterSucc =
+      isTheSameCluster(CandZoneCluster, Cand.SU->ParentClusterIdx);
+  bool TryCandIsClusterSucc =
+      isTheSameCluster(TryCandZoneCluster, TryCand.SU->ParentClusterIdx);
+  if (tryGreater(TryCandIsClusterSucc, CandIsClusterSucc, TryCand, Cand,
+                 Cluster))
+    return TryCand.Reason != NoCand;
+
+  if (DAG->isTrackingPressure() &&
+      tryPressure(TryCand.RPDelta.CriticalMax, Cand.RPDelta.CriticalMax,
+                  TryCand, Cand, RegCritical, TRI, DAG->MF))
+    return TryCand.Reason != NoCand;
+
+  if (DAG->isTrackingPressure() &&
+      tryPressure(TryCand.RPDelta.CurrentMax, Cand.RPDelta.CurrentMax, TryCand,
+                  Cand, RegMax, TRI, DAG->MF))
+    return TryCand.Reason != NoCand;
+
+  if (SameBoundary) {
+    if ((Zone->isTop() && TryCand.SU->NodeNum < Cand.SU->NodeNum) ||
+        (!Zone->isTop() && TryCand.SU->NodeNum > Cand.SU->NodeNum)) {
+      TryCand.Reason = NodeOrder;
+      return true;
+    }
+  }
+  return false;
 }
 
+// Mirrors AMDGPU GCNMaxMemoryClauseSchedStrategy::tryCandidate
+// (GCNSchedStrategy.cpp:806): PhysReg -> RegExcess -> RegCritical -> Cluster
+// -> acyclic latency -> batchable load clustering -> GenericScheduler.
 bool LGGPUMaxMemClauseSchedStrategy::tryCandidate(SchedCandidate &Cand,
                                                   SchedCandidate &TryCand,
                                                   SchedBoundary *Zone) const {
@@ -535,7 +630,36 @@ bool LGGPUMaxMemClauseSchedStrategy::tryCandidate(SchedCandidate &Cand,
     TryCand.Reason = NodeOrder;
     return true;
   }
+
+  if (tryGreater(biasPhysReg(TryCand.SU, TryCand.AtTop),
+                 biasPhysReg(Cand.SU, Cand.AtTop), TryCand, Cand, PhysReg))
+    return TryCand.Reason != NoCand;
+
+  if (DAG->isTrackingPressure()) {
+    if (tryPressure(TryCand.RPDelta.Excess, Cand.RPDelta.Excess, TryCand, Cand,
+                    RegExcess, TRI, DAG->MF))
+      return TryCand.Reason != NoCand;
+
+    if (tryPressure(TryCand.RPDelta.CriticalMax, Cand.RPDelta.CriticalMax,
+                    TryCand, Cand, RegCritical, TRI, DAG->MF))
+      return TryCand.Reason != NoCand;
+  }
+
+  unsigned CandZoneCluster = Cand.AtTop ? TopClusterID : BotClusterID;
+  unsigned TryCandZoneCluster = TryCand.AtTop ? TopClusterID : BotClusterID;
+  bool CandIsClusterSucc =
+      isTheSameCluster(CandZoneCluster, Cand.SU->ParentClusterIdx);
+  bool TryCandIsClusterSucc =
+      isTheSameCluster(TryCandZoneCluster, TryCand.SU->ParentClusterIdx);
+  if (tryGreater(TryCandIsClusterSucc, CandIsClusterSucc, TryCand, Cand,
+                 Cluster))
+    return TryCand.Reason != NoCand;
+
   if (Zone) {
+    if (Rem.IsAcyclicLatencyLimited && !Zone->getCurrMOps() &&
+        tryLatency(TryCand, Cand, *Zone))
+      return TryCand.Reason != NoCand;
+
     const bool TryIsLoad = isBatchableLoad(TryCand.SU);
     const bool CandIsLoad = isBatchableLoad(Cand.SU);
     if (TryIsLoad != CandIsLoad) {
@@ -576,5 +700,12 @@ bool LGGPUMinRegSchedStrategy::tryCandidate(SchedCandidate &Cand,
                     TryCand, Cand, RegMax, TRI, DAG->MF))
       return TryCand.Reason != NoCand;
   }
+  if (tryGreater(biasPhysReg(TryCand.SU, TryCand.AtTop),
+                 biasPhysReg(Cand.SU, Cand.AtTop), TryCand, Cand, PhysReg))
+    return TryCand.Reason != NoCand;
+  if (Zone &&
+      tryLess(getWeakLeft(TryCand.SU, TryCand.AtTop),
+              getWeakLeft(Cand.SU, Cand.AtTop), TryCand, Cand, Weak))
+    return TryCand.Reason != NoCand;
   return GenericScheduler::tryCandidate(Cand, TryCand, Zone);
 }

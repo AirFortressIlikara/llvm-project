@@ -452,9 +452,24 @@ bool LGGPUDAGToDAGISel::selectScalarFlatLoad(SDNode *N, ConstantSDNode *ID) {
     return false;
   }
   SDLoc DL(N);
-  SDValue Address = readFirstLaneI64(N->getOperand(2), DL);
+  SDValue RawAddr = N->getOperand(2);
+  uint32_t Offset = 0;
+  // Fold `base + imm` (0 <= imm <= 0xfffff) into the instruction's UO20 field.
+  if (RawAddr.getOpcode() == ISD::ADD) {
+    for (int Side = 0; Side < 2; ++Side) {
+      if (auto *C = dyn_cast<ConstantSDNode>(RawAddr.getOperand(Side))) {
+        uint64_t Val = C->getZExtValue();
+        if (Val <= 0xfffffu) {
+          Offset = uint32_t(Val);
+          RawAddr = RawAddr.getOperand(1 - Side);
+          break;
+        }
+      }
+    }
+  }
+  SDValue Address = readFirstLaneI64(RawAddr, DL);
   SDValue Ops[] = {Address, CurDAG->getRegister(LGGPU::ZERO, MVT::i32),
-                   CurDAG->getTargetConstant(0, DL, MVT::i32),
+                   CurDAG->getTargetConstant(Offset, DL, MVT::i32),
                    N->getOperand(0)};
   ReplaceNode(N, CurDAG->getMachineNode(
                      Opcode, DL,

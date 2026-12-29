@@ -259,11 +259,13 @@ let TargetPrefix = "lggpu" in {
   // Keep this a raw matrix operation; its general plane/lane map is unknown.
   def int_lggpu_load_sm_matrix_x2 : Intrinsic<[llvm_i64_ty], [llvm_i32_ty],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
-  // Reserved: X4 plane/lane mapping is not established. Both the replicated
-  // and contiguous four-word KCD references failed; reject calls explicitly.
-  // Keep the identifier for frozen diagnostics, not as an enabled interface.
-  def int_lggpu_load_sm_matrix_x4 : Intrinsic<[llvm_v4i32_ty], [llvm_i32_ty],
-      [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
+  // Hardware-verified on LG200 KCD direct: loads 4x128 B (512 B total) into
+  // four consecutive VGPRs where lanes [k*8..k*8+7] supply 16 B row byte
+  // offsets for matrix k (0..3). imm8 in {0x00, 0x01, 0x02, 0x04} selects
+  // cyclic 16 B-chunk shift with period P = 2 * imm8 (0x00/0x80 = unswizzled).
+  def int_lggpu_load_sm_matrix_x4 : Intrinsic<[llvm_v4i32_ty],
+      [llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn, ImmArg<ArgIndex<1>>]>;
   def int_lggpu_store_sm_i32 : Intrinsic<[], [llvm_i32_ty, llvm_i32_ty],
       [IntrHasSideEffects, IntrConvergent, IntrWillReturn]>;
 
@@ -699,4 +701,16 @@ let TargetPrefix = "lggpu" in {
       [llvm_float_ty, llvm_float_ty, llvm_float_ty], [IntrNoMem, IntrWillReturn]>;
   def int_lggpu_cubet_f32 : Intrinsic<[llvm_float_ty],
       [llvm_float_ty, llvm_float_ty, llvm_float_ty], [IntrNoMem, IntrWillReturn]>;
+  // Async DMA copies between global and workgroup shared memory.
+  // Operand 0 (vdata) is a per-lane descriptor VGPR (lane 0/1 = global VA lo/hi,
+  // lane 2 = SM byte offset, lane 4 = row bytes, lane 5 = row count, lanes 6..9 = 1,
+  // lane 22 = global stride bytes, lane 27 = extent bytes); operand 1 is an 8-bit
+  // immediate offset (IMM8). Encoding verified against vendor llvm-mc (vmc) and
+  // KCD direct hardware execution (work/fgemm32-pad-20261221.md §21.32).
+  def int_lggpu_copy_sm_from_global : Intrinsic<[],
+      [llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn, ImmArg<ArgIndex<1>>]>;
+  def int_lggpu_copy_sm_to_global : Intrinsic<[],
+      [llvm_i32_ty, llvm_i32_ty],
+      [IntrHasSideEffects, IntrConvergent, IntrWillReturn, ImmArg<ArgIndex<1>>]>;
 }
