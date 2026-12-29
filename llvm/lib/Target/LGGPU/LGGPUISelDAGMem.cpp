@@ -210,6 +210,8 @@ bool LGGPUDAGToDAGISel::selectLoadStore(SDNode *N) {
       break;
     case MVT::i64:
     case MVT::f64:
+    case MVT::v2i32:
+    case MVT::v2f32:
       // The b64 row defines a real VGPR pair. Preserve the memory width;
       // selecting b32 here would leave the result's high half undefined.
       Opcode = LGGPU::LOAD_V_FLAT_B64;
@@ -319,6 +321,8 @@ bool LGGPUDAGToDAGISel::selectLoadStore(SDNode *N) {
       break;
     case MVT::i64:
     case MVT::f64:
+    case MVT::v2i32:
+    case MVT::v2f32:
       Opcode = LGGPU::STORE_V_FLAT_B64;
       break;
     case MVT::v3i32:
@@ -500,6 +504,17 @@ bool LGGPUDAGToDAGISel::selectExtractVectorElement(SDNode *N) {
     }
   // VGPR96 has three direct word subregisters, unlike the nested pair
   // representation of VGPR128. Never widen this result to a fourth word.
+  if (N->getOperand(0).getValueType() == MVT::v2i32 ||
+      N->getOperand(0).getValueType() == MVT::v2f32)
+    if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+      unsigned I = unsigned(Index->getZExtValue());
+      if (I < 2) {
+        SDValue Word = CurDAG->getTargetExtractSubreg(
+            I ? sub1 : sub0, SDLoc(N), N->getValueType(0), N->getOperand(0));
+        ReplaceNode(N, Word.getNode());
+        return true;
+      }
+    }
   if (N->getOperand(0).getValueType() == MVT::v3i32)
     if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
       unsigned I = unsigned(Index->getZExtValue());
@@ -541,6 +556,18 @@ bool LGGPUDAGToDAGISel::selectBuildVector(SDNode *N) {
   // is split into four word stores during type legalisation -- which is why a
   // kernel that computes its output could never reach STORE_V_FLAT_B128 while a
   // pure copy could.
+  if (N->getValueType(0) == MVT::v2i32 || N->getValueType(0) == MVT::v2f32) {
+    SDLoc DL(N);
+    SDValue Ops[] = {
+        CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32),
+        N->getOperand(0), CurDAG->getTargetConstant(sub0, DL, MVT::i32),
+        N->getOperand(1), CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+    SDValue Pair(CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                        N->getValueType(0), Ops),
+                 0);
+    ReplaceNode(N, Pair.getNode());
+    return true;
+  }
   const bool AsFloat = N->getValueType(0) == MVT::v4f32;
   if (N->getValueType(0) != MVT::v4i32 && !AsFloat)
     return false;

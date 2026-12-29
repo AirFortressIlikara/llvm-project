@@ -1,5 +1,6 @@
 ; RUN: env LGGPU_SCHED_STAGE_TRACE=1 llc -mtriple=lggpu -mcpu=lg200 \
 ; RUN:     -verify-machineinstrs -lggpu-machine-sched=true \
+; RUN:     -lggpu-wide-i32-pair-load=false \
 ; RUN:     -lggpu-opencl-native -lggpu-opencl-kernarg-base=0x700010800 \
 ; RUN:     -lggpu-opencl-private-base=0x770000000 \
 ; RUN:     < %s -o /dev/null 2>&1 | FileCheck %s

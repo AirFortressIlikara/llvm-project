@@ -49,7 +49,8 @@ namespace {
 /// chunked dispatch, which is the same order as a handful of those waits.
 static llvm::cl::opt<bool> FlatFenceLate(
     "lggpu-flat-fence-late",
-    llvm::cl::desc("Fence LGGPU flat loads only before their first consumer"),
+    llvm::cl::desc("[legacy, superseded by -lggpu-flat-fence-split-class] "
+                   "Fence LGGPU flat loads only before their first consumer"),
     llvm::cl::Hidden, llvm::cl::init(false));
 
 /// Which completion classes the load fence waits for (INST_LO[3:0]): bit0=k,
@@ -63,7 +64,8 @@ static llvm::cl::opt<bool> FlatFenceLate(
 /// 15: that one is byte-identical to the vendor prologue.
 static llvm::cl::opt<bool> FlatFenceAutoMask(
     "lggpu-flat-fence-auto-mask",
-    llvm::cl::desc("Wait only for the completion classes the function touches"),
+    llvm::cl::desc("[legacy, superseded by -lggpu-flat-fence-split-class] "
+                   "Wait only for the completion classes the function touches"),
     llvm::cl::Hidden, llvm::cl::init(false));
 
 static llvm::cl::opt<unsigned> FlatFenceMask(
@@ -118,7 +120,8 @@ static bool storesOnlyKernelBuffers(const MachineInstr &MI) {
 /// single-wave streams do not pay for it.
 static llvm::cl::opt<bool> BarrierFence(
     "lggpu-barrier-fence",
-    llvm::cl::desc("Drain pending memory before every raw barrier"),
+    llvm::cl::desc("[legacy, now built into -lggpu-flat-fence-split-class] "
+                   "Drain pending memory before every raw barrier"),
     llvm::cl::Hidden, llvm::cl::init(false));
 
 /// True when some later instruction in the same block may read memory: the
@@ -295,8 +298,8 @@ static unsigned runClassMask(ArrayRef<MachineInstr *> Run) {
 /// race, so this is opt-in until the fp32 kernel has been checked on hardware.
 static llvm::cl::opt<bool> FlatFenceSiteMask(
     "lggpu-flat-fence-site-mask",
-    llvm::cl::desc(
-        "Fence a load for its own completion class instead of all four"),
+    llvm::cl::desc("[legacy, superseded by -lggpu-flat-fence-split-class] "
+                   "Fence a load for its own completion class"),
     llvm::cl::Hidden, llvm::cl::init(false));
 
 /// Track VM (flat vector) and SM (shared memory) loads in separate scoreboard
@@ -440,6 +443,7 @@ public:
       SmallVector<Register, 16> PendingVM, PendingSM, PendingOther;
       bool PendingCopySM = false; // copy_sm_from_global (vm -> sm)
       bool PendingCopyVM = false; // copy_sm_to_global   (sm -> vs)
+      bool PendingVS = false;     // stores that must drain before a raw barrier
       auto hitMask = [&](const MachineInstr &MI) -> unsigned {
         unsigned Mask = 0;
         if (PendingCopySM &&
@@ -478,11 +482,14 @@ public:
           PendingOther.clear();
           PendingCopySM = false;
           PendingCopyVM = false;
+          PendingVS = false;
         } else {
           if (Mask & 2)
             PendingVM.clear();
           if (Mask & 8)
             PendingSM.clear();
+          if (Mask & 4)
+            PendingVS = false;
           if ((Mask & (2 | 8)) == (2 | 8))
             PendingCopySM = false;
           if ((Mask & (4 | 8)) == (4 | 8))
@@ -500,6 +507,8 @@ public:
             PendingVM.clear();
           if (M & 8)
             PendingSM.clear();
+          if (M & 4)
+            PendingVS = false;
           if ((M & (2 | 8)) == (2 | 8))
             PendingCopySM = false;
           if ((M & (4 | 8)) == (4 | 8))
@@ -508,7 +517,8 @@ public:
             PendingOther.clear();
           continue;
         }
-        if (MI.isBarrier() || MI.isCall() || MI.isTerminator()) {
+        if (MI.getOpcode() == LGGPU::BARRIER || MI.isBarrier() || MI.isCall() ||
+            MI.isTerminator()) {
           unsigned Mask = 0;
           if (!PendingVM.empty())
             Mask |= 2;
@@ -517,6 +527,8 @@ public:
           if (PendingCopySM)
             Mask |= 2 | 8;
           if (PendingCopyVM)
+            Mask |= 4 | 8;
+          if (MI.getOpcode() == LGGPU::BARRIER && PendingVS)
             Mask |= 4 | 8;
           if (!PendingOther.empty())
             Mask = 15;
@@ -535,6 +547,8 @@ public:
           PendingCopyVM = true;
           continue;
         }
+        if (MI.mayStore())
+          PendingVS = true;
         // Record new pending reads.
         if (needsCompletionCheck(MI)) {
           const unsigned Cls =

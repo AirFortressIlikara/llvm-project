@@ -1781,6 +1781,12 @@ bool LGGPUDAGToDAGISel::selectUnaryAndConvert(SDNode *N) {
           // with, so v4f32 <-> v4i32 is the same register copy.  Without this
           // the cast is unselectable, which is what a kernel that loads an int4
           // and uses it as float4 hits.
+          (From == MVT::v2f32 && To == MVT::v2i32) ||
+          (From == MVT::v2i32 && To == MVT::v2f32) ||
+          (From == MVT::v2i32 && To == MVT::i64) ||
+          (From == MVT::i64 && To == MVT::v2i32) ||
+          (From == MVT::v2f32 && To == MVT::f64) ||
+          (From == MVT::f64 && To == MVT::v2f32) ||
           (From == MVT::v4f32 && To == MVT::v4i32) ||
           (From == MVT::v4i32 && To == MVT::v4f32)))
       return false;

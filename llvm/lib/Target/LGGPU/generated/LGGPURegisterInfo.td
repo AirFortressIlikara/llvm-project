@@ -38,7 +38,7 @@ def SGPR64Op : RegisterOperand<SGPR64>;
 def VReg64 : RegisterTuples<[sub0, sub1],
                             [(decimate VGPR, 2),
                              (decimate (shl VGPR, 1), 2)]>;
-def VGPR64 : RegisterClass<"LGGPU", [i64, f64], 64, (add VReg64)>;
+def VGPR64 : RegisterClass<"LGGPU", [i64, f64, v2i32, v2f32], 64, (add VReg64)>;
 def VGPR64Op : RegisterOperand<VGPR64>;
 // Three-word payloads use spaced bases, with no fourth live word.
 def sub2 : SubRegIndex<32, 64>;

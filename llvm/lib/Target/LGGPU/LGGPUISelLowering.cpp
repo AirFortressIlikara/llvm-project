@@ -384,15 +384,25 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // build_pair").  Every per-lane arithmetic row is still scalar, so the
   // legalizer splits vector arithmetic into scalar operations and only the
   // memory access and the constant-index extraction stay wide.
+  addRegisterClass(MVT::v2i32, &LGGPU::VGPR64RegClass);
+  addRegisterClass(MVT::v2f32, &LGGPU::VGPR64RegClass);
   addRegisterClass(MVT::v4f32, &LGGPU::VGPR128RegClass);
+  setOperationAction(ISD::LOAD, MVT::v2i32, Legal);
+  setOperationAction(ISD::STORE, MVT::v2i32, Legal);
+  setOperationAction(ISD::LOAD, MVT::v2f32, Legal);
+  setOperationAction(ISD::STORE, MVT::v2f32, Legal);
   setOperationAction(ISD::LOAD, MVT::v4f32, Legal);
   setOperationAction(ISD::STORE, MVT::v4f32, Legal);
+  setOperationAction(ISD::BITCAST, MVT::v2i32, Legal);
+  setOperationAction(ISD::BITCAST, MVT::v2f32, Legal);
   setOperationAction(ISD::BITCAST, MVT::v4f32, Legal);
   setOperationAction(ISD::BITCAST, MVT::v4i32, Legal);
   // A four-word assembly stays a BUILD_VECTOR so the selector can put it in a
   // VGPR128 and the store can be one 128-bit row.  Left at the default the
   // legaliser expands the construction, and expanding it is what turns `store
   // <4 x float>` into four word stores for any kernel that computes its output.
+  setOperationAction(ISD::BUILD_VECTOR, MVT::v2i32, Legal);
+  setOperationAction(ISD::BUILD_VECTOR, MVT::v2f32, Legal);
   setOperationAction(ISD::BUILD_VECTOR, MVT::v4i32, Legal);
   setOperationAction(ISD::BUILD_VECTOR, MVT::v4f32, Legal);
   // A legal v2i64 was tried and reverted.  It does let the merge's two-long
@@ -411,7 +421,7 @@ LGGPUTargetLowering::LGGPUTargetLowering(const TargetMachine &TM,
   // wide loads and stores, which are declared Legal above, untouched.  Without
   // this, wide memory is unusable: any pass that vectorises the surrounding
   // arithmetic kills the compilation.
-  for (MVT VT : {MVT::v3i32, MVT::v4i32, MVT::v4f32}) {
+  for (MVT VT : {MVT::v2i32, MVT::v2f32, MVT::v3i32, MVT::v4i32, MVT::v4f32}) {
     for (unsigned Op :
          {ISD::ADD, ISD::SUB, ISD::MUL, ISD::SDIV, ISD::UDIV, ISD::SREM,
           ISD::UREM, ISD::AND, ISD::OR, ISD::XOR, ISD::SHL, ISD::SRL, ISD::SRA,
@@ -1032,6 +1042,8 @@ LGGPUTargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
       switch (VT.SimpleTy) {
       case MVT::i64:
       case MVT::f64:
+      case MVT::v2i32:
+      case MVT::v2f32:
         return {0, scalar ? &LGGPU::SGPR64RegClass : &LGGPU::VGPR64RegClass};
       case MVT::v3i32:
         return {0, &LGGPU::VGPR96RegClass};

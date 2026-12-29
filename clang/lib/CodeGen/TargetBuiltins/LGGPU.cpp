@@ -70,13 +70,14 @@ Value *CodeGenFunction::EmitLGGPUBuiltinExpr(unsigned BuiltinID,
 
     llvm::Value *R = Builder.CreateCall(F, {A, B});
     llvm::Value *Out = EmitScalarExpr(E->getArg(0));
+    llvm::Value *LastStore = nullptr;
     for (unsigned I = 0; I < 2; ++I) {
       llvm::Value *Word = Builder.CreateExtractElement(R, I);
       llvm::Value *Slot = Builder.CreateConstGEP1_32(Int32Ty, Out, I);
       Address SlotAddr(Slot, Int32Ty, CharUnits::fromQuantity(4));
-      Builder.CreateStore(Word, SlotAddr);
+      LastStore = Builder.CreateStore(Word, SlotAddr);
     }
-    return nullptr;
+    return LastStore;
   }
 
   case LGGPU::BI__builtin_lggpu_mma_323216_i8_i8_acc:
@@ -127,6 +128,24 @@ Value *CodeGenFunction::EmitLGGPUBuiltinExpr(unsigned BuiltinID,
     return emitMma(*this, E, Intrinsic::lggpu_mma_323216_acc_win3_word);
   case LGGPU::BI__builtin_lggpu_mma_323216_acc_win4_word:
     return emitMma(*this, E, Intrinsic::lggpu_mma_323216_acc_win4_word);
+
+  case LGGPU::BI__builtin_lggpu_load_sm_matrix_x4: {
+    // Store-through-pointer form: SM byte address + constant imm8 swizzle in,
+    // four 32-bit matrix words out.
+    Function *F = CGM.getIntrinsic(Intrinsic::lggpu_load_sm_matrix_x4);
+    llvm::Value *Out = EmitScalarExpr(E->getArg(0));
+    llvm::Value *Addr = EmitScalarExpr(E->getArg(1));
+    llvm::Value *Imm = EmitScalarExpr(E->getArg(2));
+    llvm::Value *R = Builder.CreateCall(F, {Addr, Imm});
+    llvm::Value *LastStore = nullptr;
+    for (unsigned I = 0; I < 4; ++I) {
+      llvm::Value *Word = Builder.CreateExtractElement(R, I);
+      llvm::Value *Slot = Builder.CreateConstGEP1_32(Int32Ty, Out, I);
+      Address SlotAddr(Slot, Int32Ty, CharUnits::fromQuantity(4));
+      LastStore = Builder.CreateStore(Word, SlotAddr);
+    }
+    return LastStore;
+  }
 
   default:
     return nullptr;

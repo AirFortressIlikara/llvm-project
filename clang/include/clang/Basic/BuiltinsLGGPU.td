@@ -184,3 +184,12 @@ def LGGPUMma323216AccWin4Word : Builtin {
   let Attributes = [NoThrow, Const, CustomTypeChecking];
   let Prototype = "int(...)";
 }
+// Shared-memory 4-plane matrix read (load_sm_matrix_x4).  Verified on LG200
+// KCD direct: 1.96x faster than load_sm_b64x2 (99.1 vs 50.6 GB/s).  `imm8` must
+// be a compile-time constant (0x00/0x80 unswizzled; 0x01/0x02/0x04 cyclic 16 B
+// chunk shift with period P = 2 * imm8).  Writes four 32-bit words into `out`.
+def LGGPULoadSmMatrixX4 : Builtin {
+  let Spellings = ["__builtin_lggpu_load_sm_matrix_x4"];
+  let Attributes = [NoThrow, CustomTypeChecking];
+  let Prototype = "void(int*, unsigned int, unsigned int)";
+}

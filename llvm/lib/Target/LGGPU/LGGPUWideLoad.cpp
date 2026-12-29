@@ -72,6 +72,14 @@ static cl::opt<bool> EnableWideI64Load(
     "lggpu-wide-i64-load", cl::Hidden, cl::init(true),
     cl::desc("Merge two adjacent 64-bit loads into one 128-bit load"));
 
+static cl::opt<bool> EnableWideI32PairLoad(
+    "lggpu-wide-i32-pair-load", cl::Hidden, cl::init(true),
+    cl::desc("Merge two adjacent 32-bit loads into one 64-bit v2 load"));
+
+static cl::opt<bool> EnableWideI32PairStore(
+    "lggpu-wide-i32-pair-store", cl::Hidden, cl::init(true),
+    cl::desc("Merge two adjacent 32-bit stores into one 64-bit v2 store"));
+
 static cl::opt<bool> DisableWideLoad("lggpu-disable-wide-load", cl::Hidden,
                                      cl::desc("Do not merge adjacent loads"),
                                      cl::init(false));
@@ -489,6 +497,69 @@ public:
         Loads.clear();
         Changed = true;
       }
+
+      // Second pass on remaining unmerged 32-bit loads: pair two adjacent
+      // same-type i32/float loads at +0/+4 (8-byte aligned) into a single
+      // legal <2 x i32> / <2 x float> load (LOAD_V_FLAT_B64).
+      if (EnableWideI32PairLoad) {
+        SmallPtrSet<const LoadInst *, 16> DoomedSet(Doomed.begin(), Doomed.end());
+        LoadInst *Prev = nullptr;
+        for (Instruction &I : BB) {
+          auto *LI = dyn_cast<LoadInst>(&I);
+          if (LI && DoomedSet.contains(LI))
+            continue;
+          const bool IsWord =
+              LI && LI->isSimple() &&
+              (LI->getType()->isIntegerTy(32) || LI->getType()->isFloatTy());
+          if (!IsWord) {
+            if (I.mayReadOrWriteMemory())
+              Prev = nullptr;
+            continue;
+          }
+          if (!Prev) {
+            Prev = LI;
+            continue;
+          }
+          if (Prev->getType() != LI->getType() ||
+              Prev->getPointerAddressSpace() != LI->getPointerAddressSpace()) {
+            Prev = LI;
+            continue;
+          }
+          Value *B0 = nullptr, *B1 = nullptr;
+          uint64_t O0 = 0, O1 = 0;
+          if (!decomposeConstantOffset(Prev->getPointerOperand(), B0, O0)) {
+            B0 = Prev->getPointerOperand();
+            O0 = 0;
+          }
+          if (!decomposeConstantOffset(LI->getPointerOperand(), B1, O1)) {
+            B1 = LI->getPointerOperand();
+            O1 = 0;
+          }
+          if (B0 != B1 || O1 != O0 + 4 || (O0 % 8) != 0) {
+            Prev = LI;
+            continue;
+          }
+          const uint64_t Provable =
+              alignmentOf(B0, DL, &AC, &AssumedAligned).value();
+          const uint64_t Claimed = Prev->getAlign().value();
+          if (Provable < 8 && Claimed < 8) {
+            Prev = LI;
+            continue;
+          }
+          IRBuilder<> B(Prev);
+          auto *PairTy = FixedVectorType::get(Prev->getType(), 2);
+          auto *Wide = B.CreateAlignedLoad(
+              PairTy, Prev->getPointerOperand(), Align(8), "lggpu.wide2");
+          Prev->replaceAllUsesWith(B.CreateExtractElement(Wide, B.getInt32(0)));
+          LI->replaceAllUsesWith(B.CreateExtractElement(Wide, B.getInt32(1)));
+          Doomed.push_back(Prev);
+          Doomed.push_back(LI);
+          DoomedSet.insert(Prev);
+          DoomedSet.insert(LI);
+          Prev = nullptr;
+          Changed = true;
+        }
+      }
     }
 
     // Stores mirror the loads.  A kernel that reads four contiguous words and
@@ -680,6 +751,79 @@ public:
           DoomedStores.push_back(Stores[k]);
         Stores.clear();
         Changed = true;
+      }
+
+      // Second pass on remaining unmerged 32-bit stores: pair two adjacent
+      // same-type i32/float stores at +0/+4 (8-byte aligned) into a single
+      // legal <2 x i32> / <2 x float> store (STORE_V_FLAT_B64).
+      if (EnableWideI32PairStore) {
+        SmallPtrSet<const StoreInst *, 16> DoomedStoreSet(DoomedStores.begin(),
+                                                          DoomedStores.end());
+        StoreInst *Prev = nullptr;
+        for (Instruction &I : BB) {
+          auto *SI = dyn_cast<StoreInst>(&I);
+          if (SI && DoomedStoreSet.contains(SI)) {
+            Prev = nullptr;
+            continue;
+          }
+          const bool IsWord =
+              SI && SI->isSimple() &&
+              !SI->getValueOperand()->getType()->isVectorTy() &&
+              (SI->getValueOperand()->getType()->isIntegerTy(32) ||
+               SI->getValueOperand()->getType()->isFloatTy());
+          if (!IsWord) {
+            if (I.mayReadOrWriteMemory())
+              Prev = nullptr;
+            continue;
+          }
+          if (!Prev) {
+            Prev = SI;
+            continue;
+          }
+          if (Prev->getValueOperand()->getType() !=
+                  SI->getValueOperand()->getType() ||
+              Prev->getPointerAddressSpace() != SI->getPointerAddressSpace()) {
+            Prev = SI;
+            continue;
+          }
+          Value *B0 = nullptr, *B1 = nullptr;
+          uint64_t O0 = 0, O1 = 0;
+          if (!decomposeConstantOffset(Prev->getPointerOperand(), B0, O0)) {
+            B0 = Prev->getPointerOperand();
+            O0 = 0;
+          }
+          if (!decomposeConstantOffset(SI->getPointerOperand(), B1, O1)) {
+            B1 = SI->getPointerOperand();
+            O1 = 0;
+          }
+          if (B0 != B1 || O1 != O0 + 4 || (O0 % 8) != 0) {
+            Prev = SI;
+            continue;
+          }
+          const uint64_t Provable =
+              alignmentOf(B0, DL, &AC, &AssumedAligned).value();
+          const uint64_t Claimed = Prev->getAlign().value();
+          if (Provable < 8 && Claimed < 8) {
+            Prev = SI;
+            continue;
+          }
+          // Build at the second store so both stored values dominate it.
+          IRBuilder<> B(SI);
+          Type *ElemTy = Prev->getValueOperand()->getType();
+          auto *PairTy = FixedVectorType::get(ElemTy, 2);
+          Value *Vec = PoisonValue::get(PairTy);
+          Vec = B.CreateInsertElement(Vec, Prev->getValueOperand(),
+                                      B.getInt32(0));
+          Vec =
+              B.CreateInsertElement(Vec, SI->getValueOperand(), B.getInt32(1));
+          B.CreateAlignedStore(Vec, Prev->getPointerOperand(), Align(8));
+          DoomedStores.push_back(Prev);
+          DoomedStores.push_back(SI);
+          DoomedStoreSet.insert(Prev);
+          DoomedStoreSet.insert(SI);
+          Prev = nullptr;
+          Changed = true;
+        }
       }
     }
 

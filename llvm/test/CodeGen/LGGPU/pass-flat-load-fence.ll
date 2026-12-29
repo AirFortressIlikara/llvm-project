@@ -1,6 +1,7 @@
 ; RUN: llc -mtriple=lggpu -lggpu-flat-fence-split-class=false < %s -o - | FileCheck %s --check-prefix=ALL
 ; RUN: llc -mtriple=lggpu -lggpu-flat-fence-split-class=false -lggpu-flat-fence-mask=1 < %s -o - | FileCheck %s --check-prefix=MASK1
 ; RUN: llc -mtriple=lggpu -lggpu-flat-fence-split-class=false -lggpu-flat-fence-site-mask < %s -o - | FileCheck %s --check-prefix=SITE
+; RUN: llc -mtriple=lggpu < %s -o - | FileCheck %s --check-prefix=SPLIT
 ;
 ; LGGPUFlatLoadFence had no test.  It is the one untested pass the corpus does
 ; exercise (it fires on 47 of the first 60 Phase2 kernels), so what was missing is
@@ -39,3 +40,17 @@ define i32 @load_fence_mask(ptr %p, ptr %q) {
 ; point of the mode is that waiting on the other three is unnecessary.
 ; SITE: load_v_flat_b32
 ; SITE-NEXT: check vm
+
+declare void @llvm.lggpu.barrier()
+
+; A raw barrier rendezvouses waves, not their writes: the default split-class
+; scoreboard must drain pending stores before `barrier`.
+; SPLIT-LABEL: store_before_raw_barrier:
+; SPLIT: store_v_flat_b32
+; SPLIT: check vs sm
+; SPLIT-NEXT: barrier
+define void @store_before_raw_barrier(ptr %p, i32 %v) {
+  store i32 %v, ptr %p, align 4
+  call void @llvm.lggpu.barrier()
+  ret void
+}
