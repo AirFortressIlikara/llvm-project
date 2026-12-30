@@ -179,19 +179,43 @@ bool isLateFenceBoundary(const MachineInstr &MI) {
 /// a new read. Register-only MMA is the deliberate non-memory exception.
 /// This conservative compiler policy does not assert that every opcode needs
 /// the wait on every input. Unsupported rows remain rejected by the IR check.
+bool isMMA323216WinOpcode(unsigned Opc) {
+  switch (Opc) {
+  case LGGPU::MMA323216_I8_I8_ACC_WIN:
+  case LGGPU::MMA323216_I8_U8_ACC_WIN:
+  case LGGPU::MMA323216_U8_I8_ACC_WIN:
+  case LGGPU::MMA323216_U8_U8_ACC_WIN:
+  case LGGPU::MMA323216_I8_I8_ACC_WIN2:
+  case LGGPU::MMA323216_I8_U8_ACC_WIN2:
+  case LGGPU::MMA323216_U8_I8_ACC_WIN2:
+  case LGGPU::MMA323216_U8_U8_ACC_WIN2:
+  case LGGPU::MMA323216_I8_I8_ACC_WIN3:
+  case LGGPU::MMA323216_U8_U8_ACC_WIN3:
+  case LGGPU::MMA323216_I8_I8_ACC_WIN4:
+  case LGGPU::MMA323216_U8_U8_ACC_WIN4:
+    return true;
+  default:
+    return false;
+  }
+}
+
 bool isMMACompletionPoint(const MachineInstr &MI) {
   switch (MI.getOpcode()) {
   case LGGPU::MMA323216_I8_I8_ACC:
   case LGGPU::MMA323216_I8_U8_ACC:
   case LGGPU::MMA323216_U8_I8_ACC:
   case LGGPU::MMA323216_U8_U8_ACC:
+  case LGGPU::V_MMA_323216_I8_I8_I32:
+  case LGGPU::V_MMA_323216_I8_U8_I32:
+  case LGGPU::V_MMA_323216_U8_I8_I32:
+  case LGGPU::V_MMA_323216_U8_U8_I32:
   case LGGPU::V_MMA_8816_I8_I8_I32:
   case LGGPU::V_MMA_8816_I8_U8_I32:
   case LGGPU::V_MMA_8816_U8_I8_I32:
   case LGGPU::V_MMA_8816_U8_U8_I32:
     return true;
   default:
-    return false;
+    return isMMA323216WinOpcode(MI.getOpcode());
   }
 }
 
@@ -454,7 +478,11 @@ public:
             (MI.mayLoad() || MI.mayStore() ||
              MI.getOpcode() == LGGPU::COPY_SM_FROM_GLOBAL))
           Mask |= 4 | 8;
-        for (const MachineOperand &MO : MI.uses()) {
+        // Check both uses (RAW) and defs (WAW): on LG200 an in-flight
+        // load_v_flat_b128 will overwrite its destination registers even after
+        // a later scalar/vector instruction writes to them unless a CHECK
+        // drains the pending load first.
+        for (const MachineOperand &MO : MI.operands()) {
           if (!MO.isReg() || !MO.getReg().isValid())
             continue;
           const Register R = MO.getReg();
@@ -468,6 +496,13 @@ public:
             if (TRI->regsOverlap(P, R))
               Mask |= 15;
         }
+        // V_MMA_323216_* names only the base register of each 4-register A/B
+        // fragment, so force a full fence when any VM/SM/other load is pending
+        // and its result could feed the MMA operands.
+        if (isMMACompletionPoint(MI) &&
+            (!PendingVM.empty() || !PendingSM.empty() ||
+             !PendingOther.empty() || PendingCopySM || PendingCopyVM))
+          Mask = 15;
         return Mask;
       };
       auto emitWait = [&](MachineBasicBlock::iterator Pos, unsigned Mask,
@@ -499,7 +534,8 @@ public:
 
       for (auto It = MBB.begin(); It != MBB.end(); ++It) {
         MachineInstr &MI = *It;
-        if (MI.isDebugInstr() || MI.isPseudo())
+        if (MI.isDebugInstr() ||
+            (MI.isPseudo() && !isMMA323216WinOpcode(MI.getOpcode())))
           continue;
         if (MI.getOpcode() == LGGPU::CHECK) {
           const unsigned M = checkMask(MI);
@@ -550,7 +586,10 @@ public:
         if (MI.mayStore())
           PendingVS = true;
         // Record new pending reads.
-        if (needsCompletionCheck(MI)) {
+        // MMA323216_*_ACC_WIN* pseudos are fenced against pending loads above
+        // before each MMA group, without inserting redundant waits between
+        // back-to-back window MMAs inside the same group.
+        if (needsCompletionCheck(MI) && !isMMA323216WinOpcode(MI.getOpcode())) {
           const unsigned Cls =
               isMMACompletionPoint(MI) ? 15 : loadClassMask(MI.getOpcode());
           auto &Bucket = (Cls == 2)   ? PendingVM

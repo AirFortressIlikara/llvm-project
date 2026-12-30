@@ -461,6 +461,22 @@ void LGGPUDAGToDAGISel::Select(SDNode *N) {
     if (selectExtractVectorElement(N))
       return;
     break;
+  case ISD::EXTRACT_SUBVECTOR: {
+    EVT DstVT = N->getValueType(0);
+    EVT SrcVT = N->getOperand(0).getValueType();
+    if ((SrcVT == MVT::v4i32 || SrcVT == MVT::v4f32) &&
+        (DstVT == MVT::v2i32 || DstVT == MVT::v2f32))
+      if (auto *Index = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+        unsigned I = unsigned(Index->getZExtValue());
+        if (I == 0 || I == 2) {
+          SDValue Pair = CurDAG->getTargetExtractSubreg(
+              I == 0 ? sublo64 : subhi64, SDLoc(N), DstVT, N->getOperand(0));
+          ReplaceNode(N, Pair.getNode());
+          return;
+        }
+      }
+    break;
+  }
 
   case ISD::ROTL:
     if (selectRotateLeft(N))

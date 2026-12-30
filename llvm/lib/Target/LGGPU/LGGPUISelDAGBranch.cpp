@@ -1046,8 +1046,30 @@ bool LGGPUDAGToDAGISel::selectSelectCC(SDNode *N) {
     case ISD::SETUGE:
       ImmOpc = LGGPU::V_CMP_IMM_GE_U32;
       break;
+    case ISD::SETEQ:
+      ImmOpc = LGGPU::V_CMP_IMM_EQ_I32;
+      break;
+    case ISD::SETNE:
+      ImmOpc = LGGPU::V_CMP_IMM_LG_I32;
+      break;
     default:
       break;
+    }
+  } else if (IsFP && !IsBool &&
+             (LHS.getValueType() == MVT::f32 ||
+              LHS.getValueType() == MVT::f16)) {
+    if (auto *FPLit = dyn_cast<ConstantFPSDNode>(RHS)) {
+      const FcmpRows Rows = fcmpRowsForCC(CC);
+      APInt Bits = FPLit->getValueAPF().bitcastToAPInt();
+      if (LHS.getValueType() == MVT::f32 && Rows.F32Imm &&
+          Bits.getBitWidth() == 32) {
+        ImmOpc = Rows.F32Imm;
+        ImmBits = uint32_t(Bits.getZExtValue());
+      } else if (LHS.getValueType() == MVT::f16 && Rows.F16Imm &&
+                 Bits.getBitWidth() == 16) {
+        ImmOpc = Rows.F16Imm;
+        ImmBits = uint32_t(Bits.getZExtValue()) & 0xffffu;
+      }
     }
   }
   if (IsBool) {

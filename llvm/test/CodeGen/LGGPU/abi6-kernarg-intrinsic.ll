@@ -1,6 +1,7 @@
 ; RUN: llc -mtriple=lggpu -mcpu=lg200 -verify-machineinstrs -lggpu-opencl-native \
 ; RUN:     -lggpu-opencl-kernarg-dynamic -lggpu-opencl-kernarg-offset=0x800 \
 ; RUN:     -lggpu-opencl-geometry-offset=0x28 -lggpu-opencl-kernarg-intrinsic \
+; RUN:     -lggpu-scalar-kernarg=true \
 ; RUN:     < %s -o - | FileCheck %s
 ;
 ; ABI 6 keeps -lggpu-opencl-kernarg-intrinsic on, and the branch that honours it

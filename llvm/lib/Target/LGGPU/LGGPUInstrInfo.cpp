@@ -622,7 +622,17 @@ static bool hasLargeSubLoop(const MachineLoop *FromLoop, unsigned Threshold) {
 
 bool LGGPUInstrInfo::shouldHoist(const MachineInstr &MI,
                                  const MachineLoop *FromLoop) const {
-  if (!AvoidOuterLoopHoist || !FromLoop || FromLoop->isInnermost())
+  if (!FromLoop)
+    return true;
+  // Never hoist writes to MMA323216 accumulator window physical registers
+  // (v64..v191) out of a loop (e.g. persistent-group loop groups.head):
+  // each iteration handles a distinct tile and must re-zero its window.
+  for (const MachineOperand &MO : MI.defs()) {
+    if (MO.isReg() && MO.getReg().isPhysical() &&
+        MO.getReg() >= LGGPU::V64 && MO.getReg() <= LGGPU::V191)
+      return false;
+  }
+  if (!AvoidOuterLoopHoist || FromLoop->isInnermost())
     return true;
   if (MI.mayLoadOrStore() || MI.hasUnmodeledSideEffects() || MI.isCopyLike())
     return true;

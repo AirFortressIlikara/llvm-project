@@ -24,6 +24,7 @@
 #include "LGGPUISelDAGCommon.h"
 #include "LGGPUISelDAGToDAG.h"
 #include "llvm/CodeGen/SelectionDAG.h"
+#include "llvm/Support/KnownBits.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/IR/IntrinsicsLGGPU.h"
 
@@ -478,7 +479,24 @@ void LGGPUDAGToDAGISel::selectI64AddSub(SDNode *N) {
   // ADD only.  Subtraction keeps the borrow row unconditionally, so this cannot
   // silently mis-handle a borrow.  Off by default: enabling it without the
   // guarantee would silently mis-address across a 4 GiB boundary.
-  const bool CarryFree = IsAdd && LGGPUAssumeNoHighCarry;
+  bool CarryFree = IsAdd && LGGPUAssumeNoHighCarry;
+  // Also prove carry-free automatically when adding a 32-bit constant whose
+  // set bits are all known zero in the other operand (e.g. align-16 ptr + 4/8/12,
+  // or `(x << 4) + 12`): no carry can leave any bit position, so a single
+  // V_ADD_IMM_U32 suffices without V_ADDC_U32 or a carry register.
+  if (IsAdd && !CarryFree) {
+    if (auto ConstRHS = extractConstI64(RHS);
+        ConstRHS && ConstRHS->second == 0) {
+      KnownBits Known = CurDAG->computeKnownBits(LHS);
+      if ((APInt(32, ConstRHS->first) & ~Known.Zero.trunc(32)).isZero())
+        CarryFree = true;
+    } else if (auto ConstLHS = extractConstI64(LHS);
+               ConstLHS && ConstLHS->second == 0) {
+      KnownBits Known = CurDAG->computeKnownBits(RHS);
+      if ((APInt(32, ConstLHS->first) & ~Known.Zero.trunc(32)).isZero())
+        CarryFree = true;
+    }
+  }
 
   if (CarryFree) {
     SDValue LoSum;
@@ -667,6 +685,51 @@ void LGGPUDAGToDAGISel::selectI64Bitwise(SDNode *N) {
   SDValue Mod2 = CurDAG->getTargetConstant(0, DL, MVT::i32);
   SDValue Clmp1 = CurDAG->getTargetConstant(0, DL, MVT::i32);
 
+  // Fast path for constant 64-bit masks: drop identity halves (0 insns), fold
+  // absorbing constants directly to V_MOV_IMM_B32, invert with V_NOT_B32, and
+  // lower remaining words to V_{AND,OR,XOR}_IMM_B32 (no temp VGPRs).
+  auto ConstOpt = extractConstI64(RHS);
+  SDValue Var = LHS;
+  if (!ConstOpt) {
+    ConstOpt = extractConstI64(LHS);
+    Var = RHS;
+  }
+  if (ConstOpt) {
+    const unsigned Opc = N->getOpcode();
+    const unsigned ImmOpc = Opc == ISD::AND  ? LGGPU::V_AND_IMM_B32
+                            : Opc == ISD::OR ? LGGPU::V_OR_IMM_B32
+                                             : LGGPU::V_XOR_IMM_B32;
+    auto HalfConst = [&](unsigned Sub, uint32_t C) -> SDValue {
+      SDValue A = CurDAG->getTargetExtractSubreg(Sub, DL, MVT::i32, Var);
+      if ((Opc == ISD::AND && C == 0xffffffffu) ||
+          ((Opc == ISD::OR || Opc == ISD::XOR) && C == 0u))
+        return A;
+      if ((Opc == ISD::AND && C == 0u) ||
+          (Opc == ISD::OR && C == 0xffffffffu)) {
+        SDValue MovOps[] = {Pred, CurDAG->getTargetConstant(C, DL, MVT::i32)};
+        return SDValue(CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL,
+                                              MVT::i32, MovOps),
+                       0);
+      }
+      if (Opc == ISD::XOR && C == 0xffffffffu) {
+        SDValue NotOps[] = {Pred, A};
+        return SDValue(
+            CurDAG->getMachineNode(LGGPU::V_NOT_B32, DL, MVT::i32, NotOps), 0);
+      }
+      SDValue ImmOps[] = {Pred, A, CurDAG->getTargetConstant(C, DL, MVT::i32)};
+      return SDValue(CurDAG->getMachineNode(ImmOpc, DL, MVT::i32, ImmOps), 0);
+    };
+    SDValue Lo = HalfConst(sub0, ConstOpt->first);
+    SDValue Hi = HalfConst(sub1, ConstOpt->second);
+    SDValue SeqOps[] = {
+        CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32), Lo,
+        CurDAG->getTargetConstant(sub0, DL, MVT::i32), Hi,
+        CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                          MVT::i64, SeqOps));
+    return;
+  }
+
   auto Half = [&](unsigned Sub) -> SDValue {
     SDValue A = CurDAG->getTargetExtractSubreg(Sub, DL, MVT::i32, LHS);
     SDValue B = CurDAG->getTargetExtractSubreg(Sub, DL, MVT::i32, RHS);
@@ -704,11 +767,50 @@ void LGGPUDAGToDAGISel::selectI64Shift(SDNode *N) {
   // scalar input.  The shift value itself stays a VGPR64 pair.
   SDValue Count;
   if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+    const uint64_t ShiftAmt = C->getZExtValue();
+    // Exact 32-bit shifts are just a word swap plus a zero/sign fill word;
+    // when only the shifted word is used, the fill word is dead (0 insns).
+    if (ShiftAmt == 32) {
+      SDValue Pred = CurDAG->getRegister(LGGPU::P0, MVT::i32);
+      SDValue Zero(CurDAG->getMachineNode(
+                       LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                       {Pred, CurDAG->getTargetConstant(0, DL, MVT::i32)}),
+                   0);
+      SDValue Lo, Hi;
+      if (N->getOpcode() == ISD::SHL) {
+        Lo = Zero;
+        Hi = CurDAG->getTargetExtractSubreg(sub0, DL, MVT::i32,
+                                            N->getOperand(0));
+      } else if (N->getOpcode() == ISD::SRL) {
+        Lo = CurDAG->getTargetExtractSubreg(sub1, DL, MVT::i32,
+                                            N->getOperand(0));
+        Hi = Zero;
+      } else {
+        Lo = CurDAG->getTargetExtractSubreg(sub1, DL, MVT::i32,
+                                            N->getOperand(0));
+        SDValue Sh31(CurDAG->getMachineNode(
+                         LGGPU::V_MOV_IMM_B32, DL, MVT::i32,
+                         {Pred, CurDAG->getTargetConstant(31, DL, MVT::i32)}),
+                     0);
+        Hi = SDValue(
+            CurDAG->getMachineNode(
+                LGGPU::V_SRA_B32, DL, MVT::i32,
+                {Pred, Lo, Sh31, CurDAG->getTargetConstant(0, DL, MVT::i32),
+                 CurDAG->getTargetConstant(0, DL, MVT::i32)}),
+            0);
+      }
+      SDValue SeqOps[] = {
+          CurDAG->getTargetConstant(LGGPU::VGPR64RegClassID, DL, MVT::i32), Lo,
+          CurDAG->getTargetConstant(sub0, DL, MVT::i32), Hi,
+          CurDAG->getTargetConstant(sub1, DL, MVT::i32)};
+      ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                            MVT::i64, SeqOps));
+      return;
+    }
     // A constant count needs only its low half.  Materialising the full i64
     // pair first creates a dead high-half move that register allocation may
     // fold onto the same physical register as the live low-half move.
-    SDValue Imm =
-        CurDAG->getTargetConstant(uint32_t(C->getZExtValue()), DL, MVT::i32);
+    SDValue Imm = CurDAG->getTargetConstant(uint32_t(ShiftAmt), DL, MVT::i32);
     SDValue MovOps[] = {CurDAG->getRegister(LGGPU::P0, MVT::i32), Imm};
     Count = SDValue(
         CurDAG->getMachineNode(LGGPU::V_MOV_IMM_B32, DL, MVT::i32, MovOps), 0);

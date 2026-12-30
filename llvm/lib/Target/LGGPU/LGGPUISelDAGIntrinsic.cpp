@@ -21,8 +21,13 @@
 
 using namespace llvm;
 
+// Off by default: on LG200 hardware, load_s_flat_w1/w2 reads from the
+// scalar/K-cache which is not coherent across back-to-back async-ring
+// dispatches reusing the 0x700010800 kernarg slot (observed as unresolvable
+// VRAM fault addr 0xd60d41f00 domain 8 in gemv_q4k_multi_batch and
+// gemv_q6k_batch; also larger than load_v_flat_b64 when moved back to VGPRs).
 static cl::opt<bool> ScalarKernarg(
-    "lggpu-scalar-kernarg", cl::init(true), cl::Hidden,
+    "lggpu-scalar-kernarg", cl::init(false), cl::Hidden,
     cl::desc("Load OpenCL kernarg entries with scalar flat loads "
              "(LOAD_S_FLAT_W1/W2) into SGPRs"));
 #include "LGGPUISelDAGToDAG.h"

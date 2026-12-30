@@ -1310,9 +1310,10 @@ public:
           }
         }
 
-      // Native three/four-word memory paths currently require 16-byte
-      // alignment. Refuse weaker promises before generic legalization tries
-      // to use an unsupported stack temporary for the vector payload.
+      // Native three/four-word memory rows require 16-byte alignment, while
+      // align 4/8 accesses are split into b32/b64 rows by LGGPUWideLoad.
+      // Refuse sub-word (<4) alignment before legalization can try to use an
+      // unsupported stack temporary for the vector payload.
       Type *MemoryType = nullptr;
       unsigned MemoryAlignment = 0;
       if (const auto *Load = dyn_cast<LoadInst>(&I)) {
@@ -1323,10 +1324,11 @@ public:
         MemoryAlignment = Store->getAlign().value();
       }
       if (const auto *Vector = dyn_cast_or_null<FixedVectorType>(MemoryType))
-        if (Vector->getElementType()->isIntegerTy(32) &&
+        if ((Vector->getElementType()->isIntegerTy(32) ||
+             Vector->getElementType()->isFloatTy()) &&
             (Vector->getNumElements() == 3 || Vector->getNumElements() == 4) &&
-            MemoryAlignment < 16)
-          fail(I, F, "phase 2 wide vector memory requires align 16: ");
+            MemoryAlignment < 4)
+          fail(I, F, "phase 2 wide vector memory requires align >= 4: ");
 
       if (const auto *CAS = dyn_cast<AtomicCmpXchgInst>(&I)) {
         // The flat compare-swap row is a per-cell atomic, so a system-scope

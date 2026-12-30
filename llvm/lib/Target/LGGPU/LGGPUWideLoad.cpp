@@ -831,6 +831,90 @@ public:
       LI->eraseFromParent();
     for (StoreInst *SI : DoomedStores)
       SI->eraseFromParent();
+
+    // Split unaligned (< 16 B, >= 4 B) v3/v4 i32/float loads and stores into
+    // legal b64 pairs (when align >= 8 and 4 elements) or b32 scalars so
+    // Clang -O2 vector merges (e.g. __builtin_lggpu_load_sm_matrix_x4 into an
+    // align-4 pointer) lower cleanly instead of emitting a misaligned b128 row
+    // or aborting compilation.
+    SmallVector<Instruction *, 8> SplitDoomed;
+    for (BasicBlock &BB : F) {
+      for (Instruction &I : BB) {
+        if (auto *LI = dyn_cast<LoadInst>(&I); LI && LI->isSimple()) {
+          auto *VecTy = dyn_cast<FixedVectorType>(LI->getType());
+          if (!VecTy)
+            continue;
+          Type *ElemTy = VecTy->getElementType();
+          unsigned Num = VecTy->getNumElements();
+          uint64_t A = LI->getAlign().value();
+          if (!(ElemTy->isIntegerTy(32) || ElemTy->isFloatTy()) ||
+              (Num != 3 && Num != 4) || A >= 16 || A < 4)
+            continue;
+          IRBuilder<> B(LI);
+          Value *Ptr = LI->getPointerOperand();
+          Value *Vec = PoisonValue::get(VecTy);
+          if (Num == 4 && A >= 8) {
+            auto *PairTy = FixedVectorType::get(ElemTy, 2);
+            for (unsigned p = 0; p != 2; ++p) {
+              Value *P =
+                  p == 0 ? Ptr : B.CreateConstGEP1_32(ElemTy, Ptr, 2 * p);
+              Value *Pair =
+                  B.CreateAlignedLoad(PairTy, P, Align(8), "lggpu.ua.ld2");
+              for (unsigned h = 0; h != 2; ++h)
+                Vec = B.CreateInsertElement(
+                    Vec, B.CreateExtractElement(Pair, B.getInt32(h)),
+                    B.getInt32(2 * p + h));
+            }
+          } else {
+            for (unsigned k = 0; k != Num; ++k) {
+              Value *P = k == 0 ? Ptr : B.CreateConstGEP1_32(ElemTy, Ptr, k);
+              Value *W =
+                  B.CreateAlignedLoad(ElemTy, P, Align(4), "lggpu.ua.ld1");
+              Vec = B.CreateInsertElement(Vec, W, B.getInt32(k));
+            }
+          }
+          LI->replaceAllUsesWith(Vec);
+          SplitDoomed.push_back(LI);
+          Changed = true;
+        } else if (auto *SI = dyn_cast<StoreInst>(&I); SI && SI->isSimple()) {
+          Value *Val = SI->getValueOperand();
+          auto *VecTy = dyn_cast<FixedVectorType>(Val->getType());
+          if (!VecTy)
+            continue;
+          Type *ElemTy = VecTy->getElementType();
+          unsigned Num = VecTy->getNumElements();
+          uint64_t A = SI->getAlign().value();
+          if (!(ElemTy->isIntegerTy(32) || ElemTy->isFloatTy()) ||
+              (Num != 3 && Num != 4) || A >= 16 || A < 4)
+            continue;
+          IRBuilder<> B(SI);
+          Value *Ptr = SI->getPointerOperand();
+          if (Num == 4 && A >= 8) {
+            auto *PairTy = FixedVectorType::get(ElemTy, 2);
+            for (unsigned p = 0; p != 2; ++p) {
+              Value *Pair = PoisonValue::get(PairTy);
+              for (unsigned h = 0; h != 2; ++h)
+                Pair = B.CreateInsertElement(
+                    Pair, B.CreateExtractElement(Val, B.getInt32(2 * p + h)),
+                    B.getInt32(h));
+              Value *P =
+                  p == 0 ? Ptr : B.CreateConstGEP1_32(ElemTy, Ptr, 2 * p);
+              B.CreateAlignedStore(Pair, P, Align(8));
+            }
+          } else {
+            for (unsigned k = 0; k != Num; ++k) {
+              Value *P = k == 0 ? Ptr : B.CreateConstGEP1_32(ElemTy, Ptr, k);
+              Value *W = B.CreateExtractElement(Val, B.getInt32(k));
+              B.CreateAlignedStore(W, P, Align(4));
+            }
+          }
+          SplitDoomed.push_back(SI);
+          Changed = true;
+        }
+      }
+    }
+    for (Instruction *I : SplitDoomed)
+      I->eraseFromParent();
     return Changed;
   }
 };
